@@ -1,0 +1,12 @@
+
+{
+  "name": "garments-crm",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@10.28.1",
+  "scripts": {
+    "dev:backend": "pnpm --filter backend dev",
+    "build:backend": "pnpm --filter backend build",
+    "test:backend": "pnpm --filter backend test"
+  }
+}
