@@ -1,0 +1,1435 @@
+import React, { useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Check,
+  Edit3,
+  Eye,
+  Lock,
+  Mail,
+  Plus,
+  Search,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { useAppStore } from '@/store/useAppStore';
+import { usePermissions } from '@/hooks/usePermissions';
+import { CRM_TODAY_DATE } from '@/data/crmOpsData';
+import { EmployeeRecord, RoleCategory, TeamRecord } from '@/types/erp';
+import { buildEmptyProfile, clampProfileToCeiling } from '@/services/permissions';
+import {
+  Button,
+  Card,
+  CardContent,
+  ConfirmDialog,
+  Drawer,
+  EmptyState,
+  ModalActions,
+  ModalCancelButton,
+  PageHeader,
+  StatusPill,
+} from '@/components/ui/primitives';
+
+const MANAGER_ROLE_CATEGORIES = new Set<RoleCategory>([
+  'company_super_admin',
+  'company_admin',
+  'sales_manager',
+  'field_sales_manager',
+  'store_manager',
+  'inventory_manager',
+  'accounts_manager',
+]);
+
+export const EmployeesPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const activeTenantId = useAppStore((s) => s.activeTenantId);
+  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
+  const teams = useAppStore((s) => s.tenantTeams[s.activeTenantId] ?? []);
+  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
+  const roleTemplates = useAppStore((s) => s.tenantRoleTemplates[s.activeTenantId] ?? []);
+
+  const upsertEmployee = useAppStore((s) => s.upsertEmployee);
+  const upsertTeam = useAppStore((s) => s.upsertTeam);
+  const deleteTeam = useAppStore((s) => s.deleteTeam);
+  const toggleEmployeeStatus = useAppStore((s) => s.toggleEmployeeStatus);
+  const resendEmployeeInvitation = useAppStore((s) => s.resendEmployeeInvitation);
+
+  const { user, tenant, can, hasCapability, canManageRole } = usePermissions();
+
+  const activeTab: 'employees' | 'teams' =
+    searchParams.get('tab') === 'teams' ? 'teams' : 'employees';
+  const setActiveTab = (tab: 'employees' | 'teams') => {
+    const next = new URLSearchParams(searchParams);
+    if (tab === 'teams') next.set('tab', 'teams');
+    else next.delete('tab');
+    setSearchParams(next, { replace: true });
+  };
+
+  const [teamDrawerOpen, setTeamDrawerOpen] = useState(false);
+  const [editingTeam, setEditingTeam] = useState<TeamRecord | null>(null);
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [teamMemberSearch, setTeamMemberSearch] = useState('');
+  const [teamForm, setTeamForm] = useState<{
+    name: string;
+    description: string;
+    leadId: string;
+    branchId: string;
+    memberIds: string[];
+  }>({
+    name: '',
+    description: '',
+    leadId: '',
+    branchId: '',
+    memberIds: [],
+  });
+
+  // Filters & Pagination preserved in URL query params
+  const search = searchParams.get('q') ?? '';
+  const roleFilter = searchParams.get('role') ?? 'all';
+  const statusParam = searchParams.get('status');
+  const statusFilter: 'all' | 'active' | 'inactive' =
+    statusParam === 'active' || statusParam === 'inactive' ? statusParam : 'all';
+  const parsedPage = Number(searchParams.get('page') ?? '1');
+  const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+  const pageSize = 8;
+
+  const updateFilterParams = (updates: {
+    q?: string;
+    role?: string;
+    status?: 'all' | 'active' | 'inactive';
+    page?: number;
+  }) => {
+    const next = new URLSearchParams(searchParams);
+    if (updates.q !== undefined) {
+      if (updates.q) next.set('q', updates.q);
+      else next.delete('q');
+    }
+    if (updates.role !== undefined) {
+      if (updates.role && updates.role !== 'all') next.set('role', updates.role);
+      else next.delete('role');
+    }
+    if (updates.status !== undefined) {
+      if (updates.status && updates.status !== 'all') next.set('status', updates.status);
+      else next.delete('status');
+    }
+    if (updates.page !== undefined) {
+      if (updates.page > 1) next.set('page', String(updates.page));
+      else next.delete('page');
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  // View & Add / Edit Employee Modal State
+  const [viewEmpId, setViewEmpId] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [formMode, setFormMode] = useState<'create' | 'edit'>('create');
+  const [returnToViewAfterSave, setReturnToViewAfterSave] = useState(false);
+  const [draft, setDraft] = useState<EmployeeRecord | null>(null);
+  const [selectedRoleId, setSelectedRoleId] = useState<string>('');
+  const [sendInvite, setSendInvite] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [statusTarget, setStatusTarget] = useState<EmployeeRecord | null>(null);
+  const [resendTarget, setResendTarget] = useState<EmployeeRecord | null>(null);
+  const [resendingId, setResendingId] = useState<string | null>(null);
+
+  const viewEmp = useMemo(
+    () => (viewEmpId ? employees.find((e) => e.id === viewEmpId) ?? null : null),
+    [employees, viewEmpId]
+  );
+
+  const roleFilterOptions = useMemo(
+    () => Array.from(new Set(employees.map((e) => e.roleLabel))),
+    [employees]
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return employees.filter((e) => {
+      if (roleFilter !== 'all' && e.roleLabel !== roleFilter) return false;
+      if (statusFilter !== 'all' && e.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${e.name} ${e.employeeCode} ${e.email} ${e.roleLabel} ${e.designation} ${e.reportingManagerName ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [employees, roleFilter, statusFilter, search]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paged = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const openViewModal = (employeeId: string) => {
+    setViewEmpId(employeeId);
+  };
+
+  if (!user || !tenant) return null;
+
+  if (!can('employees', 'view')) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          breadcrumbs={[{ label: tenant.name }, { label: 'Employees' }]}
+          title="Employees"
+          badge={<StatusPill tone="locked">Unauthorized</StatusPill>}
+        />
+        <Card>
+          <CardContent className="p-6">
+            <EmptyState
+              icon={<Lock className="w-6 h-6 text-rose-500" />}
+              title="Employee Directory Restricted"
+              description="Your current role does not grant access to view the employee directory."
+              action={
+                <Button size="sm" onClick={() => navigate('/dashboard')}>
+                  Return to Dashboard
+                </Button>
+              }
+            />
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const canCreateEmp = can('employees', 'create') && hasCapability('createEmployees');
+  const canEditEmp = can('employees', 'edit') && hasCapability('createEmployees');
+  const canManageTeams =
+    user.roleCategory === 'company_super_admin' ||
+    user.roleCategory === 'company_admin' ||
+    can('employees', 'create') ||
+    can('employees', 'edit');
+  const canDeactivateEmp = hasCapability('deactivateEmployees');
+  const isCompanyAdmin = user.roleCategory === 'company_admin';
+
+  const openCreateTeam = () => {
+    setEditingTeam(null);
+    setTeamError(null);
+    setTeamMemberSearch('');
+    setTeamForm({
+      name: '',
+      description: '',
+      leadId: '',
+      branchId: tenant.branches[0]?.id ?? '',
+      memberIds: [],
+    });
+    setTeamDrawerOpen(true);
+  };
+
+  const openEditTeam = (team: TeamRecord) => {
+    setEditingTeam(team);
+    setTeamError(null);
+    setTeamMemberSearch('');
+    setTeamForm({
+      name: team.name,
+      description: team.description ?? '',
+      leadId: team.leadId ?? '',
+      branchId: team.branchId ?? tenant.branches[0]?.id ?? '',
+      memberIds: [...team.memberIds],
+    });
+    setTeamDrawerOpen(true);
+  };
+
+  const handleSaveTeam = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!teamForm.name.trim()) {
+      setTeamError('Team name is required.');
+      return;
+    }
+    if (teamForm.memberIds.length === 0) {
+      setTeamError('Select at least one team member.');
+      return;
+    }
+    const lead = employees.find((x) => x.id === teamForm.leadId);
+    const res = upsertTeam(
+      {
+        id: editingTeam?.id ?? `${activeTenantId}-team-${Date.now().toString(36)}`,
+        name: teamForm.name.trim(),
+        description: teamForm.description.trim() || undefined,
+        leadId: lead?.id,
+        leadName: lead?.name,
+        memberIds: teamForm.memberIds,
+        branchId: teamForm.branchId || undefined,
+        createdBy: editingTeam?.createdBy ?? user.name,
+        createdAt: editingTeam?.createdAt ?? '',
+        status: 'Active',
+      },
+      !editingTeam
+    );
+    if (!res.ok) {
+      setTeamError(res.error ?? 'Could not save team.');
+      return;
+    }
+    setTeamDrawerOpen(false);
+  };
+
+  const canModifyTargetUser = (target: EmployeeRecord): boolean => {
+    if (user.roleCategory === 'company_super_admin') return true;
+    if (
+      target.roleCategory === 'company_super_admin' ||
+      target.roleCategory === 'company_admin'
+    ) {
+      return false;
+    }
+    return canManageRole(target.roleCategory);
+  };
+
+  const availableBranches = (() => {
+    const allowedIds = user.delegationCeiling?.allowedBranchIds;
+    if (allowedIds && !allowedIds.includes('*')) {
+      const restricted = tenant.branches.filter((b) => allowedIds.includes(b.id));
+      if (restricted.length > 0) return restricted;
+    }
+    return tenant.branches;
+  })();
+
+  const eligibleManagers = employees.filter(
+    (e) =>
+      e.status === 'active' &&
+      e.id !== draft?.id &&
+      MANAGER_ROLE_CATEGORIES.has(e.roleCategory)
+  );
+  const managerOptions =
+    eligibleManagers.length > 0
+      ? eligibleManagers
+      : employees.filter((e) => e.status === 'active' && e.id !== draft?.id);
+
+  const openCreateForm = () => {
+    const defaultBranch = availableBranches[0] ?? tenant.branches[0];
+    const seq = employees.length + 101;
+    const defaultMgr = managerOptions[0];
+
+    setFormMode('create');
+    setReturnToViewAfterSave(false);
+    setSelectedRoleId('');
+    setSendInvite(true);
+    setFormError(null);
+    setDraft({
+      id: `${activeTenantId}-emp-${Date.now().toString(36)}`,
+      tenantId: activeTenantId,
+      environment: 'tenant',
+      employeeCode: `${tenant.id.toUpperCase().slice(0, 3)}-${seq}`,
+      name: '',
+      email: '',
+      username: '',
+      avatarInitials: 'NE',
+      phone: '',
+      address: '',
+      notes: '',
+      branchId: defaultBranch?.id,
+      branchName: defaultBranch?.name,
+      storeId: undefined,
+      storeName: undefined,
+      designation: '',
+      reportingManagerId: defaultMgr?.id ?? '',
+      reportingManagerName: defaultMgr?.name ?? '',
+      joiningDate: CRM_TODAY_DATE,
+      employmentStatus: 'Permanent',
+      invitationStatus: 'Pending Invite',
+      roleCategory: 'field_sales_executive',
+      roleLabel: '',
+      assignedRoles: [],
+      permissions: buildEmptyProfile(),
+      status: 'active',
+      lastActiveAt: 'New account',
+    });
+    setFormOpen(true);
+  };
+
+  const openEditFromView = (emp: EmployeeRecord) => {
+    const matchedTpl =
+      roleTemplates.find(
+        (t) => t.category === emp.roleCategory && t.name === emp.roleLabel
+      ) ?? roleTemplates.find((t) => t.category === emp.roleCategory);
+
+    setViewEmpId(null);
+    setFormMode('edit');
+    setReturnToViewAfterSave(true);
+    setSelectedRoleId(matchedTpl?.id ?? '');
+    setSendInvite(emp.invitationStatus !== 'Not Sent');
+    setFormError(null);
+    setDraft({ ...emp });
+    setFormOpen(true);
+  };
+
+  const handleSelectRoleTemplate = (templateId: string) => {
+    if (!draft) return;
+    if (!templateId) {
+      setSelectedRoleId('');
+      setDraft({
+        ...draft,
+        roleLabel: '',
+        assignedRoles: [],
+        permissions: buildEmptyProfile(),
+      });
+      return;
+    }
+    const tpl = roleTemplates.find((t) => t.id === templateId);
+    if (!tpl) return;
+    if (!canManageRole(tpl.category)) {
+      setFormError(`Access Role "${tpl.name}" is above your delegation limit.`);
+      return;
+    }
+    const nextPerms = isCompanyAdmin
+      ? clampProfileToCeiling(tpl.profile, user.delegationCeiling, user.permissions)
+      : tpl.profile;
+
+    setFormError(null);
+    setSelectedRoleId(tpl.id);
+    setDraft({
+      ...draft,
+      roleCategory: tpl.category,
+      roleLabel: tpl.name,
+      assignedRoles: [tpl.name],
+      permissions: nextPerms,
+    });
+  };
+
+  const handleSaveForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft) return;
+
+    const trimmedName = draft.name.trim();
+    const trimmedPhone = draft.phone.trim();
+    const trimmedEmail = draft.email.trim();
+    const trimmedDesignation = draft.designation.trim();
+
+    if (!trimmedName) {
+      setFormError('Full Name is required.');
+      return;
+    }
+    if (!trimmedPhone) {
+      setFormError('Mobile Number is required.');
+      return;
+    }
+    if (sendInvite && !trimmedEmail) {
+      setFormError('Work Email is required when sending a login invitation.');
+      return;
+    }
+    if (trimmedEmail && !/\S+@\S+\.\S+/.test(trimmedEmail)) {
+      setFormError('Enter a valid Work Email address.');
+      return;
+    }
+    if (!draft.roleLabel) {
+      setFormError('Access Role is required.');
+      return;
+    }
+    if (formMode === 'create' && !selectedRoleId) {
+      setFormError('Access Role is required.');
+      return;
+    }
+    if (!canManageRole(draft.roleCategory)) {
+      setFormError(`Assigning "${draft.roleLabel}" exceeds your Admin delegation limit.`);
+      return;
+    }
+
+    setFormError(null);
+
+    const derivedUsername = trimmedEmail
+      ? trimmedEmail.split('@')[0].toLowerCase()
+      : trimmedName.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
+
+    const initials = trimmedName
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((p) => p[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
+
+    const branchObj = tenant.branches.find((b) => b.id === draft.branchId);
+    const storeObj = stores.find((s) => s.id === draft.storeId && s.branchId === draft.branchId);
+    const mgrObj = employees.find((m) => m.id === draft.reportingManagerId);
+    const savedId = draft.id;
+
+    upsertEmployee(
+      {
+        ...draft,
+        name: trimmedName,
+        phone: trimmedPhone,
+        email: trimmedEmail,
+        username: derivedUsername,
+        designation: trimmedDesignation || draft.roleLabel,
+        avatarInitials: initials || 'NE',
+        branchName: branchObj?.name ?? draft.branchName,
+        storeId: storeObj?.id,
+        storeName: storeObj?.name,
+        reportingManagerId: mgrObj?.id,
+        reportingManagerName: mgrObj?.name,
+        invitationStatus:
+          draft.invitationStatus === 'Accepted'
+            ? 'Accepted'
+            : sendInvite
+            ? draft.invitationStatus === 'Expired'
+              ? 'Expired'
+              : 'Pending Invite'
+            : 'Not Sent',
+      },
+      formMode === 'create'
+    );
+    setFormOpen(false);
+    if (returnToViewAfterSave) {
+      setReturnToViewAfterSave(false);
+      setViewEmpId(savedId);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: tenant.name, to: '/dashboard' },
+          { label: 'Organization' },
+          { label: 'Employees' },
+        ]}
+        title="Employees & Access Roster"
+        description={`Manage employee profiles, designations, reporting lines, role assignments, and permissions inside ${tenant.name}.`}
+        badge={<StatusPill tone="accent">{employees.length} Total Staff</StatusPill>}
+        onNavigate={(to) => navigate(to)}
+        actions={
+          <>
+            {activeTab === 'employees' && canCreateEmp && (
+              <Button size="sm" onClick={openCreateForm}>
+                <Plus className="w-3.5 h-3.5" />
+                Add Employee
+              </Button>
+            )}
+            {activeTab === 'teams' && canManageTeams && (
+              <Button size="sm" onClick={openCreateTeam}>
+                <Plus className="w-3.5 h-3.5" />
+                Create Team
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      {/* Employees & Teams Sub-Tabs */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('employees')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+            activeTab === 'employees'
+              ? 'bg-accent text-white'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5" />
+          Employees ({employees.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('teams')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+            activeTab === 'teams'
+              ? 'bg-accent text-white'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5" />
+          Teams ({teams.length})
+        </button>
+      </div>
+
+      {activeTab === 'employees' ? (
+        <>
+
+      {isCompanyAdmin && (
+        <div className="rounded-xl border border-amber-200/90 bg-amber-50/80 px-4 py-3 flex items-start gap-2.5 text-[13.5px] text-amber-950">
+          <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+          <span>
+            <strong className="font-semibold">Delegation Limit Active:</strong> You can assign roles and permissions strictly within your Company Admin ceiling (
+            {user.delegationCeiling?.manageableRoleCategories.length
+              ? `allowed roles: ${user.delegationCeiling.manageableRoleCategories
+                  .map((r) => r.replace(/_/g, ' '))
+                  .join(', ')}`
+              : 'role assignment restricted'}
+            ). Options above your limit are visibly disabled.
+          </span>
+        </div>
+      )}
+
+      {/* Search & Role / Status Filters */}
+      <Card>
+        <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                updateFilterParams({ q: e.target.value, page: 1 });
+              }}
+              placeholder="Search by employee ID, name, designation, or manager..."
+              className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-accent/25"
+            />
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              aria-label="Filter by role"
+              value={roleFilter}
+              onChange={(e) => {
+                updateFilterParams({ role: e.target.value, page: 1 });
+              }}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All Roles</option>
+              {roleFilterOptions.map((rl) => (
+                <option key={rl} value={rl}>
+                  {rl}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by status"
+              value={statusFilter}
+              onChange={(e) => {
+                updateFilterParams({
+                  status: e.target.value as 'all' | 'active' | 'inactive',
+                  page: 1,
+                });
+              }}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All Statuses</option>
+              <option value="active">Active Only</option>
+              <option value="inactive">Inactive Only</option>
+            </select>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Employees Table */}
+      <Card className="overflow-hidden">
+        {paged.length === 0 ? (
+          <CardContent className="p-6">
+            <EmptyState
+              icon={<Users className="w-6 h-6" />}
+              title="No matching employees"
+              description="Try clearing your search or role filters."
+            />
+          </CardContent>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                    <th className="py-3 pl-4 pr-2.5">Employee</th>
+                    <th className="py-3 px-2.5">Designation / Reporting Manager</th>
+                    <th className="py-3 px-2.5">Branch / Store</th>
+                    <th className="py-3 px-2.5">Assigned Role</th>
+                    <th className="py-3 px-2.5">Status</th>
+                    <th className="py-3 pl-2.5 pr-4 text-right min-w-[220px]">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {paged.map((emp) => {
+                    const modifiable = canModifyTargetUser(emp);
+                    const showResend =
+                      canEditEmp &&
+                      modifiable &&
+                      emp.status === 'active' &&
+                      (emp.invitationStatus === 'Pending Invite' ||
+                        emp.invitationStatus === 'Expired');
+                    const showToggleStatus =
+                      canDeactivateEmp && modifiable && emp.id !== user.id;
+
+                    return (
+                      <tr key={emp.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 pl-4 pr-2.5">
+                          <button
+                            type="button"
+                            onClick={() => openViewModal(emp.id)}
+                            className="flex items-center gap-2.5 text-left group"
+                          >
+                            <div className="w-8 h-8 rounded-lg bg-accent-soft text-accent-fg border border-accent-border font-bold text-[12.5px] flex items-center justify-center shrink-0">
+                              {emp.avatarInitials}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-[14.5px] font-semibold text-slate-900 group-hover:text-accent transition-colors leading-snug">
+                                {emp.name}
+                              </p>
+                              <p className="text-[13px] text-slate-600 mt-0.5 leading-snug">
+                                <span className="font-mono font-medium text-slate-700">{emp.employeeCode}</span> • {emp.email || 'No email'}
+                              </p>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="py-3 px-2.5">
+                          <p className="text-[14px] font-medium text-slate-800 leading-snug">{emp.designation}</p>
+                          <p className="text-[13px] text-slate-600 mt-0.5 leading-snug">
+                            Reports to: <span className="text-slate-700">{emp.reportingManagerName ?? 'Company Owner'}</span>
+                          </p>
+                        </td>
+                        <td className="py-3 px-2.5">
+                          <p className="text-[14px] font-medium text-slate-800 leading-snug">{emp.branchName ?? 'HQ'}</p>
+                          {emp.storeName && (
+                            <p className="text-[13px] text-slate-600 mt-0.5 leading-snug">{emp.storeName}</p>
+                          )}
+                        </td>
+                        <td className="py-3 px-2.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <StatusPill
+                              tone={
+                                emp.roleCategory === 'company_super_admin'
+                                  ? 'accent'
+                                  : emp.roleCategory === 'company_admin'
+                                  ? 'info'
+                                  : 'neutral'
+                              }
+                              hideIcon
+                            >
+                              {emp.roleLabel}
+                            </StatusPill>
+                            {teams
+                              .filter((tm) => tm.status === 'Active' && tm.memberIds.includes(emp.id))
+                              .map((tm) => (
+                                <StatusPill key={tm.id} tone="success" hideIcon>
+                                  Team: {tm.name}
+                                </StatusPill>
+                              ))}
+                          </div>
+                        </td>
+                        <td className="py-3 px-2.5">
+                          <StatusPill tone={emp.status === 'active' ? 'success' : 'danger'}>
+                            {emp.status === 'active' ? 'Active' : 'Inactive'}
+                          </StatusPill>
+                        </td>
+                        <td className="py-3 pl-2.5 pr-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openViewModal(emp.id)}
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              View
+                            </Button>
+                            {showResend && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={resendingId === emp.id}
+                                onClick={() => setResendTarget(emp)}
+                                className="text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300"
+                              >
+                                {resendingId === emp.id ? 'Resending...' : 'Resend Invite'}
+                              </Button>
+                            )}
+                            {showToggleStatus && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setStatusTarget(emp)}
+                                className={
+                                  emp.status === 'active'
+                                    ? 'text-rose-700 border-rose-200 hover:bg-rose-50 hover:border-rose-300'
+                                    : 'text-emerald-700 border-emerald-200 hover:bg-emerald-50 hover:border-emerald-300'
+                                }
+                              >
+                                {emp.status === 'active' ? 'Deactivate' : 'Activate'}
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {totalPages > 1 && (
+              <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-[13px] font-medium text-slate-600">
+                <span>
+                  Showing {(safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, filtered.length)} of{' '}
+                  {filtered.length}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={safePage === 1}
+                    onClick={() => updateFilterParams({ page: safePage - 1 })}
+                  >
+                    Prev
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={safePage === totalPages}
+                    onClick={() => updateFilterParams({ page: safePage + 1 })}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </Card>
+        </>
+      ) : (
+        <Card className="overflow-hidden">
+          {teams.length === 0 ? (
+            <CardContent className="p-6">
+              <EmptyState
+                icon={<Users className="w-6 h-6" />}
+                title="No teams created yet"
+                description="Group employees into teams so managers can assign tasks to an entire team at once."
+                action={
+                  canManageTeams ? (
+                    <Button size="sm" onClick={openCreateTeam}>
+                      <Plus className="w-3.5 h-3.5" /> Create Team
+                    </Button>
+                  ) : undefined
+                }
+              />
+            </CardContent>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                    <th className="py-3 px-4">Team Name</th>
+                    <th className="py-3 px-4">Team Lead</th>
+                    <th className="py-3 px-4">Members</th>
+                    <th className="py-3 px-4">Branch</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {teams.map((tm) => {
+                    const branchName =
+                      tenant.branches.find((b) => b.id === tm.branchId)?.name ?? 'All Branches';
+                    const memberNames = tm.memberIds
+                      .map((id) => employees.find((e) => e.id === id)?.name)
+                      .filter(Boolean);
+                    return (
+                      <tr key={tm.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-slate-900">{tm.name}</p>
+                          {tm.description && (
+                            <p className="text-xs text-slate-500 mt-0.5">{tm.description}</p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-slate-700">{tm.leadName ?? '—'}</td>
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-slate-900 text-xs">
+                            {tm.memberIds.length} member(s)
+                          </p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {memberNames.join(', ')}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600">{branchName}</td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          {canManageTeams ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => openEditTeam(tm)}
+                              >
+                                <Edit3 className="w-3.5 h-3.5" /> Edit
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => deleteTeam(tm.id)}
+                                title="Remove team"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                              </Button>
+                            </div>
+                          ) : (
+                            <StatusPill tone="neutral" hideIcon>View Only</StatusPill>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {/* Create / Edit Team Drawer */}
+      <Drawer
+        open={teamDrawerOpen}
+        onClose={() => setTeamDrawerOpen(false)}
+        title={editingTeam ? 'Edit Team' : 'Create Team'}
+        subtitle="Group active employees into a named team for task assignments"
+      >
+        <form onSubmit={handleSaveTeam} className="space-y-4 text-sm">
+          {teamError && (
+            <div className="p-3 rounded-lg border border-rose-200 bg-rose-50 text-xs font-medium text-rose-700">
+              {teamError}
+            </div>
+          )}
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Team Name *</label>
+            <input
+              type="text"
+              required
+              value={teamForm.name}
+              onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })}
+              placeholder="e.g. North Field Team"
+              className="w-full h-9 px-3 rounded-lg border border-slate-200"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Team Lead (Optional)</label>
+              <select
+                value={teamForm.leadId}
+                onChange={(e) => setTeamForm({ ...teamForm, leadId: e.target.value })}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+              >
+                <option value="">No specific lead</option>
+                {employees
+                  .filter((e) => e.status === 'active')
+                  .map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {e.name} ({e.roleLabel})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Branch</label>
+              <select
+                value={teamForm.branchId}
+                onChange={(e) => setTeamForm({ ...teamForm, branchId: e.target.value })}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+              >
+                <option value="">All Branches</option>
+                {tenant.branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Description (Optional)</label>
+            <input
+              type="text"
+              value={teamForm.description}
+              onChange={(e) => setTeamForm({ ...teamForm, description: e.target.value })}
+              placeholder="Team focus or territory..."
+              className="w-full h-9 px-3 rounded-lg border border-slate-200"
+            />
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block font-semibold text-slate-700">
+                Team Members * ({teamForm.memberIds.length} selected)
+              </label>
+              <input
+                type="text"
+                value={teamMemberSearch}
+                onChange={(e) => setTeamMemberSearch(e.target.value)}
+                placeholder="Search employees..."
+                className="h-7 px-2.5 rounded-md border border-slate-200 text-xs w-40"
+              />
+            </div>
+            <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+              {employees
+                .filter(
+                  (e) =>
+                    e.status === 'active' &&
+                    (!teamMemberSearch.trim() ||
+                      e.name.toLowerCase().includes(teamMemberSearch.trim().toLowerCase()) ||
+                      e.roleLabel.toLowerCase().includes(teamMemberSearch.trim().toLowerCase()))
+                )
+                .map((emp) => {
+                  const checked = teamForm.memberIds.includes(emp.id);
+                  return (
+                    <label
+                      key={emp.id}
+                      className="flex items-center justify-between px-3 py-2 hover:bg-slate-50 cursor-pointer text-xs"
+                    >
+                      <div>
+                        <p className="font-semibold text-slate-900">{emp.name}</p>
+                        <p className="text-slate-500">
+                          {emp.roleLabel} • {emp.branchName ?? 'HQ'}
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          const next = checked
+                            ? teamForm.memberIds.filter((id) => id !== emp.id)
+                            : [...teamForm.memberIds, emp.id];
+                          setTeamForm({ ...teamForm, memberIds: next });
+                        }}
+                        className="rounded border-slate-300 text-accent"
+                      />
+                    </label>
+                  );
+                })}
+            </div>
+          </div>
+          <ModalActions>
+            <ModalCancelButton />
+            <Button type="submit">{editingTeam ? 'Save Team' : 'Create Team'}</Button>
+          </ModalActions>
+        </form>
+      </Drawer>
+
+      {/* Centred View Employee Modal (matches Add Employee form structure) */}
+      <Drawer
+        open={Boolean(viewEmp)}
+        onClose={() => setViewEmpId(null)}
+        title="View Employee"
+        subtitle="Saved employee details, role assignment, and account setup."
+        size="md"
+        warnOnUnsavedChanges={false}
+        footer={(requestClose) => (
+          <>
+            <Button type="button" variant="outline" onClick={requestClose}>
+              Close
+            </Button>
+            {viewEmp && canEditEmp && canModifyTargetUser(viewEmp) && (
+              <Button type="button" onClick={() => openEditFromView(viewEmp)}>
+                <Edit3 className="w-3.5 h-3.5" />
+                Edit Employee
+              </Button>
+            )}
+          </>
+        )}
+      >
+        {viewEmp && (
+          <div className="space-y-5 text-sm">
+            {/* 1. Basic Information */}
+            <div className="space-y-3">
+              <h3 className="text-[13px] font-semibold uppercase tracking-wider text-slate-500">
+                Basic Information
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Full Name</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium flex items-center">
+                    {viewEmp.name}
+                  </div>
+                </div>
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Employee ID</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-700 font-mono font-medium flex items-center">
+                    {viewEmp.employeeCode}
+                  </div>
+                </div>
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Mobile Number</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium flex items-center">
+                    {viewEmp.phone || 'Not provided'}
+                  </div>
+                </div>
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Work Email</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium flex items-center break-all">
+                    {viewEmp.email || 'Not provided'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 2. Role & Reporting */}
+            <div className="space-y-3 pt-1 border-t border-slate-100">
+              <h3 className="text-[13px] font-semibold uppercase tracking-wider text-slate-500 pt-2">
+                Role & Reporting
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Designation</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium flex items-center">
+                    {viewEmp.designation || 'Not provided'}
+                  </div>
+                </div>
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Access Role</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium flex items-center">
+                    {viewEmp.roleLabel}
+                  </div>
+                </div>
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Reporting Manager</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium flex items-center">
+                    {viewEmp.reportingManagerName || 'Company Owner / Unassigned'}
+                  </div>
+                </div>
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Branch / Location</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium flex items-center">
+                    {viewEmp.branchName || 'HQ'}
+                  </div>
+                </div>
+                {viewEmp.storeName && (
+                  <div className="sm:col-span-2">
+                    <span className="block font-semibold text-slate-700 mb-1">Store</span>
+                    <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium flex items-center">
+                      {viewEmp.storeName}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 3. Account Setup */}
+            <div className="space-y-3 pt-1 border-t border-slate-100">
+              <h3 className="text-[13px] font-semibold uppercase tracking-wider text-slate-500 pt-2">
+                Account Setup
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <span className="block font-semibold text-slate-700 mb-1">Account Status</span>
+                  <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center">
+                    <StatusPill tone={viewEmp.status === 'active' ? 'success' : 'danger'}>
+                      {viewEmp.status === 'active' ? 'Active' : 'Inactive'}
+                    </StatusPill>
+                  </div>
+                </div>
+                {viewEmp.invitationStatus && viewEmp.invitationStatus !== 'Not Sent' && (
+                  <div>
+                    <span className="block font-semibold text-slate-700 mb-1">
+                      Invitation Status
+                    </span>
+                    <div className="min-h-9 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center">
+                      <StatusPill
+                        tone={
+                          viewEmp.invitationStatus === 'Accepted'
+                            ? 'success'
+                            : viewEmp.invitationStatus === 'Pending Invite'
+                            ? 'warning'
+                            : 'danger'
+                        }
+                      >
+                        {viewEmp.invitationStatus}
+                      </StatusPill>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      {/* Simplified Centred Add / Edit Employee Modal */}
+      <Drawer
+        open={formOpen && Boolean(draft)}
+        onClose={() => {
+          setFormOpen(false);
+          setReturnToViewAfterSave(false);
+        }}
+        onDiscard={() => setReturnToViewAfterSave(false)}
+        title={formMode === 'create' ? 'Add Employee' : 'Edit Employee'}
+        subtitle={
+          formMode === 'create'
+            ? 'Enter core employee details and assign an access role template.'
+            : 'Update core employee details, reporting assignment, and account setup.'
+        }
+        size="md"
+        footer={(requestClose) => (
+          <>
+            <Button type="button" variant="outline" onClick={requestClose}>
+              Cancel
+            </Button>
+            <Button type="submit" form="employee-editor-form">
+              <Check className="w-3.5 h-3.5" />
+              {formMode === 'create' ? 'Create Employee' : 'Save Changes'}
+            </Button>
+          </>
+        )}
+      >
+        {draft && (
+          <form id="employee-editor-form" onSubmit={handleSaveForm} noValidate className="space-y-5 text-sm">
+            {formError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium"
+              >
+                {formError}
+              </div>
+            )}
+
+            {/* 1. Basic Information */}
+            <div className="space-y-3">
+              <h3 className="text-[13px] font-semibold uppercase tracking-wider text-slate-500">
+                Basic Information
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Full Name <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.name}
+                    onChange={(e) => {
+                      setDraft({ ...draft, name: e.target.value });
+                      if (formError) setFormError(null);
+                    }}
+                    placeholder="e.g. Priya Menon"
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Employee ID</label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={draft.employeeCode}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 font-mono cursor-default"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Mobile Number <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={draft.phone}
+                    onChange={(e) => {
+                      setDraft({ ...draft, phone: e.target.value });
+                      if (formError) setFormError(null);
+                    }}
+                    placeholder="+91 98765 43210"
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Work Email {sendInvite && <span className="text-rose-600">*</span>}
+                  </label>
+                  <input
+                    type="email"
+                    value={draft.email}
+                    onChange={(e) => {
+                      setDraft({ ...draft, email: e.target.value });
+                      if (formError) setFormError(null);
+                    }}
+                    placeholder="priya.m@company.com"
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 2. Role and Reporting */}
+            {(() => {
+              const branchStores = stores.filter((st) => st.branchId === draft.branchId);
+              return (
+                <div className="space-y-3 pt-1 border-t border-slate-100">
+                  <h3 className="text-[13px] font-semibold uppercase tracking-wider text-slate-500 pt-2">
+                    Role & Reporting
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Designation</label>
+                      <input
+                        type="text"
+                        value={draft.designation}
+                        onChange={(e) => setDraft({ ...draft, designation: e.target.value })}
+                        placeholder="e.g. Regional Sales Executive"
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Access Role <span className="text-rose-600">*</span>
+                      </label>
+                      <select
+                        value={selectedRoleId}
+                        onChange={(e) => handleSelectRoleTemplate(e.target.value)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                      >
+                        <option value="">Select access role...</option>
+                        {roleTemplates.map((tpl) => {
+                          const allowed = canManageRole(tpl.category as RoleCategory);
+                          return (
+                            <option key={tpl.id} value={tpl.id} disabled={!allowed}>
+                              {tpl.name}
+                              {!allowed ? ' (Above your limit)' : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      {isCompanyAdmin && (
+                        <p className="text-[12.5px] text-slate-500 mt-1">
+                          Permissions inherit from the selected role within your delegation limit.
+                        </p>
+                      )}
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Reporting Manager
+                      </label>
+                      <select
+                        value={draft.reportingManagerId ?? ''}
+                        onChange={(e) => setDraft({ ...draft, reportingManagerId: e.target.value })}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                      >
+                        <option value="">Company Owner / Unassigned</option>
+                        {managerOptions.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.roleLabel})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Branch / Location
+                      </label>
+                      <select
+                        value={draft.branchId ?? ''}
+                        onChange={(e) => {
+                          const nextBranchId = e.target.value;
+                          const keepStore = stores.some(
+                            (st) => st.id === draft.storeId && st.branchId === nextBranchId
+                          );
+                          setDraft({
+                            ...draft,
+                            branchId: nextBranchId,
+                            storeId: keepStore ? draft.storeId : undefined,
+                            storeName: keepStore ? draft.storeName : undefined,
+                          });
+                        }}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                      >
+                        {availableBranches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name} ({b.code})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {branchStores.length > 0 && (
+                      <div className="sm:col-span-2">
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Store (Optional)
+                        </label>
+                        <select
+                          value={draft.storeId ?? ''}
+                          onChange={(e) =>
+                            setDraft({ ...draft, storeId: e.target.value || undefined })
+                          }
+                          className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                        >
+                          <option value="">No specific store</option>
+                          {branchStores.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.name} ({st.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* 3. Account Setup */}
+            <div className="space-y-3 pt-1 border-t border-slate-100">
+              <h3 className="text-[13px] font-semibold uppercase tracking-wider text-slate-500 pt-2">
+                Account Setup
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Account Status</label>
+                  <select
+                    value={draft.status}
+                    onChange={(e) =>
+                      setDraft({ ...draft, status: e.target.value as 'active' | 'inactive' })
+                    }
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                  >
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                </div>
+                <label
+                  className={`h-9 px-3 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 ${
+                    formMode === 'edit' && draft.invitationStatus === 'Accepted'
+                      ? 'opacity-80 cursor-default'
+                      : 'cursor-pointer'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 font-medium text-slate-800 truncate">
+                    <Mail className="w-3.5 h-3.5 text-accent shrink-0" />
+                    {formMode === 'edit' && draft.invitationStatus === 'Accepted'
+                      ? 'Invitation Accepted'
+                      : 'Send login invitation'}
+                  </span>
+                  <input
+                    type="checkbox"
+                    disabled={formMode === 'edit' && draft.invitationStatus === 'Accepted'}
+                    checked={sendInvite}
+                    onChange={(e) => {
+                      setSendInvite(e.target.checked);
+                      if (formError) setFormError(null);
+                    }}
+                    className="rounded border-slate-300 text-accent"
+                  />
+                </label>
+              </div>
+              <p className="text-[12.5px] text-slate-500">
+                Login username is derived automatically from Work Email; password setup is completed via the invitation link.
+              </p>
+            </div>
+          </form>
+        )}
+      </Drawer>
+
+      <ConfirmDialog
+        open={Boolean(statusTarget)}
+        onClose={() => setStatusTarget(null)}
+        onConfirm={() => statusTarget && toggleEmployeeStatus(statusTarget.id)}
+        title={
+          statusTarget?.status === 'active'
+            ? `Deactivate ${statusTarget.name}?`
+            : `Activate ${statusTarget?.name}?`
+        }
+        description={
+          statusTarget?.status === 'active'
+            ? 'Deactivating this employee immediately revokes their workspace login access while preserving historical transactions and audit records.'
+            : 'Activating this employee restores their workspace login access with their currently assigned role and permissions.'
+        }
+        confirmLabel={statusTarget?.status === 'active' ? 'Deactivate' : 'Activate'}
+        tone={statusTarget?.status === 'active' ? 'danger' : 'primary'}
+      />
+
+      <ConfirmDialog
+        open={Boolean(resendTarget)}
+        onClose={() => setResendTarget(null)}
+        onConfirm={() => {
+          if (!resendTarget || resendingId) return;
+          const targetId = resendTarget.id;
+          setResendingId(targetId);
+          resendEmployeeInvitation(targetId);
+          window.setTimeout(() => {
+            setResendingId((curr) => (curr === targetId ? null : curr));
+          }, 500);
+        }}
+        title="Resend login invitation to this employee?"
+        description={`This will send a fresh onboarding setup link to ${resendTarget?.name} (${resendTarget?.email || resendTarget?.username}) and update the invitation status to Pending Invite.`}
+        confirmLabel="Resend Invite"
+        tone="primary"
+      />
+    </div>
+  );
+};

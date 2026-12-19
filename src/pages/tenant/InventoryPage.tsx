@@ -1,0 +1,1526 @@
+import React, { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Boxes,
+  Check,
+  ClipboardCheck,
+  Eye,
+  Lock,
+  Package,
+  QrCode,
+  Search,
+  Sliders,
+  Wallet,
+} from 'lucide-react';
+import { useAppStore } from '@/store/useAppStore';
+import { usePermissions } from '@/hooks/usePermissions';
+import { formatTenantCurrency } from '@/data/tenants';
+import { computeAvailableStock } from '@/data/inventoryData';
+import { StockBalanceRecord, StockMovementType } from '@/types/erp';
+import {
+  Button,
+  Card,
+  CardContent,
+  Drawer,
+  EmptyState,
+  PageHeader,
+  StatCard,
+  StatusPill,
+} from '@/components/ui/primitives';
+import { cn } from '@/components/branding/Logos';
+
+const ISSUE_REASONS = [
+  'Store Replenishment',
+  'Samples',
+  'Photoshoot / Display',
+  'Internal Use',
+  'Promotional Use',
+  'Return to Supplier',
+  'Other',
+];
+
+const COUNT_REASONS = [
+  'Scheduled Cycle Count',
+  'Shelf Audit',
+  'Shrinkage Check',
+  'Discrepancy Investigation',
+  'Other',
+];
+
+const ADJUSTMENT_REASONS = [
+  'Damaged Stock',
+  'Lost / Missing Stock',
+  'Found Stock',
+  'Stock Correction',
+  'Opening Balance Correction',
+  'Other',
+];
+
+export const InventoryPage: React.FC = () => {
+  const navigate = useNavigate();
+  const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
+  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
+  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
+  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
+  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
+  const recordStockOperation = useAppStore((s) => s.recordStockOperation);
+  const updateReorderLevel = useAppStore((s) => s.updateReorderLevel);
+
+  const { user, tenant, can, canSeeSensitive, hasCapability } = usePermissions();
+  const branches = tenant?.branches ?? [];
+
+  const [tab, setTab] = useState<'all' | 'low_stock'>('all');
+  const [search, setSearch] = useState('');
+  const [whFilter, setWhFilter] = useState('all');
+
+  // Stock Operation Modal
+  const [opOpen, setOpOpen] = useState(false);
+  const [opType, setOpType] = useState<StockMovementType>('Receipt');
+  const [opVariantSearch, setOpVariantSearch] = useState('');
+  const [opVariantId, setOpVariantId] = useState('');
+  const [opWarehouseId, setOpWarehouseId] = useState('');
+  const [opQty, setOpQty] = useState<number>(10);
+  const [opSupplier, setOpSupplier] = useState('');
+  const [opDate, setOpDate] = useState('2026-12-14');
+  const [opReason, setOpReason] = useState('');
+  const [opRemarks, setOpRemarks] = useState('');
+  const [opRef, setOpRef] = useState('');
+  const [opIssueToType, setOpIssueToType] = useState<
+    'Store' | 'Branch' | 'Department' | 'Employee' | 'Other'
+  >('Store');
+  const [opIssueToTarget, setOpIssueToTarget] = useState('');
+  const [opAdjDirection, setOpAdjDirection] = useState<'Increase' | 'Decrease'>('Decrease');
+  const [opConfirmStep, setOpConfirmStep] = useState(false);
+  const [countMode, setCountMode] = useState<'single' | 'session'>('single');
+  const [countSessionRows, setCountSessionRows] = useState<
+    Array<{ variantId: string; sku: string; productName: string; systemOnHand: number; reserved: number; damaged: number; physicalQty: number }>
+  >([]);
+  const [opError, setOpError] = useState<string | null>(null);
+
+  // View Stock Detail Modal
+  const [viewBalanceId, setViewBalanceId] = useState<string | null>(null);
+  const [reorderDraft, setReorderDraft] = useState<number>(20);
+
+  const allLocations = useMemo(
+    () => [
+      ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
+      ...stores.map((s) => ({ id: s.id, name: s.name, kind: 'Store' as const })),
+    ],
+    [warehouses, stores]
+  );
+
+  const allVariants = useMemo(
+    () => products.flatMap((p) => p.variants.map((v) => ({ product: p, variant: v }))),
+    [products]
+  );
+
+  const lowStockRows = useMemo(
+    () => balances.filter((b) => computeAvailableStock(b) < b.reorderLevel),
+    [balances]
+  );
+
+  const filtered = useMemo(() => {
+    const base = tab === 'low_stock' ? lowStockRows : balances;
+    const q = search.trim().toLowerCase();
+    return base.filter((b) => {
+      if (whFilter !== 'all' && b.warehouseId !== whFilter) return false;
+      if (q) {
+        const hay = `${b.productName} ${b.productCode ?? ''} ${b.sku} ${b.colour ?? ''} ${b.size ?? ''} ${b.warehouseName} ${b.attributesLabel}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [balances, lowStockRows, tab, whFilter, search]);
+
+  if (!tenant) return null;
+
+  if (!can('inventory', 'view')) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          breadcrumbs={[{ label: tenant.name }, { label: 'Inventory' }]}
+          title="Inventory"
+          badge={<StatusPill tone="locked">Unauthorized</StatusPill>}
+        />
+        <Card>
+          <CardContent className="p-6">
+            <EmptyState
+              icon={<Lock className="w-6 h-6 text-rose-500" />}
+              title="Inventory Restricted"
+              description="Your role does not permit viewing stock balances."
+              action={
+                <Button size="sm" onClick={() => navigate('/dashboard')}>
+                  Back to Dashboard
+                </Button>
+              }
+            />
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  const fmt = (n: number) => formatTenantCurrency(tenant, n);
+  const showValuation = canSeeSensitive('costPrice');
+  const canOperate =
+    can('inventory', 'edit') || can('inventory', 'create') || can('inventory', 'manage');
+  const canAuthorizeNegative =
+    user?.roleCategory === 'company_super_admin' || hasCapability('approveTransactions');
+
+  const totalOnHand = balances.reduce((s, b) => s + b.onHand, 0);
+  const totalReserved = balances.reduce((s, b) => s + b.reserved, 0);
+  const totalAvailable = balances.reduce((s, b) => s + computeAvailableStock(b), 0);
+  const totalDamaged = balances.reduce((s, b) => s + b.damaged, 0);
+  const totalValuation = balances.reduce((s, b) => s + b.onHand * b.costPrice, 0);
+
+  const openOperation = (type: StockMovementType, row?: StockBalanceRecord) => {
+    const defaultVarId = row?.variantId ?? allVariants[0]?.variant.id ?? '';
+    const defaultWhId = row?.warehouseId ?? allLocations[0]?.id ?? '';
+    setOpType(type);
+    setOpVariantSearch('');
+    setOpVariantId(defaultVarId);
+    setOpWarehouseId(defaultWhId);
+    setOpQty(type === 'Cycle Count' && row ? row.onHand : 5);
+    setOpSupplier('');
+    setOpDate('2026-12-14');
+    setOpReason(
+      type === 'Receipt'
+        ? 'Supplier stock receipt'
+        : type === 'Issue'
+        ? ISSUE_REASONS[0]
+        : type === 'Cycle Count'
+        ? COUNT_REASONS[0]
+        : type === 'Adjustment'
+        ? ADJUSTMENT_REASONS[0]
+        : ''
+    );
+    setOpRemarks('');
+    setOpRef('');
+    setOpIssueToType('Store');
+    setOpIssueToTarget(stores[0]?.name ?? '');
+    setOpAdjDirection('Decrease');
+    setOpConfirmStep(false);
+    setCountMode('single');
+    setCountSessionRows([]);
+    setOpError(null);
+    setOpOpen(true);
+  };
+
+  const viewBalance = useMemo(
+    () => balances.find((b) => b.id === viewBalanceId) ?? null,
+    [balances, viewBalanceId]
+  );
+
+  const selectedBalance = balances.find(
+    (b) => b.variantId === opVariantId && b.warehouseId === opWarehouseId
+  );
+
+  const filteredOpVariants = useMemo(() => {
+    const q = opVariantSearch.trim().toLowerCase();
+    if (!q) return allVariants;
+    return allVariants.filter(
+      ({ product, variant }) =>
+        variant.sku.toLowerCase().includes(q) ||
+        product.name.toLowerCase().includes(q) ||
+        product.code.toLowerCase().includes(q) ||
+        (variant.colour ?? '').toLowerCase().includes(q) ||
+        (variant.size ?? '').toLowerCase().includes(q)
+    );
+  }, [allVariants, opVariantSearch]);
+
+  const submitStockOp = (goToQr: boolean, saveAsDraft = false) => {
+    setOpError(null);
+
+    if (opType === 'Cycle Count' && countMode === 'session') {
+      if (countSessionRows.length === 0) {
+        setOpError('Add at least one variant to the count session.');
+        return;
+      }
+      for (const row of countSessionRows) {
+        if (row.physicalQty < row.reserved + row.damaged) {
+          setOpError(
+            `${row.sku}: physical count (${row.physicalQty}) cannot be below locked reserved + damaged (${row.reserved + row.damaged}).`
+          );
+          return;
+        }
+      }
+      countSessionRows.forEach((row) => {
+        const variance = row.physicalQty - row.systemOnHand;
+        recordStockOperation({
+          variantId: row.variantId,
+          warehouseId: opWarehouseId,
+          type: 'Cycle Count',
+          quantity: row.physicalQty,
+          reason: opReason.trim() || COUNT_REASONS[0],
+          date: opDate,
+          remarks: opRemarks,
+          requiresApproval: variance !== 0,
+        });
+      });
+      setOpOpen(false);
+      return;
+    }
+
+    const currentOnHand = selectedBalance?.onHand ?? 0;
+    const currentReserved = selectedBalance?.reserved ?? 0;
+    const currentDamaged = selectedBalance?.damaged ?? 0;
+    const currentAvail = selectedBalance ? computeAvailableStock(selectedBalance) : 0;
+
+    if (opType === 'Issue') {
+      if (!Number.isFinite(Number(opQty)) || Number(opQty) <= 0) {
+        setOpError('Issue quantity must be greater than zero.');
+        return;
+      }
+      if (Number(opQty) > currentAvail) {
+        setOpError(
+          `Issue quantity (${opQty}) cannot exceed available stock (${currentAvail} available; ${currentReserved} reserved).`
+        );
+        return;
+      }
+      if (!opReason.trim()) {
+        setOpError('Reason is required for Stock Issue.');
+        return;
+      }
+      if (!opConfirmStep && !saveAsDraft) {
+        setOpConfirmStep(true);
+        return;
+      }
+    }
+
+    let finalQty = Number(opQty);
+    let classifyAsDamaged = false;
+    let needsApproval = false;
+
+    if (opType === 'Cycle Count') {
+      if (finalQty < 0) {
+        setOpError('Physical counted quantity cannot be negative.');
+        return;
+      }
+      if (finalQty < currentReserved + currentDamaged) {
+        setOpError(
+          `Physical count (${finalQty}) cannot be less than reserved + damaged (${currentReserved + currentDamaged}).`
+        );
+        return;
+      }
+      const variance = finalQty - currentOnHand;
+      needsApproval = variance !== 0;
+    } else if (opType === 'Adjustment') {
+      const mag = Math.abs(Number(opQty));
+      if (!Number.isFinite(mag) || mag === 0) {
+        setOpError('Adjustment quantity must be greater than zero.');
+        return;
+      }
+      if (!opReason.trim()) {
+        setOpError('Reason is required for Stock Adjustment.');
+        return;
+      }
+      finalQty = opAdjDirection === 'Increase' ? mag : -mag;
+      classifyAsDamaged = opAdjDirection === 'Decrease' && opReason === 'Damaged Stock';
+
+      if (classifyAsDamaged && mag > currentAvail) {
+        setOpError(
+          `Cannot classify ${mag} unit(s) as damaged; only ${currentAvail} available.`
+        );
+        return;
+      }
+      if (!classifyAsDamaged && currentOnHand + finalQty < currentReserved + currentDamaged) {
+        setOpError(
+          `Resulting On-Hand (${currentOnHand + finalQty}) cannot violate locked reserved + damaged (${currentReserved + currentDamaged}).`
+        );
+        return;
+      }
+      needsApproval = !canAuthorizeNegative;
+      if (!opConfirmStep && !saveAsDraft) {
+        setOpConfirmStep(true);
+        return;
+      }
+    }
+
+    const effectiveReason =
+      opReason.trim() ||
+      (opType === 'Receipt'
+        ? 'Stock receipt posted'
+        : opType === 'Cycle Count'
+        ? COUNT_REASONS[0]
+        : '');
+
+    const res = recordStockOperation({
+      variantId: opVariantId,
+      warehouseId: opWarehouseId,
+      type: opType,
+      quantity: finalQty,
+      reason: effectiveReason,
+      reference: opRef,
+      supplier: opSupplier,
+      date: opDate,
+      remarks: opRemarks,
+      allowNegative: false,
+      issueToType: opType === 'Issue' ? opIssueToType : undefined,
+      issueToTarget: opType === 'Issue' ? opIssueToTarget : undefined,
+      adjustmentDirection: opType === 'Adjustment' ? opAdjDirection : undefined,
+      classifyAsDamaged,
+      requiresApproval: needsApproval,
+      saveAsDraft,
+    });
+    if (!res.ok) {
+      setOpError(res.error ?? 'Operation failed.');
+      return;
+    }
+    setOpOpen(false);
+    if (goToQr) {
+      const matched = allVariants.find((x) => x.variant.id === opVariantId);
+      if (matched) {
+        const qtyCopies = Math.max(1, Math.min(500, Number(opQty) || 1));
+        navigate(
+          `/product-catalogue?tab=qr&sku=${encodeURIComponent(matched.variant.sku)}&copies=${qtyCopies}`
+        );
+      }
+    }
+  };
+
+  const handleOpSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    submitStockOp(false);
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'Products & Inventory' },
+          { label: 'Inventory' },
+        ]}
+        title="Inventory Overview & Stock Control"
+        description={`Real-time garment variant stock across warehouses and stores in ${tenant.name}.`}
+        onNavigate={(to) => navigate(to)}
+        actions={
+          canOperate ? (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button size="sm" onClick={() => openOperation('Receipt')}>
+                <ArrowDownToLine className="w-3.5 h-3.5" /> Receipt
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => openOperation('Issue')}>
+                <ArrowUpFromLine className="w-3.5 h-3.5" /> Issue
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => openOperation('Cycle Count')}>
+                <ClipboardCheck className="w-3.5 h-3.5" /> Stock Count
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => openOperation('Adjustment')}>
+                <Sliders className="w-3.5 h-3.5" /> Adjustment
+              </Button>
+            </div>
+          ) : undefined
+        }
+      />
+
+      {/* KPI Cards */}
+      <div
+        className={cn(
+          'grid grid-cols-1 sm:grid-cols-2 gap-4',
+          showValuation ? 'xl:grid-cols-5' : 'xl:grid-cols-4'
+        )}
+      >
+        <StatCard
+          label="Total On-Hand"
+          value={totalOnHand.toLocaleString()}
+          subtitle={`${totalDamaged} damaged`}
+          icon={<Boxes className="w-4 h-4" />}
+        />
+        <StatCard
+          label="Available to Allocate"
+          value={totalAvailable.toLocaleString()}
+          deltaTone="positive"
+          subtitle="On-Hand - Reserved - Damaged"
+          icon={<ClipboardCheck className="w-4 h-4" />}
+        />
+        <StatCard
+          label="Reserved for Orders"
+          value={totalReserved.toLocaleString()}
+          deltaTone="info"
+          subtitle="Locked from double allocation"
+          icon={<Lock className="w-4 h-4" />}
+        />
+        <StatCard
+          label="Low-Stock Alerts"
+          value={lowStockRows.length}
+          delta={lowStockRows.length > 0 ? 'Action Needed' : 'Healthy'}
+          deltaTone={lowStockRows.length > 0 ? 'negative' : 'positive'}
+          subtitle="Below reorder level"
+          icon={<AlertTriangle className="w-4 h-4" />}
+          onClick={() => setTab('low_stock')}
+        />
+        {showValuation && (
+          <StatCard
+            label="Stock Cost Valuation"
+            value={fmt(totalValuation)}
+            delta="Cost Basis"
+            deltaTone="positive"
+            subtitle="Authorized users only"
+            icon={<Wallet className="w-4 h-4" />}
+          />
+        )}
+      </div>
+
+      {/* Filter Tabs & Stock Operations */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setTab('all')}
+            className={cn(
+              'px-3 py-1.5 rounded-lg text-xs font-semibold border',
+              tab === 'all'
+                ? 'bg-accent text-white border-accent'
+                : 'bg-white text-slate-600 border-slate-200'
+            )}
+          >
+            All Stock Balances ({balances.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('low_stock')}
+            className={cn(
+              'px-3 py-1.5 rounded-lg text-xs font-semibold border',
+              tab === 'low_stock'
+                ? 'bg-rose-600 text-white border-rose-600'
+                : 'bg-white text-slate-600 border-slate-200'
+            )}
+          >
+            Low-Stock Alerts ({lowStockRows.length})
+          </button>
+        </div>
+      </div>
+
+      {/* Filter Bar */}
+      <Card>
+        <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search SKU, product, model code, colour, size, or location..."
+              className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm text-slate-900 bg-white"
+            />
+          </div>
+          <select
+            value={whFilter}
+            onChange={(e) => setWhFilter(e.target.value)}
+            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+          >
+            <option value="all">All Locations</option>
+            {allLocations.map((loc) => (
+              <option key={loc.id} value={loc.id}>
+                {loc.name} ({loc.kind})
+              </option>
+            ))}
+          </select>
+        </CardContent>
+      </Card>
+
+      {/* Variant Stock Balances Table */}
+      <Card className="overflow-hidden">
+        {filtered.length === 0 ? (
+          <CardContent className="p-6">
+            <EmptyState
+              icon={<Boxes className="w-6 h-6" />}
+              title="No stock records in view"
+              description="Record a stock receipt or clear filters."
+            />
+          </CardContent>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                  <th className="py-3 px-4">Product & Variant</th>
+                  <th className="py-3 px-3">Warehouse / Store</th>
+                  <th className="py-3 px-3 text-right">On-Hand</th>
+                  <th className="py-3 px-3 text-right">Available</th>
+                  <th className="py-3 px-3">Status & Reorder</th>
+                  {showValuation && <th className="py-3 px-3 text-right">Valuation</th>}
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filtered.map((b) => {
+                  const avail = computeAvailableStock(b);
+                  const isOut = avail <= 0;
+                  const isCritical = avail <= Math.floor(b.reorderLevel * 0.4);
+                  const isLow = avail < b.reorderLevel;
+                  const matchedProd = products.find((p) => p.id === b.productId);
+                  const matchedVar = matchedProd?.variants.find((v) => v.id === b.variantId);
+                  const colour = b.colour ?? matchedVar?.colour ?? matchedVar?.attributes.Colour ?? '—';
+                  const size = b.size ?? matchedVar?.size ?? matchedVar?.attributes.Size ?? '—';
+
+                  return (
+                    <tr key={b.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-2.5">
+                          {matchedProd?.imageUrl ? (
+                            <img
+                              src={matchedProd.imageUrl}
+                              alt={b.productName}
+                              className="w-9 h-9 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                              <Package className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">
+                              {b.productName}
+                            </p>
+                            <p className="text-[12.5px] text-slate-600 truncate">
+                              <span className="font-mono font-semibold text-slate-800">{b.sku}</span>
+                              {' • '}
+                              {colour} / {size}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-slate-700">{b.warehouseName}</td>
+                      <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900">
+                        {b.onHand}
+                      </td>
+                      <td className="py-3 px-3 text-right tabular-nums">
+                        <span className="font-bold text-slate-900">{avail}</span>
+                        {b.reserved > 0 && (
+                          <p className="text-[11px] text-sky-700">Res: {b.reserved}</p>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        {isOut ? (
+                          <StatusPill tone="danger" hideIcon>
+                            Out of Stock (Min {b.reorderLevel})
+                          </StatusPill>
+                        ) : isLow ? (
+                          <StatusPill tone={isCritical ? 'danger' : 'warning'} hideIcon>
+                            {isCritical ? 'Critical' : 'Low Stock'} (Min {b.reorderLevel})
+                          </StatusPill>
+                        ) : (
+                          <StatusPill tone="success" hideIcon>
+                            In Stock (Min {b.reorderLevel})
+                          </StatusPill>
+                        )}
+                      </td>
+                      {showValuation && (
+                        <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-800">
+                          {fmt(b.onHand * b.costPrice)}
+                        </td>
+                      )}
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setReorderDraft(b.reorderLevel);
+                            setViewBalanceId(b.id);
+                          }}
+                        >
+                          <Eye className="w-3.5 h-3.5" /> View
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Stock Operation Modal */}
+      <Drawer
+        open={opOpen}
+        onClose={() => setOpOpen(false)}
+        title={`Record ${opType === 'Cycle Count' ? 'Stock Count' : `Stock ${opType}`}`}
+        subtitle={
+          opType === 'Issue'
+            ? 'Issue stock for internal/sample/replenishment use (customer sales use Orders/POS)'
+            : opType === 'Cycle Count'
+            ? 'Enter physical counted quantity; discrepancies are submitted for approval'
+            : opType === 'Adjustment'
+            ? 'Audited stock correction with direction, reason, and approval workflow'
+            : 'Creates a traceable movement ledger entry against the exact variant SKU and location'
+        }
+        size="md"
+        footer={(requestClose) => (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (opConfirmStep) {
+                  setOpConfirmStep(false);
+                } else {
+                  requestClose();
+                }
+              }}
+            >
+              {opConfirmStep ? 'Back to Edit' : 'Cancel'}
+            </Button>
+            {opType === 'Receipt' && can('qr_barcode', 'view') && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => submitStockOp(true)}
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                Save & Print QR Labels
+              </Button>
+            )}
+            {(opType === 'Issue' || opType === 'Adjustment') && !opConfirmStep && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => submitStockOp(false, true)}
+              >
+                Save as Draft
+              </Button>
+            )}
+            <Button type="submit" form="stock-op-form">
+              <Check className="w-3.5 h-3.5" />
+              {opConfirmStep
+                ? `Confirm & ${opType === 'Adjustment' && !canAuthorizeNegative ? 'Submit for Approval' : 'Post Movement'}`
+                : opType === 'Cycle Count'
+                ? countMode === 'single' && selectedBalance && Number(opQty) !== selectedBalance.onHand
+                  ? 'Submit Count for Approval'
+                  : 'Submit Stock Count'
+                : opType === 'Issue' || opType === 'Adjustment'
+                ? 'Review & Confirm'
+                : 'Post Traceable Movement'}
+            </Button>
+          </>
+        )}
+      >
+        <form id="stock-op-form" onSubmit={handleOpSubmit} noValidate className="space-y-4 text-sm">
+          {opError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium text-xs"
+            >
+              {opError}
+            </div>
+          )}
+
+          {/* Confirmation Summary Card for Issue & Adjustment */}
+          {opConfirmStep && (opType === 'Issue' || opType === 'Adjustment') && (
+            <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/50 space-y-2.5 text-xs">
+              <p className="font-bold text-indigo-950 text-sm">
+                Confirm {opType === 'Issue' ? 'Stock Issue' : 'Stock Adjustment'}
+              </p>
+              <div className="grid grid-cols-2 gap-2 text-slate-700">
+                <div>
+                  <span className="text-slate-500">SKU:</span>{' '}
+                  <strong className="font-mono">{selectedBalance?.sku ?? allVariants.find((x) => x.variant.id === opVariantId)?.variant.sku}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Location:</span>{' '}
+                  <strong>{allLocations.find((l) => l.id === opWarehouseId)?.name}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Quantity:</span>{' '}
+                  <strong>
+                    {opType === 'Issue'
+                      ? `-${Math.abs(opQty)}`
+                      : `${opAdjDirection === 'Increase' ? '+' : '-'}${Math.abs(opQty)}`}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Reason:</span> <strong>{opReason}</strong>
+                </div>
+                {opType === 'Issue' && (
+                  <div className="col-span-2">
+                    <span className="text-slate-500">Issue To:</span>{' '}
+                    <strong>
+                      {opIssueToType}
+                      {opIssueToTarget ? ` — ${opIssueToTarget}` : ''}
+                    </strong>
+                  </div>
+                )}
+                {opType === 'Adjustment' && (
+                  <div className="col-span-2">
+                    <span className="text-slate-500">Classification / Approval:</span>{' '}
+                    <strong>
+                      {opAdjDirection === 'Decrease' && opReason === 'Damaged Stock'
+                        ? 'Damaged (Non-Sellable) Stock'
+                        : opAdjDirection === 'Decrease' && opReason === 'Lost / Missing Stock'
+                        ? 'Lost / Missing (Reduces On-Hand)'
+                        : opAdjDirection}
+                      {' • '}
+                      {canAuthorizeNegative ? 'Auto-Approved' : 'Pending Manager Approval'}
+                    </strong>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!opConfirmStep && (
+            <>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex-1 min-w-[200px]">
+                  <label className="block font-semibold text-slate-700 mb-1">Operation Type</label>
+                  <select
+                    value={opType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as StockMovementType;
+                      setOpType(nextType);
+                      setOpConfirmStep(false);
+                      setOpError(null);
+                      setOpReason(
+                        nextType === 'Receipt'
+                          ? 'Supplier stock receipt'
+                          : nextType === 'Issue'
+                          ? ISSUE_REASONS[0]
+                          : nextType === 'Cycle Count'
+                          ? COUNT_REASONS[0]
+                          : nextType === 'Adjustment'
+                          ? ADJUSTMENT_REASONS[0]
+                          : ''
+                      );
+                    }}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                  >
+                    <option value="Receipt">Stock Receipt (+)</option>
+                    <option value="Issue">Stock Issue (-)</option>
+                    <option value="Cycle Count">Stock Count (=)</option>
+                    <option value="Adjustment">Stock Adjustment (+/-)</option>
+                  </select>
+                </div>
+
+                {opType === 'Cycle Count' && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Count Mode</label>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setCountMode('single')}
+                        className={`px-2.5 py-1 rounded-md font-semibold ${
+                          countMode === 'single' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Single SKU
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCountMode('session');
+                          const locRows = balances
+                            .filter((b) => b.warehouseId === opWarehouseId)
+                            .map((b) => ({
+                              variantId: b.variantId,
+                              sku: b.sku,
+                              productName: b.productName,
+                              systemOnHand: b.onHand,
+                              reserved: b.reserved,
+                              damaged: b.damaged,
+                              physicalQty: b.onHand,
+                            }));
+                          setCountSessionRows(locRows);
+                        }}
+                        className={`px-2.5 py-1 rounded-md font-semibold ${
+                          countMode === 'session' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Multi-Variant Session
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {opType === 'Receipt'
+                    ? 'Destination Warehouse / Store'
+                    : opType === 'Issue'
+                    ? 'Source Warehouse / Store'
+                    : 'Warehouse / Store'}
+                </label>
+                <select
+                  value={opWarehouseId}
+                  onChange={(e) => {
+                    const whId = e.target.value;
+                    setOpWarehouseId(whId);
+                    if (opType === 'Cycle Count' && countMode === 'session') {
+                      setCountSessionRows(
+                        balances
+                          .filter((b) => b.warehouseId === whId)
+                          .map((b) => ({
+                            variantId: b.variantId,
+                            sku: b.sku,
+                            productName: b.productName,
+                            systemOnHand: b.onHand,
+                            reserved: b.reserved,
+                            damaged: b.damaged,
+                            physicalQty: b.onHand,
+                          }))
+                      );
+                    }
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                >
+                  {allLocations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name} ({loc.kind})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Multi-Variant Count Session Table */}
+              {opType === 'Cycle Count' && countMode === 'session' ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Count Session Variants ({countSessionRows.length})
+                    </span>
+                    <span className="text-slate-500">
+                      Discrepancies are submitted for approval
+                    </span>
+                  </div>
+                  {countSessionRows.length === 0 ? (
+                    <p className="text-xs text-slate-500 p-3 rounded-lg border border-dashed border-slate-300 text-center">
+                      No stock balances recorded at this location yet.
+                    </p>
+                  ) : (
+                    <div className="border border-slate-200 rounded-xl overflow-hidden max-h-[220px] overflow-y-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+                          <tr>
+                            <th className="py-2 px-2.5">SKU</th>
+                            <th className="py-2 px-2 text-right">System</th>
+                            <th className="py-2 px-2 w-24">Physical *</th>
+                            <th className="py-2 px-2.5 text-right">Variance</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {countSessionRows.map((row, idx) => {
+                            const v = row.physicalQty - row.systemOnHand;
+                            return (
+                              <tr key={row.variantId}>
+                                <td className="py-1.5 px-2.5">
+                                  <div className="font-mono font-semibold text-slate-900">{row.sku}</div>
+                                  <div className="text-[11px] text-slate-500 truncate max-w-[130px]">
+                                    {row.productName}
+                                  </div>
+                                </td>
+                                <td className="py-1.5 px-2 text-right tabular-nums text-slate-700">
+                                  {row.systemOnHand}
+                                </td>
+                                <td className="py-1.5 px-2">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={row.physicalQty}
+                                    onChange={(e) => {
+                                      const val = Math.max(0, Number(e.target.value) || 0);
+                                      setCountSessionRows((prev) =>
+                                        prev.map((r, i) => (i === idx ? { ...r, physicalQty: val } : r))
+                                      );
+                                    }}
+                                    className="w-full h-7 px-2 rounded border border-slate-200 tabular-nums"
+                                  />
+                                </td>
+                                <td className="py-1.5 px-2.5 text-right tabular-nums font-semibold">
+                                  <span
+                                    className={
+                                      v === 0
+                                        ? 'text-emerald-700'
+                                        : v < 0
+                                        ? 'text-rose-600'
+                                        : 'text-amber-700'
+                                    }
+                                  >
+                                    {v === 0 ? 'Match' : v > 0 ? `+${v} Excess` : `${v} Shortage`}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {/* Searchable Product Variant / SKU */}
+                  <div className="space-y-1.5">
+                    <label className="block font-semibold text-slate-700">Product Variant / SKU</label>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={opVariantSearch}
+                        onChange={(e) => setOpVariantSearch(e.target.value)}
+                        placeholder="Search SKU, product, colour, or size..."
+                        className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-slate-200 bg-white text-xs"
+                      />
+                    </div>
+                    <select
+                      value={opVariantId}
+                      onChange={(e) => setOpVariantId(e.target.value)}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                    >
+                      {filteredOpVariants.map(({ product, variant }) => (
+                        <option key={variant.id} value={variant.id}>
+                          {variant.sku} — {product.name} ({variant.colour ?? variant.attributes.Colour ?? 'Std'} /{' '}
+                          {variant.size ?? variant.attributes.Size ?? 'Std'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Read-only Live Stock Summary */}
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-3 gap-2 text-center">
+                    <div>
+                      <p className="text-xs text-slate-500">On-Hand</p>
+                      <p className="font-bold text-slate-900 tabular-nums">
+                        {selectedBalance?.onHand ?? 0}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500">Reserved</p>
+                      <p className="font-bold text-sky-700 tabular-nums">
+                        {selectedBalance?.reserved ?? 0}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-500">Available</p>
+                      <p className="font-bold text-emerald-700 tabular-nums">
+                        {selectedBalance ? computeAvailableStock(selectedBalance) : 0}
+                      </p>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* Issue To + Destination (Stock Issue) */}
+              {opType === 'Issue' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Issue To *</label>
+                    <select
+                      value={opIssueToType}
+                      onChange={(e) => {
+                        const next = e.target.value as
+                          | 'Store'
+                          | 'Branch'
+                          | 'Department'
+                          | 'Employee'
+                          | 'Other';
+                        setOpIssueToType(next);
+                        if (next === 'Store') setOpIssueToTarget(stores[0]?.name ?? '');
+                        else if (next === 'Branch') setOpIssueToTarget(branches[0]?.name ?? '');
+                        else if (next === 'Employee') setOpIssueToTarget(employees[0]?.name ?? '');
+                        else setOpIssueToTarget('');
+                      }}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                    >
+                      <option value="Store">Store</option>
+                      <option value="Branch">Branch</option>
+                      <option value="Department">Department</option>
+                      <option value="Employee">Employee</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Destination / Recipient
+                    </label>
+                    {opIssueToType === 'Store' ? (
+                      <select
+                        value={opIssueToTarget}
+                        onChange={(e) => setOpIssueToTarget(e.target.value)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                      >
+                        {stores.map((s) => (
+                          <option key={s.id} value={s.name}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : opIssueToType === 'Branch' ? (
+                      <select
+                        value={opIssueToTarget}
+                        onChange={(e) => setOpIssueToTarget(e.target.value)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                      >
+                        {branches.map((b) => (
+                          <option key={b.id} value={b.name}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : opIssueToType === 'Employee' ? (
+                      <select
+                        value={opIssueToTarget}
+                        onChange={(e) => setOpIssueToTarget(e.target.value)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                      >
+                        {employees.map((emp) => (
+                          <option key={emp.id} value={emp.name}>
+                            {emp.name} ({emp.designation})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={opIssueToTarget}
+                        onChange={(e) => setOpIssueToTarget(e.target.value)}
+                        placeholder={
+                          opIssueToType === 'Department'
+                            ? 'e.g. Visual Merchandising'
+                            : 'Enter recipient...'
+                        }
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Adjustment Direction */}
+              {opType === 'Adjustment' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Adjustment Direction *
+                    </label>
+                    <select
+                      value={opAdjDirection}
+                      onChange={(e) =>
+                        setOpAdjDirection(e.target.value as 'Increase' | 'Decrease')
+                      }
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                    >
+                      <option value="Decrease">Decrease (-)</option>
+                      <option value="Increase">Increase (+)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Approval Status
+                    </label>
+                    <div className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 flex items-center text-xs font-semibold">
+                      {canAuthorizeNegative ? (
+                        <span className="text-emerald-700">Auto-Approved (Authorized)</span>
+                      ) : (
+                        <span className="text-amber-700">Requires Manager Approval</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Quantity & Date / Reference */}
+              {!(opType === 'Cycle Count' && countMode === 'session') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {opType === 'Receipt'
+                        ? 'Quantity Received *'
+                        : opType === 'Issue'
+                        ? 'Quantity Issued *'
+                        : opType === 'Cycle Count'
+                        ? 'Physical Counted Quantity *'
+                        : 'Quantity *'}
+                    </label>
+                    <input
+                      type="number"
+                      min={opType === 'Cycle Count' ? 0 : 1}
+                      required
+                      value={opQty}
+                      onChange={(e) => setOpQty(Number(e.target.value))}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums"
+                    />
+                  </div>
+
+                  {opType === 'Adjustment' ? (
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Reference # (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={opRef}
+                        onChange={(e) => setOpRef(e.target.value)}
+                        placeholder="e.g. ADJ-2026-10"
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Date</label>
+                      <input
+                        type="date"
+                        value={opDate}
+                        onChange={(e) => setOpDate(e.target.value)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Auto-Calculated Stock Count Variance */}
+              {opType === 'Cycle Count' && countMode === 'single' && (
+                <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs">
+                  {(() => {
+                    const sys = selectedBalance?.onHand ?? 0;
+                    const variance = Number(opQty) - sys;
+                    const statusLabel =
+                      variance === 0 ? 'Match' : variance < 0 ? 'Shortage' : 'Excess';
+                    const tone =
+                      variance === 0 ? 'success' : variance < 0 ? 'danger' : 'warning';
+                    return (
+                      <>
+                        <div>
+                          <span className="text-slate-500">Calculated Variance:</span>{' '}
+                          <strong className="font-mono text-slate-900">
+                            {variance > 0 ? `+${variance}` : variance}
+                          </strong>
+                          <span className="text-slate-500 ml-2">
+                            (Physical {Number(opQty)} − System {sys})
+                          </span>
+                        </div>
+                        <StatusPill tone={tone} hideIcon>
+                          {statusLabel}
+                        </StatusPill>
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Calculated New Stock Preview for Adjustment */}
+              {opType === 'Adjustment' && (() => {
+                const sysOnHand = selectedBalance?.onHand ?? 0;
+                const sysDamaged = selectedBalance?.damaged ?? 0;
+                const sysAvail = selectedBalance ? computeAvailableStock(selectedBalance) : 0;
+                const mag = Math.abs(Number(opQty) || 0);
+                const isDmg = opAdjDirection === 'Decrease' && opReason === 'Damaged Stock';
+                const newOnHand = isDmg
+                  ? sysOnHand
+                  : opAdjDirection === 'Increase'
+                  ? sysOnHand + mag
+                  : sysOnHand - mag;
+                const newDamaged = isDmg ? sysDamaged + mag : sysDamaged;
+                const newAvail = opAdjDirection === 'Increase' ? sysAvail + mag : sysAvail - mag;
+                return (
+                  <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-center justify-between gap-2 text-xs flex-wrap">
+                    <span className="text-slate-600">
+                      Resulting Stock: <strong>On-Hand {newOnHand}</strong> •{' '}
+                      <strong>Damaged {newDamaged}</strong> •{' '}
+                      <strong className="text-emerald-700">Available {newAvail}</strong>
+                    </span>
+                    {isDmg && (
+                      <StatusPill tone="warning" hideIcon>
+                        Non-Sellable Damaged
+                      </StatusPill>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Reference & Supplier / Reorder */}
+              {(opType === 'Receipt' || opType === 'Issue') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Reference Number (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={opRef}
+                      onChange={(e) => setOpRef(e.target.value)}
+                      placeholder={opType === 'Receipt' ? 'e.g. GRN-2026-99' : 'e.g. ISS-2026-41'}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
+                    />
+                  </div>
+                  {opType === 'Receipt' && (
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Supplier (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={opSupplier}
+                        onChange={(e) => setOpSupplier(e.target.value)}
+                        placeholder="e.g. Tiruppur Looms Pvt Ltd"
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Reason (Dropdown for Issue, Count, Adjustment; text for Receipt) */}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Reason {opType !== 'Receipt' ? '*' : ''}
+                </label>
+                {opType === 'Issue' || opType === 'Cycle Count' || opType === 'Adjustment' ? (
+                  <select
+                    value={opReason}
+                    onChange={(e) => {
+                      setOpReason(e.target.value);
+                      if (opError) setOpError(null);
+                    }}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                  >
+                    {(opType === 'Issue'
+                      ? ISSUE_REASONS
+                      : opType === 'Cycle Count'
+                      ? COUNT_REASONS
+                      : ADJUSTMENT_REASONS
+                    ).map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={opReason}
+                    onChange={(e) => {
+                      setOpReason(e.target.value);
+                      if (opError) setOpError(null);
+                    }}
+                    placeholder="Explain stock receipt..."
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {opType === 'Adjustment'
+                    ? 'Audit Remarks (Optional)'
+                    : opType === 'Cycle Count'
+                    ? 'Count Notes / Remarks (Optional)'
+                    : 'Remarks (Optional)'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={opRemarks}
+                  onChange={(e) => setOpRemarks(e.target.value)}
+                  placeholder="Optional notes for audit trail..."
+                  className="w-full p-2.5 rounded-lg border border-slate-200"
+                />
+              </div>
+            </>
+          )}
+        </form>
+      </Drawer>
+
+      {/* Stock Detail (View) Modal */}
+      <Drawer
+        open={!!viewBalance}
+        onClose={() => setViewBalanceId(null)}
+        title={viewBalance ? `${viewBalance.productName} (${viewBalance.sku})` : 'Stock Details'}
+        subtitle={
+          viewBalance
+            ? `${viewBalance.warehouseName} • Last updated: ${viewBalance.lastUpdated}`
+            : undefined
+        }
+        size="md"
+      >
+        {viewBalance && (() => {
+          const avail = computeAvailableStock(viewBalance);
+          const isOut = avail <= 0;
+          const isCritical = avail <= Math.floor(viewBalance.reorderLevel * 0.4);
+          const isLow = avail < viewBalance.reorderLevel;
+          const matchedProd = products.find((p) => p.id === viewBalance.productId);
+          const matchedVar = matchedProd?.variants.find((v) => v.id === viewBalance.variantId);
+          const colour =
+            viewBalance.colour ?? matchedVar?.colour ?? matchedVar?.attributes.Colour ?? '—';
+          const size =
+            viewBalance.size ?? matchedVar?.size ?? matchedVar?.attributes.Size ?? '—';
+
+          return (
+            <div className="space-y-4 text-sm">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <p className="text-xs text-slate-500 font-mono">
+                    Model: {viewBalance.productCode ?? matchedProd?.code ?? '—'} • SKU:{' '}
+                    {viewBalance.sku}
+                  </p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    Colour: {colour} • Size: {size}
+                  </p>
+                </div>
+                <StatusPill
+                  tone={isOut || isCritical ? 'danger' : isLow ? 'warning' : 'success'}
+                  hideIcon
+                >
+                  {isOut
+                    ? 'Out of Stock'
+                    : isCritical
+                    ? 'Critical Low Stock'
+                    : isLow
+                    ? 'Low Stock'
+                    : 'In Stock'}
+                </StatusPill>
+              </div>
+
+              {/* Quantity Breakdown */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-3 rounded-xl border border-slate-200 bg-white">
+                  <p className="text-xs text-slate-500">On-Hand</p>
+                  <p className="text-lg font-bold text-slate-900 tabular-nums">
+                    {viewBalance.onHand}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200 bg-white">
+                  <p className="text-xs text-slate-500">Reserved</p>
+                  <p className="text-lg font-bold text-sky-700 tabular-nums">
+                    {viewBalance.reserved}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200 bg-white">
+                  <p className="text-xs text-slate-500">Damaged</p>
+                  <p className="text-lg font-bold text-rose-600 tabular-nums">
+                    {viewBalance.damaged}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/50">
+                  <p className="text-xs text-emerald-800">Available</p>
+                  <p className="text-lg font-bold text-emerald-700 tabular-nums">
+                    {avail}
+                  </p>
+                </div>
+              </div>
+
+              {showValuation && (
+                <div className="p-3 rounded-xl border border-slate-200 bg-white flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-600">
+                    Stock Cost Valuation ({viewBalance.onHand} × {fmt(viewBalance.costPrice)})
+                  </span>
+                  <span className="font-bold text-slate-900 tabular-nums">
+                    {fmt(viewBalance.onHand * viewBalance.costPrice)}
+                  </span>
+                </div>
+              )}
+
+              {/* Reorder Level Configuration */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-800">
+                    Reorder Level (Low-Stock Alert Threshold)
+                  </label>
+                  <span className="text-[11.5px] text-slate-500">
+                    Alert triggers when Available &lt; Reorder
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    aria-label="Edit reorder level"
+                    value={reorderDraft}
+                    onChange={(e) => setReorderDraft(Math.max(0, Number(e.target.value) || 0))}
+                    disabled={!canOperate}
+                    className="w-28 h-9 px-3 rounded-lg border border-slate-200 bg-white tabular-nums"
+                  />
+                  {canOperate && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => updateReorderLevel(viewBalance.id, reorderDraft)}
+                    >
+                      Save Reorder Level
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {/* Quick Actions for this SKU & Location */}
+              {canOperate && (
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        setViewBalanceId(null);
+                        openOperation('Receipt', viewBalance);
+                      }}
+                    >
+                      <ArrowDownToLine className="w-3.5 h-3.5" /> Receipt
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setViewBalanceId(null);
+                        openOperation('Issue', viewBalance);
+                      }}
+                    >
+                      <ArrowUpFromLine className="w-3.5 h-3.5" /> Issue
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setViewBalanceId(null);
+                        openOperation('Cycle Count', viewBalance);
+                      }}
+                    >
+                      Stock Count
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setViewBalanceId(null);
+                        openOperation('Adjustment', viewBalance);
+                      }}
+                    >
+                      Adjust
+                    </Button>
+                    {can('transfers', 'create') && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setViewBalanceId(null);
+                          navigate('/transfers');
+                        }}
+                      >
+                        Transfer
+                      </Button>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setViewBalanceId(null)}
+                  >
+                    Close
+                  </Button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+      </Drawer>
+    </div>
+  );
+};

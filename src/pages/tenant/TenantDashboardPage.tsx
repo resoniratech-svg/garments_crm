@@ -1,0 +1,1347 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Boxes,
+  Building2,
+  Check,
+  CheckSquare,
+  ClipboardCheck,
+  FileText,
+  Lock,
+  MapPin,
+  Receipt,
+  Shield,
+  ShoppingBag,
+  Target,
+  TrendingUp,
+  Truck,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { useAppStore } from '@/store/useAppStore';
+import { usePermissions } from '@/hooks/usePermissions';
+import { formatTenantCurrency } from '@/data/tenants';
+import { computeAvailableStock } from '@/data/inventoryData';
+import {
+  computeNonOverlappingTargetSummary,
+  computeTargetAchieved,
+  DEFAULT_TARGET_SETTINGS,
+  filterScopedSalesTargets,
+  isTargetCurrentlyEffective,
+} from '@/data/catalogueTargetsData';
+import { getTenantTodayDate } from '@/utils/date';
+import {
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  EmptyState,
+  PageHeader,
+  StatCard,
+  StatusPill,
+} from '@/components/ui/primitives';
+
+export const TenantDashboardPage: React.FC = () => {
+  const navigate = useNavigate();
+  const activeTenantId = useAppStore((s) => s.activeTenantId);
+  const tenantDatasets = useAppStore((s) => s.tenantDatasets);
+  const tenantTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
+  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
+  const stockBalances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
+  const targets = useAppStore((s) => s.tenantTargets[s.activeTenantId] ?? []);
+  const targetSettings = useAppStore((s) => s.tenantTargetSettings[s.activeTenantId] ?? DEFAULT_TARGET_SETTINGS);
+  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
+  const posSales = useAppStore((s) => s.tenantPosSales[s.activeTenantId] ?? []);
+  const storeReturns = useAppStore((s) => s.tenantReturns[s.activeTenantId] ?? []);
+  const tenantCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
+  const tenantQuotations = useAppStore((s) => s.tenantQuotations[s.activeTenantId] ?? []);
+  const tenantOrders = useAppStore((s) => s.tenantSalesOrders[s.activeTenantId] ?? []);
+  const resolvedApprovalIds = useAppStore((s) => s.resolvedApprovalIds[s.activeTenantId] ?? []);
+  const resolveApprovalItem = useAppStore((s) => s.resolveApprovalItem);
+
+  const { user, tenant, can, canSeeSensitive, hasCapability, scopeOf, directReportIds } = usePermissions();
+
+  const [selectedLocationId, setSelectedLocationId] = useState<string>('all');
+
+  useEffect(() => {
+    setSelectedLocationId('all');
+  }, [activeTenantId, user?.id]);
+
+  const data = tenantDatasets[activeTenantId];
+  const dashScope = scopeOf('dashboard');
+
+  const accessibleBranches = useMemo(() => {
+    if (!tenant || !user) return [];
+    const allowedIds = user.delegationCeiling?.allowedBranchIds;
+    if (allowedIds && !allowedIds.includes('*')) {
+      return tenant.branches.filter((b) => allowedIds.includes(b.id));
+    }
+    if (user.roleCategory === 'company_super_admin' || dashScope === 'company') {
+      return tenant.branches;
+    }
+    return user.branchId
+      ? tenant.branches.filter((b) => b.id === user.branchId)
+      : tenant.branches.slice(0, 1);
+  }, [tenant, user, dashScope]);
+
+  const showLocationFilter =
+    accessibleBranches.length > 1 &&
+    (user?.roleCategory === 'company_super_admin' || dashScope === 'company');
+
+  const selectedBranch = useMemo(
+    () =>
+      selectedLocationId === 'all'
+        ? null
+        : accessibleBranches.find((b) => b.id === selectedLocationId) ?? null,
+    [selectedLocationId, accessibleBranches]
+  );
+
+  const totalBranchRevenue = useMemo(
+    () => accessibleBranches.reduce((sum, b) => sum + b.revenueMonthly, 0),
+    [accessibleBranches]
+  );
+
+  const branchShare = useMemo(() => {
+    if (!selectedBranch || totalBranchRevenue <= 0) return 1;
+    return selectedBranch.revenueMonthly / totalBranchRevenue;
+  }, [selectedBranch, totalBranchRevenue]);
+
+  const taskScope = scopeOf('tasks');
+  const scopedTasks = useMemo(() => {
+    if (!can('tasks', 'view')) return [];
+    let list = tenantTasks;
+    if (user?.roleCategory === 'company_super_admin' || taskScope === 'company') {
+      list = tenantTasks;
+    } else if (taskScope === 'direct_reports') {
+      list = tenantTasks.filter(
+        (t) => t.assigneeId === user?.id || directReportIds.includes(t.assigneeId)
+      );
+    } else if (taskScope === 'branch' && user?.branchId) {
+      list = tenantTasks.filter((t) => t.branchId === user.branchId);
+    } else {
+      list = tenantTasks.filter((t) => t.assigneeId === user?.id);
+    }
+    if (selectedBranch) {
+      return list.filter((t) => t.branchId === selectedBranch.id);
+    }
+    return list;
+  }, [tenantTasks, can, user, taskScope, directReportIds, selectedBranch]);
+
+  const openTasksCount = scopedTasks.filter((t) => t.status !== 'Completed').length;
+  const overdueTasksCount = scopedTasks.filter((t) => t.status === 'Overdue').length;
+
+  const locationWarehouseIds = useMemo(() => {
+    if (!selectedBranch) return null;
+    return new Set(
+      warehouses.filter((w) => w.branchId === selectedBranch.id).map((w) => w.id)
+    );
+  }, [selectedBranch, warehouses]);
+
+  const scopedStockBalances = useMemo(() => {
+    if (!locationWarehouseIds) return stockBalances;
+    return stockBalances.filter((b) => locationWarehouseIds.has(b.warehouseId));
+  }, [stockBalances, locationWarehouseIds]);
+
+  const liveOnHand =
+    stockBalances.length > 0
+      ? scopedStockBalances.reduce((s, b) => s + b.onHand, 0)
+      : Math.round(data.kpis.stockUnitsOnHand * branchShare);
+  const liveValuation =
+    stockBalances.length > 0
+      ? scopedStockBalances.reduce((s, b) => s + b.onHand * b.costPrice, 0)
+      : Math.round(data.kpis.stockValuation * branchShare);
+  const liveLowStock =
+    stockBalances.length > 0
+      ? scopedStockBalances.filter((b) => computeAvailableStock(b) < b.reorderLevel)
+      : [];
+  const liveLowStockCount =
+    stockBalances.length > 0
+      ? liveLowStock.length
+      : Math.round(data.kpis.lowStockSkus * branchShare);
+
+  const displayedTrend = useMemo(() => {
+    if (!selectedBranch) return data.salesTrend;
+    return data.salesTrend.map((point) => ({
+      ...point,
+      revenue: Math.round(point.revenue * branchShare),
+      collections: Math.round(point.collections * branchShare),
+      orders: Math.max(1, Math.round(point.orders * branchShare)),
+      quotations: Math.max(1, Math.round(point.quotations * branchShare)),
+    }));
+  }, [data.salesTrend, selectedBranch, branchShare]);
+
+  const displayedLowStockWatchlist = useMemo(() => {
+    if (!selectedBranch) return data.lowStockItems;
+    const whNames = new Set(
+      warehouses.filter((w) => w.branchId === selectedBranch.id).map((w) => w.name)
+    );
+    return data.lowStockItems.filter((item) => whNames.has(item.warehouse));
+  }, [data.lowStockItems, selectedBranch, warehouses]);
+
+  const tenantToday = getTenantTodayDate(tenant?.timezone);
+  const userEmp = useMemo(
+    () => employees.find((e) => e.id === user?.id),
+    [employees, user]
+  );
+  const reportingMap = useMemo(() => {
+    const map: Record<string, string | undefined> = {};
+    employees.forEach((e) => {
+      map[e.id] = e.reportingManagerId;
+    });
+    return map;
+  }, [employees]);
+  const storeMap = useMemo(() => {
+    const map: Record<string, string | undefined> = {};
+    employees.forEach((e) => {
+      map[e.id] = e.storeId;
+    });
+    return map;
+  }, [employees]);
+
+  const effectiveTargets = useMemo(
+    () =>
+      targets.filter(
+        (t) =>
+          isTargetCurrentlyEffective(t, tenantToday) &&
+          (!selectedBranch || t.branchId === selectedBranch.id)
+      ),
+    [targets, tenantToday, selectedBranch]
+  );
+
+  const targetScope = scopeOf('sales_targets');
+  const scopedEffectiveTargets = useMemo(
+    () =>
+      filterScopedSalesTargets({
+        targets: effectiveTargets,
+        user: user ?? null,
+        scope: targetScope,
+        directReportIds,
+        userStoreId: userEmp?.storeId,
+      }),
+    [effectiveTargets, user, targetScope, directReportIds, userEmp]
+  );
+
+  const monthlyTargetSummary = useMemo(
+    () =>
+      computeNonOverlappingTargetSummary(
+        scopedEffectiveTargets,
+        targetSettings,
+        'Monthly',
+        reportingMap,
+        storeMap,
+        tenantToday
+      ),
+    [scopedEffectiveTargets, targetSettings, reportingMap, storeMap, tenantToday]
+  );
+
+  const dailyTargetSummary = useMemo(
+    () =>
+      computeNonOverlappingTargetSummary(
+        scopedEffectiveTargets,
+        targetSettings,
+        'Daily',
+        reportingMap,
+        storeMap,
+        tenantToday
+      ),
+    [scopedEffectiveTargets, targetSettings, reportingMap, storeMap, tenantToday]
+  );
+
+  const myTargetRec = effectiveTargets.find(
+    (t) => t.entityType === 'employee' && t.entityId === user?.id && t.periodType === 'Monthly'
+  );
+  const directReportsTargetRec = effectiveTargets.find(
+    (t) => t.entityType === 'direct_reports' && t.entityId === user?.id && t.periodType === 'Monthly'
+  );
+  const hasTenantTargets = targets.length > 0;
+  const liveMyTarget = hasTenantTargets ? (myTargetRec?.targetAmount ?? 0) : data.kpis.myTargetAmount;
+  const liveMyAchieved = myTargetRec
+    ? computeTargetAchieved(myTargetRec, targetSettings)
+    : hasTenantTargets
+    ? 0
+    : data.kpis.myAchievedAmount;
+  const liveDirectReportsTarget = hasTenantTargets
+    ? (directReportsTargetRec?.targetAmount ?? 0)
+    : data.kpis.directReportsTargetAmount;
+  const liveDirectReportsAchieved = directReportsTargetRec
+    ? computeTargetAchieved(directReportsTargetRec, targetSettings)
+    : hasTenantTargets
+    ? 0
+    : data.kpis.directReportsAchievedAmount;
+
+  const canApproveAny =
+    user?.roleCategory === 'company_super_admin' ||
+    can('quotations', 'approve') ||
+    can('sales_orders', 'approve') ||
+    can('inventory', 'approve');
+
+  const pendingApprovals = useMemo(
+    () =>
+      data.approvalQueue.filter(
+        (item) =>
+          !resolvedApprovalIds.includes(item.id) &&
+          can(item.module, 'view') &&
+          (user?.roleCategory === 'company_super_admin' || can(item.module, 'approve'))
+      ),
+    [data.approvalQueue, resolvedApprovalIds, can, user?.roleCategory]
+  );
+
+  const visibleActivities = useMemo(
+    () =>
+      data.recentActivities.filter((act) => {
+        if (!can(act.module, 'view')) return false;
+        if (act.requiresSensitiveFinance && !canSeeSensitive('revenue')) return false;
+        return true;
+      }),
+    [data.recentActivities, can, canSeeSensitive]
+  );
+
+  const recentOrders = useMemo(() => {
+    if (!can('sales_orders', 'view')) return [];
+    const base = selectedBranch
+      ? tenantOrders.filter((o) => o.branchId === selectedBranch.id)
+      : tenantOrders;
+    return base.slice(0, 4);
+  }, [can, tenantOrders, selectedBranch]);
+
+  if (!user || !tenant) return null;
+
+  const fmt = (amount: number) => formatTenantCurrency(tenant, amount);
+  const role = user.roleCategory;
+  const showRevenue = canSeeSensitive('revenue') && (hasCapability('viewSalesReports') || role === 'company_super_admin' || role === 'sales_manager' || role === 'accounts_manager');
+  const displayedMonthlyRevenue = selectedBranch
+    ? selectedBranch.revenueMonthly
+    : data.kpis.monthlyRevenue;
+  const displayedActiveOrders = selectedBranch
+    ? Math.max(1, Math.round(data.kpis.activeOrders * branchShare))
+    : data.kpis.activeOrders;
+  const displayedPendingOrders = selectedBranch
+    ? Math.max(0, Math.round(data.kpis.ordersPendingApproval * branchShare))
+    : data.kpis.ordersPendingApproval;
+  const displayedReceivables = selectedBranch
+    ? Math.round(data.kpis.receivablesOutstanding * branchShare)
+    : data.kpis.receivablesOutstanding;
+  const displayedBranches = selectedBranch ? [selectedBranch] : accessibleBranches;
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'Overview' },
+          { label: 'Dashboard' },
+        ]}
+        title="Dashboard"
+        description="Overview of your business performance and daily operations."
+        actions={
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {showLocationFilter && (
+              <div className="relative flex items-center">
+                <MapPin className="w-3.5 h-3.5 text-slate-500 absolute left-3 pointer-events-none" />
+                <select
+                  aria-label="Filter by location"
+                  value={selectedLocationId}
+                  onChange={(e) => setSelectedLocationId(e.target.value)}
+                  className="h-9 pl-8 pr-8 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-accent/25"
+                >
+                  <option value="all">All Locations</option>
+                  {accessibleBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {can('pos_billing', 'create') && role === 'billing_staff' && (
+              <Button size="sm" onClick={() => navigate('/pos-billing')}>
+                <ShoppingBag className="w-3.5 h-3.5" />
+                Launch POS Counter
+              </Button>
+            )}
+            {can('quotations', 'create') && (role === 'field_sales_executive' || role === 'sales_manager') && (
+              <Button size="sm" onClick={() => navigate('/quotations')}>
+                <FileText className="w-3.5 h-3.5" />
+                New Quotation
+              </Button>
+            )}
+            {can('employees', 'create') && role === 'company_admin' && (
+              <Button size="sm" variant="outline" onClick={() => navigate('/employees')}>
+                <Users className="w-3.5 h-3.5" />
+                Manage Employees
+              </Button>
+            )}
+            {can('admin_management', 'manage') && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => navigate('/admin-management')}
+                className="text-slate-600 hover:text-slate-900"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                Admin Delegation
+              </Button>
+            )}
+          </div>
+        }
+      />
+
+      {/* ==================================================================== */}
+      {/* 1. COMPANY SUPER ADMIN & COMPANY ADMIN (PERMITTED METRICS)           */}
+      {/* ==================================================================== */}
+      {(role === 'company_super_admin' || role === 'company_admin') && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {showRevenue ? (
+              <StatCard
+                label="Monthly Revenue"
+                value={fmt(displayedMonthlyRevenue)}
+                delta={data.kpis.revenueDelta}
+                deltaTone="positive"
+                subtitle={selectedBranch ? selectedBranch.name : 'vs last month'}
+                icon={<TrendingUp className="w-4 h-4" />}
+                onClick={() => can('reports', 'view') && navigate('/reports')}
+              />
+            ) : (
+              <StatCard
+                label="Workforce Attendance"
+                value={`${data.kpis.checkedInToday} / ${data.kpis.activeEmployees}`}
+                delta="Checked In Today"
+                deltaTone="positive"
+                subtitle={selectedBranch ? selectedBranch.name : 'Active company roster'}
+                icon={<ClipboardCheck className="w-4 h-4" />}
+                onClick={() => can('attendance', 'view') && navigate('/attendance')}
+              />
+            )}
+
+            {can('sales_orders', 'view') && (
+              <StatCard
+                label="Active Sales Orders"
+                value={displayedActiveOrders}
+                delta={`${displayedPendingOrders} Pending Approval`}
+                deltaTone="neutral"
+                subtitle={can('quotations', 'view') ? `${data.kpis.openQuotations} open quotations` : 'Order fulfilment scope'}
+                icon={<FileText className="w-4 h-4" />}
+                onClick={() => navigate('/sales-orders')}
+              />
+            )}
+
+            {canSeeSensitive('paymentReports') && can('invoices', 'view') ? (
+              <StatCard
+                label="Receivables Outstanding"
+                value={fmt(displayedReceivables)}
+                delta={`${data.kpis.overdueInvoicesCount} Overdue`}
+                deltaTone="negative"
+                subtitle={selectedBranch ? selectedBranch.name : 'Across open customer invoices'}
+                icon={<Wallet className="w-4 h-4" />}
+                onClick={() => navigate('/invoices')}
+              />
+            ) : (
+              <StatCard
+                label="Open Tasks & Follow-ups"
+                value={openTasksCount}
+                delta={`${overdueTasksCount} Overdue`}
+                deltaTone={overdueTasksCount > 0 ? 'negative' : 'neutral'}
+                subtitle={selectedBranch ? selectedBranch.name : 'Operational task queue'}
+                icon={<CheckSquare className="w-4 h-4" />}
+                onClick={() => can('tasks', 'view') && navigate('/tasks')}
+              />
+            )}
+
+            {can('inventory', 'view') ? (
+              <StatCard
+                label="Inventory Health"
+                value={liveOnHand.toLocaleString()}
+                delta={`${liveLowStockCount} Low Stock SKUs`}
+                deltaTone={liveLowStockCount > 0 ? 'negative' : 'positive'}
+                subtitle={
+                  canSeeSensitive('costPrice')
+                    ? `Valuation: ${fmt(liveValuation)}`
+                    : `${data.kpis.pendingDispatches} pending dispatches`
+                }
+                icon={<Boxes className="w-4 h-4" />}
+                onClick={() => navigate('/inventory')}
+              />
+            ) : can('customers', 'view') ? (
+              <StatCard
+                label="Active Customers"
+                value={data.kpis.activeCustomers}
+                delta={`+${data.kpis.newCustomersThisMonth} This Month`}
+                deltaTone="positive"
+                subtitle="CRM account directory"
+                icon={<Building2 className="w-4 h-4" />}
+                onClick={() => navigate('/customers')}
+              />
+            ) : null}
+          </div>
+
+          {can('sales_targets', 'view') && showRevenue && (monthlyTargetSummary.totalTarget > 0 || dailyTargetSummary.totalTarget > 0) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <StatCard
+                label="Active Monthly Target (Non-Overlapping)"
+                value={fmt(monthlyTargetSummary.totalAchieved)}
+                delta={`${
+                  monthlyTargetSummary.totalTarget > 0
+                    ? Math.round((monthlyTargetSummary.totalAchieved / monthlyTargetSummary.totalTarget) * 100)
+                    : 0
+                }% of ${fmt(monthlyTargetSummary.totalTarget)}`}
+                deltaTone="positive"
+                subtitle="Approved effective monthly targets only"
+                icon={<Target className="w-4 h-4" />}
+                onClick={() => navigate('/sales-targets')}
+              />
+              <StatCard
+                label="Active Daily Target (Non-Overlapping)"
+                value={fmt(dailyTargetSummary.totalAchieved)}
+                delta={`${
+                  dailyTargetSummary.totalTarget > 0
+                    ? Math.round((dailyTargetSummary.totalAchieved / dailyTargetSummary.totalTarget) * 100)
+                    : 0
+                }% of ${fmt(dailyTargetSummary.totalTarget)}`}
+                deltaTone="positive"
+                subtitle="Approved effective daily targets only"
+                icon={<Target className="w-4 h-4" />}
+                onClick={() => navigate('/sales-targets')}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {showRevenue ? (
+              <Card className="lg:col-span-7">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Revenue & Collections Trend ({tenant.currency})</CardTitle>
+                    <CardDescription>
+                      {selectedBranch
+                        ? `6-month performance — ${selectedBranch.name}`
+                        : '6-month performance across all locations'}
+                    </CardDescription>
+                  </div>
+                </CardHeader>
+                <CardContent className="h-72">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={displayedTrend} margin={{ top: 10, right: 12, left: 4, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor={tenant.theme.accent} stopOpacity={0.24} />
+                          <stop offset="95%" stopColor={tenant.theme.accent} stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                      <XAxis dataKey="period" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                      <Tooltip
+                        formatter={(value: number) => fmt(value)}
+                        contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '12px' }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="revenue"
+                        name="Invoiced Revenue"
+                        stroke={tenant.theme.accent}
+                        strokeWidth={2.2}
+                        fill="url(#revGrad)"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="collections"
+                        name="Collections"
+                        stroke="#10B981"
+                        strokeWidth={1.8}
+                        fill="transparent"
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </CardContent>
+              </Card>
+            ) : (
+              <Card className="lg:col-span-7">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Tasks & Operational Queue</CardTitle>
+                    <CardDescription>Assigned work and upcoming operational deadlines</CardDescription>
+                  </div>
+                  {can('tasks', 'view') && (
+                    <Button variant="ghost" size="sm" onClick={() => navigate('/tasks')}>
+                      All tasks
+                    </Button>
+                  )}
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {scopedTasks.length === 0 ? (
+                    <EmptyState
+                      icon={<CheckSquare className="w-5 h-5" />}
+                      title="No open tasks"
+                      description="No active tasks match the selected location filter."
+                    />
+                  ) : (
+                    scopedTasks.slice(0, 4).map((t) => (
+                      <div key={t.id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 truncate">{t.title}</p>
+                          <p className="text-[13px] text-slate-600 mt-0.5">
+                            Assignee: {t.assigneeName} • Due {t.dueDate} {t.dueTime}
+                          </p>
+                        </div>
+                        <StatusPill tone={t.status === 'Overdue' ? 'danger' : t.status === 'Completed' ? 'success' : t.status === 'In Progress' ? 'info' : 'warning'}>
+                          {t.status}
+                        </StatusPill>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Approval Queue (only shown when user holds approval permissions) */}
+            {canApproveAny ? (
+              <Card className="lg:col-span-5">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Pending Approvals</CardTitle>
+                    <CardDescription>Requests awaiting sign-off</CardDescription>
+                  </div>
+                  <StatusPill tone={pendingApprovals.length > 0 ? 'warning' : 'success'} hideIcon>
+                    {pendingApprovals.length} Open
+                  </StatusPill>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {pendingApprovals.length === 0 ? (
+                    <EmptyState
+                      icon={<Check className="w-5 h-5" />}
+                      title="Approval queue clear"
+                      description="All pending quotations, orders, and stock adjustments have been reviewed."
+                    />
+                  ) : (
+                    pendingApprovals.map((apr) => (
+                      <div
+                        key={apr.id}
+                        className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/40 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <StatusPill tone="neutral" hideIcon>
+                                {apr.type}
+                              </StatusPill>
+                              <span className="text-[13px] font-bold text-slate-900">{apr.reference}</span>
+                            </div>
+                            <p className="text-[13.5px] text-slate-700 mt-1">{apr.subject}</p>
+                          </div>
+                          {apr.amount !== undefined && showRevenue && (
+                            <span className="text-[13.5px] font-bold text-slate-900 tabular-nums shrink-0">
+                              {fmt(apr.amount)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                          <span className="text-[13px] text-slate-600">
+                            {apr.requestedBy} • {apr.submittedAt}
+                          </span>
+                          {(can(apr.module, 'approve') || role === 'company_super_admin') && (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => resolveApprovalItem(apr.id, 'rejected', apr.reference)}
+                              >
+                                <X className="w-3 h-3" />
+                                Decline
+                              </Button>
+                              <Button
+                                size="sm"
+                                onClick={() => resolveApprovalItem(apr.id, 'approved', apr.reference)}
+                              >
+                                <Check className="w-3 h-3" />
+                                Approve
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            ) : can('inventory', 'view') ? (
+              <Card className="lg:col-span-5">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Low Stock Alerts</CardTitle>
+                    <CardDescription>Items below minimum reorder threshold</CardDescription>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => navigate('/inventory')}>
+                    Inventory
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {displayedLowStockWatchlist.length === 0 ? (
+                    <EmptyState
+                      icon={<Boxes className="w-5 h-5" />}
+                      title="Stock levels healthy"
+                      description="No low-stock alerts in the selected location."
+                    />
+                  ) : (
+                    displayedLowStockWatchlist.slice(0, 4).map((item) => (
+                      <div
+                        key={item.sku}
+                        className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 truncate">{item.productName}</p>
+                          <p className="text-[13px] text-slate-600 truncate">
+                            <span className="font-mono">{item.sku}</span> • {item.warehouse}
+                          </p>
+                        </div>
+                        <StatusPill tone={item.status === 'Critical' ? 'danger' : 'warning'}>
+                          {item.available}/{item.reorderLevel}
+                        </StatusPill>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            ) : (
+              <Card className="lg:col-span-5">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Recent Activity</CardTitle>
+                    <CardDescription>Updates within your authorized modules</CardDescription>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-2.5">
+                  {visibleActivities.slice(0, 4).map((act) => (
+                    <div key={act.id} className="p-3 rounded-xl border border-slate-100 bg-slate-50/40">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-slate-900">{act.title}</p>
+                        <span className="text-[12.5px] text-slate-500 shrink-0">{act.timestamp}</span>
+                      </div>
+                      <p className="text-[13px] text-slate-600 mt-0.5">{act.detail}</p>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+          </div>
+
+          {/* Branch Performance / Orders / Low Stock & Activity */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+            {can('branches', 'view') ? (
+              <Card className="xl:col-span-7 overflow-hidden">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Branch Operations Snapshot</CardTitle>
+                    <CardDescription>
+                      {selectedBranch
+                        ? `Performance summary for ${selectedBranch.name}`
+                        : 'Active branches and operational staffing'}
+                    </CardDescription>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => navigate('/locations')}>
+                    Locations
+                  </Button>
+                </CardHeader>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                        <th className="py-2.5 px-4">Branch</th>
+                        <th className="py-2.5 px-4">Manager</th>
+                        <th className="py-2.5 px-4">Staff</th>
+                        {showRevenue && <th className="py-2.5 px-4 text-right">Monthly Achieved</th>}
+                        <th className="py-2.5 px-4">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {displayedBranches.map((b) => (
+                        <tr key={b.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4">
+                            <p className="font-semibold text-slate-900">{b.name}</p>
+                            <p className="text-[13px] text-slate-600">{b.code} • {b.city}</p>
+                          </td>
+                          <td className="py-3 px-4 text-slate-700">{b.managerName}</td>
+                          <td className="py-3 px-4 tabular-nums text-slate-700">{b.employeeCount}</td>
+                          {showRevenue && (
+                            <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900">
+                              {fmt(b.revenueMonthly)}
+                            </td>
+                          )}
+                          <td className="py-3 px-4">
+                            <StatusPill tone="success">Active</StatusPill>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            ) : can('sales_orders', 'view') ? (
+              <Card className="xl:col-span-7 overflow-hidden">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Recent Sales Orders</CardTitle>
+                    <CardDescription>Latest customer orders in progress</CardDescription>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => navigate('/sales-orders')}>
+                    Sales Orders
+                  </Button>
+                </CardHeader>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                        <th className="py-2.5 px-4">Order #</th>
+                        <th className="py-2.5 px-4">Customer</th>
+                        {showRevenue && <th className="py-2.5 px-4 text-right">Total</th>}
+                        <th className="py-2.5 px-4">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {recentOrders.map((ord) => (
+                        <tr key={ord.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4 font-mono font-semibold text-slate-900">{ord.orderNumber}</td>
+                          <td className="py-3 px-4 text-slate-700">{ord.customerName}</td>
+                          {showRevenue && (
+                            <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900">
+                              {fmt(ord.grandTotal)}
+                            </td>
+                          )}
+                          <td className="py-3 px-4">
+                            <StatusPill tone={ord.status === 'Completed' ? 'success' : 'info'}>
+                              {ord.status}
+                            </StatusPill>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            ) : null}
+
+            <Card className={can('branches', 'view') || can('sales_orders', 'view') ? 'xl:col-span-5' : 'xl:col-span-12'}>
+              <CardHeader>
+                <div>
+                  <CardTitle>Recent Activity & Alerts</CardTitle>
+                  <CardDescription>Permitted operational events and stock reminders</CardDescription>
+                </div>
+                {can('inventory', 'view') && displayedLowStockWatchlist.length > 0 && (
+                  <Button variant="ghost" size="sm" onClick={() => navigate('/inventory')}>
+                    {displayedLowStockWatchlist.length} Low Stock
+                  </Button>
+                )}
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {visibleActivities.map((act) => (
+                  <div key={act.id} className="p-3 rounded-xl border border-slate-100 bg-slate-50/40">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-semibold text-slate-900">{act.title}</p>
+                      <span className="text-[12.5px] text-slate-500 shrink-0">{act.timestamp}</span>
+                    </div>
+                    <p className="text-[13.5px] text-slate-600 mt-1">{act.detail}</p>
+                    <p className="text-[12.5px] text-slate-500 mt-1">Actor: {act.actor}</p>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </div>
+
+          {role === 'company_admin' && user.delegationCeiling && (
+            <Card className="border-dashed border-accent-border bg-accent-soft/25">
+              <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <Lock className="w-4 h-4 text-accent-fg shrink-0 mt-0.5" />
+                  <div className="text-sm">
+                    <p className="font-semibold text-slate-900">Delegated Authority Scope</p>
+                    <p className="text-[13px] text-slate-600 mt-0.5">{user.delegationCeiling.note}</p>
+                  </div>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => navigate('/roles-permissions')}>
+                  View Ceiling
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+        </>
+      )}
+
+      {/* ==================================================================== */}
+      {/* 2. SALES MANAGER DASHBOARD                                           */}
+      {/* ==================================================================== */}
+      {(role === 'sales_manager' || role === 'field_sales_manager') && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <StatCard
+              label="Direct Reports Target Achievement"
+              value={fmt(liveDirectReportsAchieved)}
+              delta={`${Math.round((liveDirectReportsAchieved / Math.max(1, liveDirectReportsTarget)) * 100)}% of Target`}
+              deltaTone="positive"
+              subtitle={`Target: ${fmt(liveDirectReportsTarget)}`}
+              icon={<Target className="w-4 h-4" />}
+              onClick={() => navigate('/sales-targets')}
+            />
+            <StatCard
+              label="Open Territory Quotations"
+              value={data.kpis.openQuotations}
+              delta={`${data.kpis.quotationConversionRate} Win Rate`}
+              deltaTone="positive"
+              subtitle="Quotations excluded from achieved sales"
+              icon={<FileText className="w-4 h-4" />}
+              onClick={() => navigate('/quotations')}
+            />
+            {can('sales_orders', 'approve') && (
+              <StatCard
+                label="Pending Order Approvals"
+                value={pendingApprovals.length}
+                delta="Direct Reports Queue"
+                deltaTone="neutral"
+                subtitle="Requires manager sign-off"
+                icon={<ClipboardCheck className="w-4 h-4" />}
+                onClick={() => navigate('/sales-orders')}
+              />
+            )}
+            <StatCard
+              label="Active Accounts in Territory"
+              value={data.kpis.activeCustomers}
+              delta={`+${data.kpis.newCustomersThisMonth} New`}
+              deltaTone="positive"
+              subtitle="Assigned commercial customers"
+              icon={<Building2 className="w-4 h-4" />}
+              onClick={() => navigate('/customers')}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <Card className="lg:col-span-7">
+              <CardHeader>
+                <div>
+                  <CardTitle>Direct Reports Orders vs Quotations Pipeline</CardTitle>
+                  <CardDescription>Confirmed sales orders compared against quotation volume</CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent className="h-72">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={displayedTrend} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                    <XAxis dataKey="period" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                    <Tooltip contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '12px' }} />
+                    <Bar dataKey="quotations" name="Quotations" fill="#CBD5E1" radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="orders" name="Confirmed Orders" fill={tenant.theme.accent} radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-5">
+              <CardHeader>
+                <div>
+                  <CardTitle>Direct Reports Leaderboard</CardTitle>
+                  <CardDescription>Confirmed order achievement vs monthly target</CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {(scopedEffectiveTargets.filter((t) => t.entityType === 'employee' && t.periodType === 'Monthly').length > 0
+                  ? scopedEffectiveTargets
+                      .filter((t) => t.entityType === 'employee' && t.periodType === 'Monthly')
+                      .map((t) => ({
+                        id: t.id,
+                        name: t.entityName,
+                        unitLabel: t.periodLabel,
+                        achieved: computeTargetAchieved(t, targetSettings),
+                        target: t.targetAmount,
+                        ordersCount: t.history.length,
+                      }))
+                  : data.topPerformers
+                ).map((rep) => {
+                  const pct = Math.min(100, Math.round((rep.achieved / Math.max(1, rep.target)) * 100));
+                  return (
+                    <div key={rep.id} className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <div>
+                          <span className="font-semibold text-slate-900">{rep.name}</span>
+                          <span className="text-slate-400 ml-1.5">• {rep.unitLabel}</span>
+                        </div>
+                        <span className="font-bold text-slate-900 tabular-nums">
+                          {canSeeSensitive('revenue') ? `${fmt(rep.achieved)} (${pct}%)` : `${pct}% (${rep.ordersCount} orders)`}
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-accent transition-all"
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </div>
+        </>
+      )}
+
+      {/* ==================================================================== */}
+      {/* 3. SALES EXECUTIVE DASHBOARD                                         */}
+      {/* ==================================================================== */}
+      {(role === 'field_sales_executive' || role === 'store_sales_executive') && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <StatCard
+              label="My Monthly Target"
+              value={fmt(liveMyAchieved)}
+              delta={`${Math.round((liveMyAchieved / Math.max(1, liveMyTarget)) * 100)}% Achieved`}
+              deltaTone="positive"
+              subtitle={`Goal: ${fmt(liveMyTarget)}`}
+              icon={<Target className="w-4 h-4" />}
+              onClick={() => navigate('/sales-targets')}
+            />
+            <StatCard
+              label="Assigned Customers"
+              value={
+                scopeOf('customers') === 'assigned'
+                  ? tenantCustomers.filter((c) => c.assignedEmployeeId === user.id).length
+                  : tenantCustomers.length
+              }
+              delta={scopeOf('customers') === 'assigned' ? 'Own Scope' : 'CRM Scope'}
+              deltaTone="neutral"
+              subtitle="Active commercial customers"
+              icon={<Building2 className="w-4 h-4" />}
+              onClick={() => navigate('/customers')}
+            />
+            <StatCard
+              label="My Quotations"
+              value={
+                scopeOf('quotations') === 'own'
+                  ? tenantQuotations.filter((q) => q.ownerId === user.id).length
+                  : tenantQuotations.length
+              }
+              delta={`${tenantQuotations.filter((q) => q.status === 'Sent' || q.status === 'Draft').length} Active`}
+              deltaTone="neutral"
+              subtitle="Convert accepted quotes to orders"
+              icon={<FileText className="w-4 h-4" />}
+              onClick={() => navigate('/quotations')}
+            />
+            <StatCard
+              label="My Tasks"
+              value={openTasksCount}
+              delta={`${scopedTasks.filter((t) => t.priority === 'High' && t.status !== 'Completed').length} High Priority`}
+              deltaTone="warning"
+              subtitle="Assigned to you"
+              icon={<CheckSquare className="w-4 h-4" />}
+              onClick={() => navigate('/tasks')}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <Card className="lg:col-span-7">
+              <CardHeader>
+                <div>
+                  <CardTitle>My Assigned Tasks & Customer Follow-ups</CardTitle>
+                  <CardDescription>Scoped strictly to your personal assignments</CardDescription>
+                </div>
+                <Button variant="ghost" size="sm" onClick={() => navigate('/tasks')}>
+                  All tasks
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {scopedTasks.slice(0, 4).map((t) => (
+                  <div key={t.id} className="p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900">{t.title}</p>
+                      <p className="text-[13px] text-slate-600 mt-0.5">
+                        {t.customerName ? `${t.customerName} • ` : ''}Due {t.dueDate} {t.dueTime}
+                      </p>
+                    </div>
+                    <StatusPill tone={t.status === 'Overdue' ? 'danger' : t.status === 'Completed' ? 'success' : 'info'}>
+                      {t.status}
+                    </StatusPill>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-5">
+              <CardHeader>
+                <div>
+                  <CardTitle>Quick Field Actions</CardTitle>
+                  <CardDescription>Start common daily workflows</CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 gap-2.5">
+                {[
+                  { label: 'Record Check-In / Attendance', path: '/attendance', desc: 'Log shift start with location consent notice' },
+                  { label: 'Log Customer Call', path: '/calls', desc: 'User-entered call outcome & follow-up reminder' },
+                  { label: 'Schedule Field Visit', path: '/visits', desc: 'Plan customer site visit & capture remarks' },
+                  { label: 'Create Customer Quotation', path: '/quotations', desc: 'Check stock availability & send quote' },
+                ].map((act) => (
+                  <button
+                    key={act.label}
+                    type="button"
+                    onClick={() => navigate(act.path)}
+                    className="p-3 rounded-xl border border-slate-200 hover:border-accent-border hover:bg-accent-soft/30 text-left flex items-center justify-between transition-all"
+                  >
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900">{act.label}</p>
+                      <p className="text-[13px] text-slate-600">{act.desc}</p>
+                    </div>
+                    <ArrowUpRight className="w-4 h-4 text-accent shrink-0" />
+                  </button>
+                ))}
+              </CardContent>
+            </Card>
+          </div>
+        </>
+      )}
+
+      {/* ==================================================================== */}
+      {/* 4. INVENTORY MANAGER DASHBOARD                                       */}
+      {/* ==================================================================== */}
+      {(role === 'inventory_manager' || role === 'inventory_staff') && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <StatCard
+              label="Total Stock Units On-Hand"
+              value={liveOnHand.toLocaleString()}
+              delta={selectedBranch ? selectedBranch.name : 'All Warehouses'}
+              deltaTone="neutral"
+              subtitle="Reserved units locked per order"
+              icon={<Boxes className="w-4 h-4" />}
+              onClick={() => navigate('/inventory')}
+            />
+            <StatCard
+              label="Low Stock Alerts"
+              value={liveLowStockCount}
+              delta={`${liveLowStock.filter((i) => computeAvailableStock(i) <= Math.floor(i.reorderLevel * 0.4)).length} Critical`}
+              deltaTone={liveLowStockCount > 0 ? 'negative' : 'positive'}
+              subtitle="Below configured reorder level"
+              icon={<AlertTriangle className="w-4 h-4" />}
+              onClick={() => navigate('/inventory')}
+            />
+            <StatCard
+              label="Pending Dispatches"
+              value={data.kpis.pendingDispatches}
+              delta="Picking Queue"
+              deltaTone="neutral"
+              subtitle="Confirmed orders awaiting fulfilment"
+              icon={<Truck className="w-4 h-4" />}
+              onClick={() => navigate('/dispatch')}
+            />
+            {canSeeSensitive('costPrice') ? (
+              <StatCard
+                label="Inventory Cost Valuation"
+                value={fmt(liveValuation)}
+                delta="Cost Basis Authorized"
+                deltaTone="positive"
+                subtitle="Sales revenue & margins remain hidden"
+                icon={<Building2 className="w-4 h-4" />}
+              />
+            ) : (
+              <StatCard
+                label="Warehouse Tasks"
+                value={data.kpis.pendingTasksCount}
+                delta="Active"
+                deltaTone="neutral"
+                subtitle="Bin counts & transfers"
+                icon={<CheckSquare className="w-4 h-4" />}
+              />
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <Card className="lg:col-span-6">
+              <CardHeader>
+                <div>
+                  <CardTitle>Weekly Inbound vs Outbound Movements</CardTitle>
+                  <CardDescription>Physical stock units received and dispatched</CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent className="h-72">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={data.stockTrend} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                    <XAxis dataKey="period" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                    <Tooltip contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '12px' }} />
+                    <Bar dataKey="inbound" name="Inbound Receipts" fill={tenant.theme.accent} radius={[6, 6, 0, 0]} />
+                    <Bar dataKey="outbound" name="Outbound Dispatch" fill="#94A3B8" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardContent>
+            </Card>
+
+            <Card className="lg:col-span-6 overflow-hidden">
+              <CardHeader>
+                <div>
+                  <CardTitle>Low-Stock Threshold Watchlist</CardTitle>
+                  <CardDescription>SKUs requiring replenishment or inter-warehouse transfer</CardDescription>
+                </div>
+                <Button variant="ghost" size="sm" onClick={() => navigate('/transfers')}>
+                  Create Transfer
+                </Button>
+              </CardHeader>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                      <th className="py-2.5 px-4">Product / SKU</th>
+                      <th className="py-2.5 px-4">Warehouse</th>
+                      <th className="py-2.5 px-4 text-right">Avail / Min</th>
+                      <th className="py-2.5 px-4">Alert</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {displayedLowStockWatchlist.map((item) => (
+                      <tr key={item.sku} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4">
+                          <p className="font-semibold text-slate-900">{item.productName}</p>
+                          <p className="text-[13px] text-slate-600 font-mono">{item.sku}</p>
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">{item.warehouse}</td>
+                        <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900">
+                          {item.available} / {item.reorderLevel}
+                        </td>
+                        <td className="py-3 px-4">
+                          <StatusPill tone={item.status === 'Critical' ? 'danger' : 'warning'}>
+                            {item.status}
+                          </StatusPill>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
+        </>
+      )}
+
+      {/* ==================================================================== */}
+      {/* 5. BILLING STAFF / STORE / ACCOUNTS DASHBOARD                        */}
+      {/* ==================================================================== */}
+      {(role === 'billing_staff' || role === 'store_manager' || role === 'accounts_manager') && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <StatCard
+              label="Today's Counter Billing"
+              value={fmt(data.kpis.posTodaySales)}
+              delta={`${data.kpis.posTransactionsToday} Receipts`}
+              deltaTone="positive"
+              subtitle={user.storeName ?? 'Active Store Counter'}
+              icon={<ShoppingBag className="w-4 h-4" />}
+              onClick={() => can('pos_billing', 'view') && navigate('/pos-billing')}
+            />
+            <StatCard
+              label="Store Invoices Pending"
+              value={data.kpis.overdueInvoicesCount}
+              delta="Needs Follow-up"
+              deltaTone="warning"
+              subtitle="Partially paid or due today"
+              icon={<Receipt className="w-4 h-4" />}
+              onClick={() => navigate('/invoices')}
+            />
+            <StatCard
+              label="Shift Closing Status"
+              value="Open"
+              delta="Counter Active"
+              deltaTone="info"
+              subtitle="Reconcile cash & card at EOD"
+              icon={<ClipboardCheck className="w-4 h-4" />}
+              onClick={() => can('daily_closing', 'view') && navigate('/daily-closing')}
+            />
+            <StatCard
+              label="Returns Queue"
+              value={storeReturns.filter((r) => r.status === 'Pending Inspection').length}
+              delta="Inspection Required"
+              deltaTone="neutral"
+              subtitle="Items held until accepted"
+              icon={<Boxes className="w-4 h-4" />}
+              onClick={() => can('returns_exchanges', 'view') && navigate('/returns-exchanges')}
+            />
+          </div>
+
+          <Card className="overflow-hidden">
+            <CardHeader>
+              <div>
+                <CardTitle>Recent Store Counter Transactions</CardTitle>
+                <CardDescription>
+                  Recent POS counter and invoice entries
+                </CardDescription>
+              </div>
+              {can('daily_closing', 'view') && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => navigate('/daily-closing')}
+                >
+                  Daily Closing
+                </Button>
+              )}
+            </CardHeader>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                    <th className="py-2.5 px-4">Bill / Invoice #</th>
+                    <th className="py-2.5 px-4">Customer</th>
+                    <th className="py-2.5 px-4">Items</th>
+                    <th className="py-2.5 px-4">Method</th>
+                    <th className="py-2.5 px-4">Time</th>
+                    <th className="py-2.5 px-4 text-right">Amount</th>
+                    <th className="py-2.5 px-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {(posSales.length > 0
+                    ? posSales.slice(0, 5).map((ps) => ({
+                        invoiceNo: ps.billNumber,
+                        customer: ps.customerName,
+                        itemsCount: ps.lines.reduce((a, l) => a + l.quantity, 0),
+                        method: ps.paymentMethod,
+                        time: ps.timestamp,
+                        amount: ps.grandTotal,
+                        status: ps.status === 'Completed' ? 'Paid' : 'Partially Paid',
+                      }))
+                    : data.storeTransactions
+                  ).map((tx) => (
+                    <tr key={tx.invoiceNo} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 font-mono font-semibold text-slate-900">{tx.invoiceNo}</td>
+                      <td className="py-3 px-4 text-slate-700">{tx.customer}</td>
+                      <td className="py-3 px-4 tabular-nums text-slate-600">{tx.itemsCount}</td>
+                      <td className="py-3 px-4 text-slate-600">{tx.method}</td>
+                      <td className="py-3 px-4 text-slate-500">{tx.time}</td>
+                      <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900">
+                        {fmt(tx.amount)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <StatusPill tone={tx.status === 'Paid' ? 'success' : 'warning'}>
+                          {tx.status}
+                        </StatusPill>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+};

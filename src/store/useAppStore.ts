@@ -1,0 +1,6294 @@
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import {
+  AttendanceRecord,
+  CalendarMeetingRecord,
+  CallLogRecord,
+  CommercialLineItem,
+  CreditNoteRecord,
+  CrmActivityRecord,
+  CustomerLedgerEntry,
+  CustomerRecord,
+  DailyClosingRecord,
+  DelegationCeiling,
+  DispatchRecord,
+  EmployeeRecord,
+  EnvironmentMode,
+  FieldVisitRecord,
+  InvoiceRecord,
+  LeadRecord,
+  LeadStatus,
+  NotificationItem,
+  NotificationPreferences,
+  OrgStore,
+  OrgWarehouse,
+  PaymentAllocation,
+  PaymentRecord,
+  PermissionHistoryEntry,
+  PermissionProfile,
+  PlatformAdminUser,
+  PlatformAuditItem,
+  PlatformCompanyRecord,
+  PlatformPlanDef,
+  PosPaymentMethod,
+  PosSaleRecord,
+  ProductAttributeDef,
+  ProductCategory,
+  ProductRecord,
+  LabelHistoryRecord,
+  QuotationRecord,
+  QuotationStatus,
+  ReturnExchangeRecord,
+  ReturnResolution,
+  RoleCategory,
+  RoleTemplate,
+  SalesOrderRecord,
+  SalesTargetRecord,
+  ScheduleEventType,
+  StockBalanceRecord,
+  StockMovementRecord,
+  StockMovementType,
+  StockTransferItem,
+  StockTransferRecord,
+  SupportAccessRequest,
+  TaskPriority,
+  TaskRecord,
+  TaskStatus,
+  TeamRecord,
+  TenantAuditLogEntry,
+  TenantBranch,
+  TenantConfig,
+  TenantDashboardData,
+  TenantExtendedSettings,
+  TenantId,
+  TenantTargetSettings,
+  TransferStatus,
+  UserAccount,
+} from '@/types/erp';
+import {
+  INITIAL_PLATFORM_ADMINS,
+  INITIAL_PLATFORM_PLANS,
+  PLATFORM_DASHBOARD_DATA,
+} from '@/data/platformData';
+import {
+  createDefaultAuditSettingsForTenant,
+  INITIAL_TENANT_AUDIT_LOGS,
+  INITIAL_TENANT_EXTENDED_SETTINGS,
+} from '@/data/auditSettingsData';
+import {
+  computeDocumentTotals,
+  createDefaultSalesBillingForTenant,
+  INITIAL_DISPATCHES,
+  INITIAL_INVOICES,
+  INITIAL_LEDGER_ENTRIES,
+  INITIAL_PAYMENTS,
+  INITIAL_QUOTATIONS,
+  INITIAL_SALES_ORDERS,
+} from '@/data/salesBillingData';
+import {
+  createDefaultStoreOpsForTenant,
+  INITIAL_CREDIT_NOTES,
+  INITIAL_DAILY_CLOSINGS,
+  INITIAL_POS_SALES,
+  INITIAL_RETURNS,
+  INITIAL_STORE_CREDITS,
+} from '@/data/storeOpsData';
+import {
+  computeAvailableStock,
+  createDefaultInventoryForTenant,
+  INITIAL_STOCK_BALANCES,
+  INITIAL_STOCK_MOVEMENTS,
+  INITIAL_STOCK_TRANSFERS,
+} from '@/data/inventoryData';
+import {
+  applyTargetTransactionDelta,
+  createDefaultCatalogueTargetsForTenant,
+  INITIAL_ATTRIBUTES,
+  INITIAL_CATEGORIES,
+  INITIAL_PRODUCTS,
+  INITIAL_SALES_TARGETS,
+  INITIAL_TARGET_SETTINGS,
+} from '@/data/catalogueTargetsData';
+import { getTenantTodayDate } from '@/utils/date';
+import {
+  addMinutesToTime,
+  CRM_TODAY_DATE,
+  createDefaultCrmOpsForTenant,
+  DEFAULT_NOTIFICATION_PREFS,
+  INITIAL_ACTIVITIES,
+  INITIAL_ATTENDANCE,
+  INITIAL_CALLS,
+  INITIAL_CUSTOMERS,
+  INITIAL_LEADS,
+  INITIAL_MEETINGS,
+  INITIAL_STORES,
+  INITIAL_TASKS,
+  INITIAL_VISITS,
+  INITIAL_WAREHOUSES,
+} from '@/data/crmOpsData';
+import { ALL_TENANT_MODULES, TENANT_CONFIGS } from '@/data/tenants';
+import { TENANT_DASHBOARD_DATA } from '@/data/tenantDatasets';
+import { buildCompanySuperAdminProfile, PLATFORM_SUPER_ADMIN } from '@/data/users';
+import {
+  buildStandardRoleTemplates,
+  INITIAL_EMPLOYEES,
+  INITIAL_PERMISSION_HISTORY,
+} from '@/data/orgData';
+import { clampProfileToCeiling, hasSpecialCapability } from '@/services/permissions';
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  description?: string;
+  tone: 'success' | 'info' | 'warning' | 'error';
+}
+
+export interface OnboardTenantPayload {
+  name: string;
+  legalName: string;
+  code: string;
+  sectorDescriptor: string;
+  region: string;
+  currency: string;
+  currencySymbol: string;
+  timezone: string;
+  dateFormat: string;
+  logoVariant: TenantConfig['logoVariant'];
+  theme: TenantConfig['theme'];
+  plan: 'Enterprise' | 'Scale' | 'Growth' | 'Starter';
+  seatsLimit: number;
+  storageLimitGb: number;
+  hqBranchName: string;
+  hqCity: string;
+  superAdminName: string;
+  superAdminEmail: string;
+  superAdminUsername: string;
+  superAdminCode: string;
+}
+
+interface AppState {
+  currentUser: UserAccount | null;
+  activeTenantId: TenantId;
+  environment: EnvironmentMode;
+  sidebarCollapsed: boolean;
+  mobileMenuOpen: boolean;
+  commandSearchOpen: boolean;
+  notificationsDrawerOpen: boolean;
+  toasts: ToastMessage[];
+
+  // Reactive Tenant & Platform State
+  tenants: Record<string, TenantConfig>;
+  tenantDatasets: Record<string, TenantDashboardData>;
+  tenantEmployees: Record<string, EmployeeRecord[]>;
+  tenantTeams: Record<string, TeamRecord[]>;
+  tenantRoleTemplates: Record<string, RoleTemplate[]>;
+  tenantPermissionHistory: Record<string, PermissionHistoryEntry[]>;
+  tenantNotifications: Record<string, NotificationItem[]>;
+  tenantNotificationPrefs: Record<string, NotificationPreferences>;
+  resolvedApprovalIds: Record<string, string[]>;
+
+  // Phase 3 Tenant-Keyed State
+  tenantStores: Record<string, OrgStore[]>;
+  tenantWarehouses: Record<string, OrgWarehouse[]>;
+  tenantLeads: Record<string, LeadRecord[]>;
+  tenantCustomers: Record<string, CustomerRecord[]>;
+  tenantCalls: Record<string, CallLogRecord[]>;
+  activities: Record<string, CrmActivityRecord[]>;
+  tenantAttendance: Record<string, AttendanceRecord[]>;
+  tenantVisits: Record<string, FieldVisitRecord[]>;
+  tenantTasks: Record<string, TaskRecord[]>;
+  tenantMeetings: Record<string, CalendarMeetingRecord[]>;
+
+  // Phase 4 Tenant-Keyed State
+  tenantTargetSettings: Record<string, TenantTargetSettings>;
+  tenantTargets: Record<string, SalesTargetRecord[]>;
+  tenantAttributes: Record<string, ProductAttributeDef[]>;
+  tenantCategories: Record<string, ProductCategory[]>;
+  tenantProducts: Record<string, ProductRecord[]>;
+  tenantLabelHistory: Record<string, LabelHistoryRecord[]>;
+
+  // Phase 5 Tenant-Keyed Inventory State
+  tenantStockBalances: Record<string, StockBalanceRecord[]>;
+  tenantStockMovements: Record<string, StockMovementRecord[]>;
+  tenantStockTransfers: Record<string, StockTransferRecord[]>;
+
+  // Phase 6 Tenant-Keyed Sales & Billing State
+  tenantQuotations: Record<string, QuotationRecord[]>;
+  tenantSalesOrders: Record<string, SalesOrderRecord[]>;
+  tenantDispatches: Record<string, DispatchRecord[]>;
+  tenantInvoices: Record<string, InvoiceRecord[]>;
+  tenantPayments: Record<string, PaymentRecord[]>;
+  tenantLedgerEntries: Record<string, CustomerLedgerEntry[]>;
+
+  // Phase 7 Tenant-Keyed Store Operations State
+  tenantPosSales: Record<string, PosSaleRecord[]>;
+  tenantReturns: Record<string, ReturnExchangeRecord[]>;
+  tenantCreditNotes: Record<string, CreditNoteRecord[]>;
+  tenantStoreCredits: Record<string, Record<string, number>>;
+  tenantDailyClosings: Record<string, DailyClosingRecord[]>;
+
+  // Phase 8 Tenant & Platform State
+  tenantAuditLogs: Record<string, TenantAuditLogEntry[]>;
+  tenantExtendedSettings: Record<string, TenantExtendedSettings>;
+
+  platformCompanies: PlatformCompanyRecord[];
+  platformAuditLog: PlatformAuditItem[];
+  platformPlans: PlatformPlanDef[];
+  platformAdmins: PlatformAdminUser[];
+  platformSupportRequests: SupportAccessRequest[];
+  platformSettings: {
+    defaultTrialDays: number;
+    maxSupportMinutes: number;
+    enforceMfa: boolean;
+    defaultRegion: string;
+  };
+
+  // Session & Navigation Actions
+  loginAsDemoRole: (role: RoleCategory, tenantId?: TenantId, specificUserId?: string) => void;
+  loginAsEmployee: (employeeId: string, tenantId?: TenantId) => void;
+  loginWithCredentials: (params: {
+    tenantCodeOrId: string;
+    identifier: string;
+    password: string;
+  }) => { ok: boolean; error?: string };
+  switchTenantDemo: (tenantId: TenantId) => void;
+  signOut: () => void;
+  toggleSidebar: () => void;
+  setMobileMenuOpen: (open: boolean) => void;
+  setCommandSearchOpen: (open: boolean) => void;
+  setNotificationsDrawerOpen: (open: boolean) => void;
+  markNotificationRead: (notificationId: string) => void;
+  markAllNotificationsRead: () => void;
+  resolveApprovalItem: (approvalId: string, decision: 'approved' | 'rejected', ref: string) => void;
+  addToast: (toast: Omit<ToastMessage, 'id'>) => void;
+  dismissToast: (id: string) => void;
+
+  // Phase 2 Actions
+  onboardNewTenant: (payload: OnboardTenantPayload) => { tenantId: string; adminUsername: string };
+  updateTenantBranding: (
+    tenantId: string,
+    updates: Pick<TenantConfig, 'name' | 'legalName' | 'sectorDescriptor' | 'logoVariant' | 'theme'>
+  ) => void;
+  upsertEmployee: (employee: EmployeeRecord, isNew: boolean) => void;
+  upsertTeam: (team: TeamRecord, isNew: boolean) => { ok: boolean; error?: string };
+  deleteTeam: (teamId: string) => void;
+  toggleEmployeeStatus: (employeeId: string) => void;
+  resendEmployeeInvitation: (employeeId: string) => void;
+  updateEmployeePermissions: (
+    employeeId: string,
+    permissions: PermissionProfile,
+    assignedRoles?: string[]
+  ) => void;
+  upsertCompanyAdmin: (params: {
+    id?: string;
+    name: string;
+    email: string;
+    username: string;
+    employeeCode: string;
+    designation: string;
+    branchId: string;
+    roleLabel: string;
+    permissions: PermissionProfile;
+    delegationCeiling: DelegationCeiling;
+  }) => EmployeeRecord;
+  saveRoleTemplate: (template: RoleTemplate, isNew: boolean) => void;
+
+  // Phase 3 Actions
+  upsertBranch: (branch: TenantBranch, isNew: boolean) => void;
+  upsertStore: (store: OrgStore, isNew: boolean) => void;
+  upsertWarehouse: (wh: OrgWarehouse, isNew: boolean) => void;
+  upsertLead: (lead: LeadRecord, isNew: boolean) => void;
+  updateLeadStatus: (leadId: string, status: LeadStatus, lostReason?: string) => void;
+  addLeadNote: (params: { leadId: string; title: string; description: string }) => void;
+  convertLeadToCustomer: (
+    leadId: string,
+    details?: {
+      businessName?: string;
+      category?: string;
+      city?: string;
+      state?: string;
+      address?: string;
+      taxId?: string;
+      assignedEmployeeId?: string;
+      notes?: string;
+    }
+  ) => CustomerRecord | null;
+  upsertCustomer: (customer: CustomerRecord, isNew: boolean) => void;
+  reassignCustomerOwner: (customerId: string, employeeId: string) => void;
+  importCustomerContacts: (
+    contacts: Array<{
+      businessName: string;
+      contactPerson: string;
+      phone: string;
+      email: string;
+      city: string;
+      state?: string;
+      address?: string;
+      taxId?: string;
+      status?: CustomerRecord['status'];
+      assignedEmployeeId?: string;
+      assignedEmployeeName?: string;
+      sourceLabel?: string;
+      category: CustomerRecord['category'];
+    }>
+  ) => number;
+  addCallLog: (call: CallLogRecord, createFollowUpTask?: boolean) => void;
+  addCustomerNote: (params: { customerId: string; title: string; description: string }) => void;
+  addFollowUpActivity: (params: {
+    targetType?: 'lead' | 'customer';
+    leadId?: string;
+    customerId?: string;
+    employeeId?: string;
+    title: string;
+    description: string;
+    date: string;
+    time: string;
+    reminderSet: boolean;
+  }) => void;
+  completeFollowUpActivity: (activityId: string, completionNotes?: string) => void;
+  checkInAttendance: (
+    locationDenied: boolean,
+    simulatedTime?: string,
+    coordinates?: { lat: number; lng: number },
+    gpsUnavailable?: boolean
+  ) => void;
+  checkOutAttendance: (
+    attendanceId: string,
+    simulatedTime?: string,
+    coordinates?: { lat: number; lng: number }
+  ) => void;
+  requestAttendanceCorrection: (attendanceId: string, requestedCheckOut: string, reason: string) => void;
+  reviewAttendanceCorrection: (attendanceId: string, decision: 'Approved' | 'Rejected') => void;
+  upsertFieldVisit: (visit: FieldVisitRecord, isNew: boolean) => void;
+  createTask: (task: Omit<TaskRecord, 'id' | 'updatedAt' | 'reviewStatus'>) => TaskRecord;
+  updateTaskProgress: (params: {
+    taskId: string;
+    status: TaskStatus;
+    progressNote?: string;
+    completionRemarks?: string;
+  }) => void;
+  reviewTaskCompletion: (taskId: string, decision: 'Verified' | 'Follow-up Requested') => void;
+  upsertMeeting: (meeting: CalendarMeetingRecord, isNew: boolean) => void;
+  createScheduleEvent: (params: {
+    eventType: ScheduleEventType;
+    title: string;
+    customerId?: string;
+    leadId?: string;
+    employeeId: string;
+    date: string;
+    startTime: string;
+    durationMinutes: number;
+    location?: string;
+    notes?: string;
+    reminderMinutes: number;
+    priority?: TaskPriority;
+    attendees?: string[];
+  }) => void;
+  updateScheduleEventStatus: (params: {
+    source: 'activity' | 'task';
+    id: string;
+    action: 'complete' | 'reschedule' | 'cancel';
+    outcome?: string;
+    outcomeRemarks?: string;
+    date?: string;
+    startTime?: string;
+    durationMinutes?: number;
+    rescheduleReason?: string;
+    cancelReason?: string;
+  }) => void;
+  updateNotificationPrefs: (prefs: NotificationPreferences) => void;
+  toggleNotificationRead: (notificationId: string) => void;
+
+  // Phase 4 Actions
+  updateTargetSettings: (settings: TenantTargetSettings) => void;
+  upsertSalesTarget: (target: SalesTargetRecord, isNew: boolean, reason?: string) => { ok: boolean; error?: string };
+  approveSalesTarget: (targetId: string, decision: 'Approved' | 'Rejected', reason?: string) => { ok: boolean; error?: string };
+  upsertCategory: (category: ProductCategory, isNew: boolean) => void;
+  upsertAttributeDef: (attr: ProductAttributeDef, isNew: boolean) => void;
+  upsertProduct: (product: ProductRecord, isNew: boolean) => void;
+  deleteProduct: (productId: string) => void;
+  addLabelHistory: (entry: Omit<LabelHistoryRecord, 'id' | 'timestamp' | 'userName'>) => void;
+
+  // Phase 5 Actions
+  recordStockOperation: (params: {
+    variantId: string;
+    warehouseId: string;
+    type: StockMovementType;
+    quantity: number; // positive magnitude for receipt/issue/damage; or physical count for Cycle Count; or signed delta for Adjustment
+    reason: string;
+    reference?: string;
+    supplier?: string;
+    date?: string;
+    remarks?: string;
+    allowNegative?: boolean;
+    reorderLevel?: number;
+    issueToType?: 'Store' | 'Branch' | 'Department' | 'Employee' | 'Other';
+    issueToTarget?: string;
+    adjustmentDirection?: 'Increase' | 'Decrease';
+    classifyAsDamaged?: boolean;
+    requiresApproval?: boolean;
+    saveAsDraft?: boolean;
+  }) => { ok: boolean; error?: string; movement?: StockMovementRecord };
+  approveAndPostMovement: (movementId: string) => { ok: boolean; error?: string };
+  updateMovementRecord: (
+    movementId: string,
+    patch: {
+      quantityDelta?: number;
+      reason?: string;
+      remarks?: string;
+      referenceNumber?: string;
+      resubmitForApproval?: boolean;
+    }
+  ) => { ok: boolean; error?: string };
+  reverseMovementRecord: (
+    movementId: string,
+    reason: string
+  ) => { ok: boolean; error?: string };
+  updateReorderLevel: (balanceId: string, reorderLevel: number) => void;
+  createStockTransfer: (params: {
+    sourceWarehouseId: string;
+    destWarehouseId: string;
+    items: StockTransferItem[];
+    requiresApproval: boolean;
+    saveAsDraft?: boolean;
+    reason?: string;
+    transferDate?: string;
+    expectedArrivalDate?: string;
+    notes: string;
+  }) => { ok: boolean; error?: string; transfer?: StockTransferRecord };
+  advanceStockTransfer: (params: {
+    transferId: string;
+    action: 'submit' | 'approve' | 'dispatch' | 'receive' | 'confirm' | 'cancel';
+    receivedQuantities?: Record<string, number>;
+    carrierRef?: string;
+    receiptRemarks?: string;
+  }) => { ok: boolean; error?: string };
+
+  // Phase 6 Actions
+  upsertQuotation: (quote: QuotationRecord, isNew: boolean) => void;
+  updateQuotationStatus: (
+    quoteId: string,
+    status: QuotationStatus,
+    approvalStatus?: QuotationRecord['approvalStatus']
+  ) => void;
+  convertQuotationToOrder: (quoteId: string) => {
+    ok: boolean;
+    error?: string;
+    order?: SalesOrderRecord;
+  };
+  createDirectOrder: (params: {
+    customerId: string;
+    warehouseId: string;
+    lines: CommercialLineItem[];
+    paymentTerms: string;
+    deliveryDate: string;
+    submitForApproval: boolean;
+  }) => SalesOrderRecord;
+  confirmSalesOrder: (orderId: string) => { ok: boolean; error?: string };
+  cancelSalesOrder: (orderId: string) => void;
+  dispatchSalesOrder: (params: {
+    orderId: string;
+    dispatchQtys: Record<string, number>;
+    carrier: string;
+    deliveryReference: string;
+  }) => { ok: boolean; error?: string; dispatch?: DispatchRecord };
+  createInvoice: (params: {
+    orderId?: string;
+    customerId: string;
+    lines: CommercialLineItem[];
+    dueDate: string;
+    terms: string;
+  }) => InvoiceRecord;
+  recordPayment: (params: {
+    customerId: string;
+    amount: number;
+    method: PaymentRecord['method'];
+    reference: string;
+    notes: string;
+    allocations: PaymentAllocation[];
+    isRefund?: boolean;
+  }) => { ok: boolean; error?: string; payment?: PaymentRecord };
+
+  // Phase 7 Actions
+  completePosSale: (params: {
+    storeId: string;
+    customerId?: string;
+    lines: CommercialLineItem[];
+    orderDiscountPct: number;
+    applyStoreCredit: boolean;
+    paymentMethod: PosPaymentMethod;
+  }) => { ok: boolean; error?: string; sale?: PosSaleRecord };
+  createReturnRequest: (params: {
+    sourceBillNumber: string;
+    sourceSaleId?: string;
+    customerId?: string;
+    customerName: string;
+    variantId: string;
+    sku: string;
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+    refundAmount: number;
+    reason: string;
+    resolution: ReturnResolution;
+    exchangeVariantId?: string;
+  }) => ReturnExchangeRecord;
+  inspectReturn: (params: {
+    returnId: string;
+    outcome: 'Accepted for Restock' | 'Damaged / Non-Sellable' | 'Rejected';
+    notes: string;
+  }) => void;
+  approveReturnResolution: (returnId: string) => void;
+  submitDailyClosing: (params: {
+    storeId: string;
+    openingFloat: number;
+    countedCash: number;
+    notes: string;
+  }) => DailyClosingRecord;
+
+  // Phase 8 Actions
+  logTenantAudit: (entry: Omit<TenantAuditLogEntry, 'id' | 'timestamp' | 'userName' | 'userRole'>) => void;
+  updateTenantExtendedSettings: (
+    updates: Partial<TenantExtendedSettings>,
+    localeUpdates?: Partial<Pick<TenantConfig, 'currency' | 'currencySymbol' | 'timezone' | 'dateFormat'>>
+  ) => void;
+  requestSubscriptionChange: (requestedPlan: TenantConfig['plan'], note: string) => void;
+  togglePlatformCompanyStatus: (companyId: string) => void;
+  updateCompanySubscriptionPlan: (companyId: string, plan: PlatformCompanyRecord['plan']) => void;
+  updatePlatformPlanDef: (plan: PlatformPlanDef) => void;
+  addPlatformAdmin: (admin: Omit<PlatformAdminUser, 'id' | 'lastLogin'>) => void;
+  togglePlatformAdminStatus: (adminId: string) => void;
+  createSupportAccessRequest: (req: Omit<SupportAccessRequest, 'id' | 'status' | 'expiresAt'>) => void;
+  updateSupportAccessStatus: (reqId: string, status: SupportAccessRequest['status']) => void;
+  updatePlatformSettings: (updates: AppState['platformSettings']) => void;
+}
+
+export function applyTenantCssVariables(tenant: TenantConfig | null) {
+  const root = document.documentElement;
+  if (!tenant) {
+    root.style.setProperty('--tenant-accent', '#4F46E5');
+    root.style.setProperty('--tenant-accent-hover', '#4338CA');
+    root.style.setProperty('--tenant-accent-soft', '#EEF2FF');
+    root.style.setProperty('--tenant-accent-border', '#C7D2FE');
+    root.style.setProperty('--tenant-accent-fg', '#3730A3');
+    return;
+  }
+  root.style.setProperty('--tenant-accent', tenant.theme.accent);
+  root.style.setProperty('--tenant-accent-hover', tenant.theme.accentHover);
+  root.style.setProperty('--tenant-accent-soft', tenant.theme.accentSoft);
+  root.style.setProperty('--tenant-accent-border', tenant.theme.accentBorder);
+  root.style.setProperty('--tenant-accent-fg', tenant.theme.accentFg);
+}
+
+function nowLabel(): string {
+  const d = new Date();
+  return `Today, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+const initialRoleTemplates: Record<string, RoleTemplate[]> = {
+  alpha: buildStandardRoleTemplates(),
+  beta: buildStandardRoleTemplates(),
+  gamma: buildStandardRoleTemplates(),
+};
+
+const initialNotifications: Record<string, NotificationItem[]> = {
+  alpha: TENANT_DASHBOARD_DATA.alpha.notifications,
+  beta: TENANT_DASHBOARD_DATA.beta.notifications,
+  gamma: TENANT_DASHBOARD_DATA.gamma.notifications,
+};
+
+export const useAppStore = create<AppState>()(
+  persist(
+    (set, get) => ({
+  currentUser: null,
+  activeTenantId: 'alpha',
+  environment: 'tenant',
+  sidebarCollapsed: false,
+  mobileMenuOpen: false,
+  commandSearchOpen: false,
+  notificationsDrawerOpen: false,
+  toasts: [],
+
+  tenants: { ...TENANT_CONFIGS },
+  tenantDatasets: { ...TENANT_DASHBOARD_DATA },
+  tenantLabelHistory: { alpha: [], beta: [], gamma: [] },
+  tenantEmployees: { ...INITIAL_EMPLOYEES },
+  tenantTeams: { alpha: [], beta: [], gamma: [] },
+  tenantRoleTemplates: initialRoleTemplates,
+  tenantPermissionHistory: { ...INITIAL_PERMISSION_HISTORY },
+  tenantNotifications: initialNotifications,
+  tenantNotificationPrefs: {
+    alpha: { ...DEFAULT_NOTIFICATION_PREFS },
+    beta: { ...DEFAULT_NOTIFICATION_PREFS },
+    gamma: { ...DEFAULT_NOTIFICATION_PREFS },
+  },
+  resolvedApprovalIds: { alpha: [], beta: [], gamma: [] },
+
+  tenantStores: { ...INITIAL_STORES },
+  tenantWarehouses: { ...INITIAL_WAREHOUSES },
+  tenantLeads: { ...INITIAL_LEADS },
+  tenantCustomers: { ...INITIAL_CUSTOMERS },
+  tenantCalls: { ...INITIAL_CALLS },
+  activities: { ...INITIAL_ACTIVITIES },
+  tenantAttendance: { ...INITIAL_ATTENDANCE },
+  tenantVisits: { ...INITIAL_VISITS },
+  tenantTasks: { ...INITIAL_TASKS },
+  tenantMeetings: { ...INITIAL_MEETINGS },
+
+  tenantTargetSettings: { ...INITIAL_TARGET_SETTINGS },
+  tenantTargets: { ...INITIAL_SALES_TARGETS },
+  tenantAttributes: { ...INITIAL_ATTRIBUTES },
+  tenantCategories: { ...INITIAL_CATEGORIES },
+  tenantProducts: { ...INITIAL_PRODUCTS },
+
+  tenantStockBalances: { ...INITIAL_STOCK_BALANCES },
+  tenantStockMovements: { ...INITIAL_STOCK_MOVEMENTS },
+  tenantStockTransfers: { ...INITIAL_STOCK_TRANSFERS },
+
+  tenantQuotations: { ...INITIAL_QUOTATIONS },
+  tenantSalesOrders: { ...INITIAL_SALES_ORDERS },
+  tenantDispatches: { ...INITIAL_DISPATCHES },
+  tenantInvoices: { ...INITIAL_INVOICES },
+  tenantPayments: { ...INITIAL_PAYMENTS },
+  tenantLedgerEntries: { ...INITIAL_LEDGER_ENTRIES },
+
+  tenantPosSales: { ...INITIAL_POS_SALES },
+  tenantReturns: { ...INITIAL_RETURNS },
+  tenantCreditNotes: { ...INITIAL_CREDIT_NOTES },
+  tenantStoreCredits: { ...INITIAL_STORE_CREDITS },
+  tenantDailyClosings: { ...INITIAL_DAILY_CLOSINGS },
+
+  tenantAuditLogs: { ...INITIAL_TENANT_AUDIT_LOGS },
+  tenantExtendedSettings: { ...INITIAL_TENANT_EXTENDED_SETTINGS },
+
+  platformCompanies: [...PLATFORM_DASHBOARD_DATA.companies],
+  platformAuditLog: [...PLATFORM_DASHBOARD_DATA.recentActivity],
+  platformPlans: [...INITIAL_PLATFORM_PLANS],
+  platformAdmins: [...INITIAL_PLATFORM_ADMINS],
+  platformSupportRequests: [...PLATFORM_DASHBOARD_DATA.supportAccessRequests],
+  platformSettings: {
+    defaultTrialDays: 14,
+    maxSupportMinutes: 60,
+    enforceMfa: true,
+    defaultRegion: 'APAC-South',
+  },
+
+  loginAsDemoRole: (role, tenantId, specificUserId) => {
+    if (role === 'platform_super_admin') {
+      applyTenantCssVariables(null);
+      set({
+        currentUser: PLATFORM_SUPER_ADMIN,
+        environment: 'platform',
+        mobileMenuOpen: false,
+      });
+      get().addToast({
+        title: 'Signed in to Resonira Platform Console',
+        description: `${PLATFORM_SUPER_ADMIN.name} (${PLATFORM_SUPER_ADMIN.roleLabel})`,
+        tone: 'info',
+      });
+      return;
+    }
+
+    const targetTenantId = tenantId ?? get().activeTenantId;
+    const employees = get().tenantEmployees[targetTenantId] ?? [];
+    const matchedUser =
+      (specificUserId ? employees.find((u) => u.id === specificUserId) : undefined) ??
+      employees.find((u) => u.roleCategory === role && u.status === 'active') ??
+      employees[0];
+
+    const tenantConfig = get().tenants[targetTenantId];
+    if (!matchedUser || !tenantConfig) return;
+
+    applyTenantCssVariables(tenantConfig);
+    set({
+      currentUser: matchedUser,
+      activeTenantId: targetTenantId,
+      environment: 'tenant',
+      mobileMenuOpen: false,
+    });
+    get().addToast({
+      title: `Welcome to ${tenantConfig.name}`,
+      description: `Signed in as ${matchedUser.name} • ${matchedUser.roleLabel}`,
+      tone: 'success',
+    });
+  },
+
+  loginAsEmployee: (employeeId, tenantId) => {
+    const tid = tenantId ?? get().activeTenantId;
+    const employees = get().tenantEmployees[tid] ?? [];
+    const target = employees.find((e) => e.id === employeeId);
+    const tenantConfig = get().tenants[tid];
+    if (!target || !tenantConfig) return;
+
+    if (target.status !== 'active') {
+      get().addToast({
+        title: 'Account deactivated',
+        description: `${target.name}'s account is currently inactive.`,
+        tone: 'error',
+      });
+      return;
+    }
+
+    applyTenantCssVariables(tenantConfig);
+    set({
+      currentUser: target,
+      activeTenantId: tid,
+      environment: 'tenant',
+      mobileMenuOpen: false,
+    });
+    get().addToast({
+      title: `Switched session to ${target.name}`,
+      description: `${target.roleLabel} in ${tenantConfig.name}`,
+      tone: 'info',
+    });
+  },
+
+  loginWithCredentials: ({ tenantCodeOrId, identifier, password }) => {
+    const cleanId = identifier.trim().toLowerCase();
+    const cleanCode = tenantCodeOrId.trim().toLowerCase();
+
+    if (!cleanId || !password.trim()) {
+      return { ok: false, error: 'Please enter your username/email/employee ID and password.' };
+    }
+    if (password.trim().length < 4) {
+      return { ok: false, error: 'Invalid credentials. Password must be at least 4 characters.' };
+    }
+
+    if (
+      cleanCode === 'resonira' ||
+      cleanCode === 'platform' ||
+      cleanId === PLATFORM_SUPER_ADMIN.email.toLowerCase() ||
+      cleanId === PLATFORM_SUPER_ADMIN.username.toLowerCase() ||
+      cleanId === PLATFORM_SUPER_ADMIN.employeeCode.toLowerCase()
+    ) {
+      get().loginAsDemoRole('platform_super_admin');
+      return { ok: true };
+    }
+
+    const matchedTenant = Object.values(get().tenants).find(
+      (t) =>
+        t.id.toLowerCase() === cleanCode ||
+        t.code.toLowerCase() === cleanCode ||
+        t.name.toLowerCase() === cleanCode
+    );
+
+    if (!matchedTenant) {
+      return {
+        ok: false,
+        error: 'Workspace code not found. Use ALPHA-ENT, BETA-RET, GAMMA-GRP, or select a demo tenant.',
+      };
+    }
+
+    const tenantUsers = get().tenantEmployees[matchedTenant.id] ?? [];
+    const foundUser = tenantUsers.find(
+      (u) =>
+        u.email.toLowerCase() === cleanId ||
+        u.username.toLowerCase() === cleanId ||
+        u.employeeCode.toLowerCase() === cleanId
+    );
+
+    if (!foundUser) {
+      return {
+        ok: false,
+        error: `No account matching "${identifier}" in ${matchedTenant.name}. Try the Demo Access Panel.`,
+      };
+    }
+    if (foundUser.status !== 'active') {
+      return {
+        ok: false,
+        error: `Account "${foundUser.name}" is deactivated. Contact your administrator.`,
+      };
+    }
+
+    applyTenantCssVariables(matchedTenant);
+    set({
+      currentUser: foundUser,
+      activeTenantId: matchedTenant.id,
+      environment: 'tenant',
+      mobileMenuOpen: false,
+    });
+    get().addToast({
+      title: `Signed in to ${matchedTenant.name}`,
+      description: `${foundUser.name} (${foundUser.roleLabel})`,
+      tone: 'success',
+    });
+    return { ok: true };
+  },
+
+  switchTenantDemo: (tenantId) => {
+    const current = get().currentUser;
+    const tenantConfig = get().tenants[tenantId];
+    if (!tenantConfig) return;
+
+    const employees = get().tenantEmployees[tenantId] ?? [];
+    const targetRole: RoleCategory =
+      current && current.roleCategory !== 'platform_super_admin'
+        ? current.roleCategory
+        : 'company_super_admin';
+
+    const nextUser =
+      employees.find((u) => u.roleCategory === targetRole && u.status === 'active') ??
+      employees[0];
+
+    if (!nextUser) return;
+
+    applyTenantCssVariables(tenantConfig);
+    set({
+      activeTenantId: tenantId,
+      currentUser: nextUser,
+      environment: 'tenant',
+      notificationsDrawerOpen: false,
+      commandSearchOpen: false,
+      mobileMenuOpen: false,
+    });
+    get().addToast({
+      title: `Switched workspace to ${tenantConfig.name}`,
+      description: `Loaded ${tenantConfig.code} (${tenantConfig.currency}) as ${nextUser.name}`,
+      tone: 'info',
+    });
+  },
+
+  signOut: () => {
+    applyTenantCssVariables(null);
+    set({
+      currentUser: null,
+      notificationsDrawerOpen: false,
+      commandSearchOpen: false,
+      mobileMenuOpen: false,
+    });
+    get().addToast({
+      title: 'Signed out cleanly',
+      description: 'Session ended. Select an account or enter credentials to continue.',
+      tone: 'info',
+    });
+  },
+
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  setMobileMenuOpen: (open) => set({ mobileMenuOpen: open }),
+  setCommandSearchOpen: (open) => set({ commandSearchOpen: open }),
+  setNotificationsDrawerOpen: (open) => set({ notificationsDrawerOpen: open }),
+
+  markNotificationRead: (notificationId) => {
+    const tid = get().activeTenantId;
+    set((s) => ({
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: (s.tenantNotifications[tid] ?? []).map((n) =>
+          n.id === notificationId ? { ...n, read: true } : n
+        ),
+      },
+    }));
+  },
+
+  markAllNotificationsRead: () => {
+    const tid = get().activeTenantId;
+    set((s) => ({
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: (s.tenantNotifications[tid] ?? []).map((n) => ({ ...n, read: true })),
+      },
+    }));
+    get().addToast({ title: 'Notifications marked as read', tone: 'info' });
+  },
+
+  resolveApprovalItem: (approvalId, decision, ref) => {
+    const tid = get().activeTenantId;
+    set((s) => ({
+      resolvedApprovalIds: {
+        ...s.resolvedApprovalIds,
+        [tid]: [...(s.resolvedApprovalIds[tid] ?? []), approvalId],
+      },
+    }));
+    get().addToast({
+      title: `${ref} ${decision === 'approved' ? 'approved' : 'declined'}`,
+      description: 'Action recorded in the workspace state.',
+      tone: decision === 'approved' ? 'success' : 'warning',
+    });
+  },
+
+  addToast: (toast) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { ...toast, id }] }));
+    window.setTimeout(() => {
+      get().dismissToast(id);
+    }, 3800);
+  },
+
+  dismissToast: (id) =>
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+  /* ---------------------------------------------------------------------- */
+  /*                            Phase 2 Actions                             */
+  /* ---------------------------------------------------------------------- */
+
+  onboardNewTenant: (payload) => {
+    const slug = payload.code
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    const tenantId = slug || `tenant-${Date.now()}`;
+    const branchId = `${tenantId}-b1`;
+
+    const mappedPlan: TenantConfig['plan'] =
+      payload.plan === 'Starter' ? 'Growth' : payload.plan;
+
+    const newTenant: TenantConfig = {
+      id: tenantId,
+      code: payload.code.toUpperCase(),
+      name: payload.name,
+      legalName: payload.legalName || payload.name,
+      sectorDescriptor: payload.sectorDescriptor || 'Commercial Operations',
+      logoVariant: payload.logoVariant,
+      theme: payload.theme,
+      currency: payload.currency,
+      currencySymbol: payload.currencySymbol,
+      timezone: payload.timezone,
+      dateFormat: payload.dateFormat,
+      plan: mappedPlan,
+      subscriptionStatus: 'Active',
+      renewalDate: '10 Dec 2027',
+      seatsUsed: 1,
+      seatsLimit: payload.seatsLimit,
+      storageUsedGb: 0.2,
+      storageLimitGb: payload.storageLimitGb,
+      branches: [
+        {
+          id: branchId,
+          name: payload.hqBranchName || 'Headquarters',
+          code: 'HQ-01',
+          city: payload.hqCity || 'Central',
+          managerName: payload.superAdminName,
+          employeeCount: 1,
+          revenueMonthly: 0,
+          targetMonthly: 500000,
+          status: 'active',
+        },
+      ],
+      enabledModules: ALL_TENANT_MODULES,
+    };
+
+    const initials = payload.superAdminName
+      .split(' ')
+      .map((p) => p[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
+
+    const superAdmin: EmployeeRecord = {
+      id: `${tenantId}-u-csa`,
+      tenantId,
+      environment: 'tenant',
+      employeeCode: payload.superAdminCode || 'HQ-001',
+      name: payload.superAdminName,
+      email: payload.superAdminEmail,
+      username: payload.superAdminUsername,
+      avatarInitials: initials || 'SA',
+      designation: 'Company Super Administrator',
+      branchId,
+      branchName: newTenant.branches[0].name,
+      roleCategory: 'company_super_admin',
+      roleLabel: 'Company Super Admin',
+      assignedRoles: ['Company Super Admin'],
+      permissions: buildCompanySuperAdminProfile(),
+      status: 'active',
+      phone: '+1 (555) 010-0001',
+      address: newTenant.branches[0].city,
+      joiningDate: '2026-12-10',
+      employmentStatus: 'Permanent',
+      invitationStatus: 'Accepted',
+      lastActiveAt: 'Provisioned now',
+    };
+
+    const emptyDataset: TenantDashboardData = {
+      kpis: {
+        monthlyRevenue: 0,
+        revenueDelta: 'New Workspace',
+        activeOrders: 0,
+        ordersPendingApproval: 0,
+        openQuotations: 0,
+        quotationConversionRate: '0%',
+        receivablesOutstanding: 0,
+        overdueInvoicesCount: 0,
+        activeCustomers: 0,
+        newCustomersThisMonth: 0,
+        activeEmployees: 1,
+        checkedInToday: 1,
+        lowStockSkus: 0,
+        stockUnitsOnHand: 0,
+        stockValuation: 0,
+        pendingTasksCount: 1,
+        overdueTasksCount: 0,
+        posTodaySales: 0,
+        posTransactionsToday: 0,
+        pendingDispatches: 0,
+        myTargetAmount: 100000,
+        myAchievedAmount: 0,
+        directReportsTargetAmount: 500000,
+        directReportsAchievedAmount: 0,
+      },
+      salesTrend: [
+        { period: 'Jul', revenue: 0, orders: 0, quotations: 0, collections: 0 },
+        { period: 'Aug', revenue: 0, orders: 0, quotations: 0, collections: 0 },
+        { period: 'Sep', revenue: 0, orders: 0, quotations: 0, collections: 0 },
+        { period: 'Oct', revenue: 0, orders: 0, quotations: 0, collections: 0 },
+        { period: 'Nov', revenue: 0, orders: 0, quotations: 0, collections: 0 },
+        { period: 'Dec', revenue: 0, orders: 0, quotations: 0, collections: 0 },
+      ],
+      stockTrend: [
+        { period: 'W1', inbound: 0, outbound: 0, adjustments: 0 },
+        { period: 'W2', inbound: 0, outbound: 0, adjustments: 0 },
+      ],
+      recentActivities: [
+        {
+          id: `${tenantId}-act-1`,
+          title: 'Workspace provisioned and activated',
+          detail: `Initial Company Super Admin ${payload.superAdminName} created.`,
+          actor: 'Resonira Platform',
+          module: 'company_settings',
+          timestamp: 'Just now',
+          status: 'success',
+        },
+      ],
+      approvalQueue: [],
+      tasksPreview: [
+        {
+          id: `${tenantId}-t1`,
+          title: 'Configure branches, Company Admins, and initial staff',
+          assigneeName: payload.superAdminName,
+          assigneeId: superAdmin.id,
+          priority: 'High',
+          dueLabel: 'Today',
+          status: 'Pending',
+        },
+      ],
+      lowStockItems: [],
+      notifications: [
+        {
+          id: `${tenantId}-n1`,
+          title: 'Welcome to Resonira ERP',
+          message: `${payload.name} is active. Configure branding, Admins, and roles.`,
+          timestamp: 'Just now',
+          read: false,
+          category: 'system',
+          targetRoute: '/admin-management',
+          requiredModule: 'admin_management',
+        },
+      ],
+      topPerformers: [],
+      storeTransactions: [],
+    };
+
+    const platCompany: PlatformCompanyRecord = {
+      id: tenantId,
+      code: newTenant.code,
+      name: newTenant.name,
+      plan: payload.plan,
+      status: 'Active',
+      activeUsers: 1,
+      seatLimit: payload.seatsLimit,
+      storageGb: 0.2,
+      mrr: payload.plan === 'Enterprise' ? 1450 : payload.plan === 'Scale' ? 780 : payload.plan === 'Growth' ? 420 : 190,
+      renewalDate: newTenant.renewalDate,
+      region: payload.region,
+      registeredAt: '10 Dec 2026',
+    };
+
+    const platAudit: PlatformAuditItem = {
+      id: `pa-${Date.now()}`,
+      actor: get().currentUser?.name ?? 'Platform Super Admin',
+      action: `Onboarded tenant & created Company Super Admin (${payload.superAdminUsername})`,
+      targetTenant: newTenant.name,
+      category: 'Onboarding',
+      timestamp: nowLabel(),
+      outcome: 'Completed',
+    };
+
+    const defaultCrmOps = createDefaultCrmOpsForTenant(newTenant);
+    const defaultCatTgt = createDefaultCatalogueTargetsForTenant(newTenant);
+    const defaultInv = createDefaultInventoryForTenant(newTenant);
+    const defaultSB = createDefaultSalesBillingForTenant(newTenant);
+    const defaultSO = createDefaultStoreOpsForTenant(newTenant);
+    const defaultAS = createDefaultAuditSettingsForTenant(newTenant);
+
+    set((s) => ({
+      tenants: { ...s.tenants, [tenantId]: newTenant },
+      tenantDatasets: { ...s.tenantDatasets, [tenantId]: emptyDataset },
+      tenantEmployees: { ...s.tenantEmployees, [tenantId]: [superAdmin] },
+      tenantRoleTemplates: {
+        ...s.tenantRoleTemplates,
+        [tenantId]: buildStandardRoleTemplates(),
+      },
+      tenantPermissionHistory: {
+        ...s.tenantPermissionHistory,
+        [tenantId]: [
+          {
+            id: `ph-${Date.now()}`,
+            timestamp: nowLabel(),
+            actorName: 'Resonira Platform',
+            actorRole: 'Platform Super Admin',
+            targetName: superAdmin.name,
+            category: 'Account Status',
+            action: 'Initial Super Admin Provisioned',
+            summary: `Created Company Super Admin account (${superAdmin.username}) on ${payload.plan} plan.`,
+          },
+        ],
+      },
+      tenantNotifications: { ...s.tenantNotifications, [tenantId]: emptyDataset.notifications },
+      tenantNotificationPrefs: {
+        ...s.tenantNotificationPrefs,
+        [tenantId]: { ...DEFAULT_NOTIFICATION_PREFS },
+      },
+      tenantStores: { ...s.tenantStores, [tenantId]: defaultCrmOps.stores },
+      tenantWarehouses: { ...s.tenantWarehouses, [tenantId]: defaultCrmOps.warehouses },
+      tenantLeads: { ...s.tenantLeads, [tenantId]: defaultCrmOps.leads },
+      tenantCustomers: { ...s.tenantCustomers, [tenantId]: defaultCrmOps.customers },
+      tenantCalls: { ...s.tenantCalls, [tenantId]: defaultCrmOps.calls },
+      activities: { ...s.activities, [tenantId]: defaultCrmOps.activities },
+      tenantAttendance: { ...s.tenantAttendance, [tenantId]: defaultCrmOps.attendance },
+      tenantVisits: { ...s.tenantVisits, [tenantId]: defaultCrmOps.visits },
+      tenantTasks: { ...s.tenantTasks, [tenantId]: defaultCrmOps.tasks },
+      tenantMeetings: { ...s.tenantMeetings, [tenantId]: defaultCrmOps.meetings },
+      tenantTargetSettings: { ...s.tenantTargetSettings, [tenantId]: defaultCatTgt.targetSettings },
+      tenantTargets: { ...s.tenantTargets, [tenantId]: defaultCatTgt.targets },
+      tenantAttributes: { ...s.tenantAttributes, [tenantId]: defaultCatTgt.attributes },
+      tenantCategories: { ...s.tenantCategories, [tenantId]: defaultCatTgt.categories },
+      tenantProducts: { ...s.tenantProducts, [tenantId]: defaultCatTgt.products },
+      tenantStockBalances: { ...s.tenantStockBalances, [tenantId]: defaultInv.balances },
+      tenantStockMovements: { ...s.tenantStockMovements, [tenantId]: defaultInv.movements },
+      tenantStockTransfers: { ...s.tenantStockTransfers, [tenantId]: defaultInv.transfers },
+      tenantQuotations: { ...s.tenantQuotations, [tenantId]: defaultSB.quotations },
+      tenantSalesOrders: { ...s.tenantSalesOrders, [tenantId]: defaultSB.orders },
+      tenantDispatches: { ...s.tenantDispatches, [tenantId]: defaultSB.dispatches },
+      tenantInvoices: { ...s.tenantInvoices, [tenantId]: defaultSB.invoices },
+      tenantPayments: { ...s.tenantPayments, [tenantId]: defaultSB.payments },
+      tenantLedgerEntries: { ...s.tenantLedgerEntries, [tenantId]: defaultSB.ledger },
+      tenantPosSales: { ...s.tenantPosSales, [tenantId]: defaultSO.posSales },
+      tenantReturns: { ...s.tenantReturns, [tenantId]: defaultSO.returns },
+      tenantCreditNotes: { ...s.tenantCreditNotes, [tenantId]: defaultSO.creditNotes },
+      tenantStoreCredits: { ...s.tenantStoreCredits, [tenantId]: defaultSO.storeCredits },
+      tenantDailyClosings: { ...s.tenantDailyClosings, [tenantId]: defaultSO.dailyClosings },
+      tenantAuditLogs: { ...s.tenantAuditLogs, [tenantId]: defaultAS.auditLogs },
+      tenantExtendedSettings: { ...s.tenantExtendedSettings, [tenantId]: defaultAS.settings },
+      resolvedApprovalIds: { ...s.resolvedApprovalIds, [tenantId]: [] },
+      platformCompanies: [platCompany, ...s.platformCompanies],
+      platformAuditLog: [platAudit, ...s.platformAuditLog],
+    }));
+
+    get().addToast({
+      title: `${newTenant.name} activated`,
+      description: `Workspace ${newTenant.code} and Super Admin ${superAdmin.username} are live.`,
+      tone: 'success',
+    });
+
+    return { tenantId, adminUsername: superAdmin.username };
+  },
+
+  updateTenantBranding: (tenantId, updates) => {
+    const existing = get().tenants[tenantId];
+    if (!existing) return;
+    const updated: TenantConfig = { ...existing, ...updates };
+    if (get().activeTenantId === tenantId && get().environment === 'tenant') {
+      applyTenantCssVariables(updated);
+    }
+    set((s) => ({
+      tenants: { ...s.tenants, [tenantId]: updated },
+      platformCompanies: s.platformCompanies.map((c) =>
+        c.id === tenantId ? { ...c, name: updated.name } : c
+      ),
+    }));
+    get().addToast({
+      title: 'Company branding updated',
+      description: `Applied ${updated.name} identity and accent palette across workspace.`,
+      tone: 'success',
+    });
+  },
+
+  upsertEmployee: (employee, isNew) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+
+    // Enforce delegation ceiling if actor is Company Admin
+    const enforcedPermissions =
+      actor?.roleCategory === 'company_admin'
+        ? clampProfileToCeiling(employee.permissions, actor.delegationCeiling, actor.permissions)
+        : employee.permissions;
+
+    const finalEmployee: EmployeeRecord = {
+      ...employee,
+      tenantId: tid,
+      permissions: enforcedPermissions,
+      invitationSentDate:
+        employee.invitationStatus === 'Not Sent'
+          ? undefined
+          : employee.invitationSentDate ??
+            (employee.invitationStatus === 'Pending Invite' ? CRM_TODAY_DATE : undefined),
+    };
+
+    set((s) => {
+      const currentList = s.tenantEmployees[tid] ?? [];
+      const nextList = isNew
+        ? [finalEmployee, ...currentList]
+        : currentList.map((e) => (e.id === finalEmployee.id ? finalEmployee : e));
+
+      const historyEntry: PermissionHistoryEntry = {
+        id: `ph-${Date.now()}`,
+        timestamp: nowLabel(),
+        actorName: actor?.name ?? 'Administrator',
+        actorRole: actor?.roleLabel ?? 'Admin',
+        targetName: finalEmployee.name,
+        category: 'Employee Permission',
+        action: isNew ? 'Created Employee Account' : 'Updated Employee & Permissions',
+        summary: `${finalEmployee.roleLabel} • ${finalEmployee.designation} (${finalEmployee.branchName ?? 'HQ'})`,
+      };
+
+      return {
+        tenantEmployees: { ...s.tenantEmployees, [tid]: nextList },
+        tenantPermissionHistory: {
+          ...s.tenantPermissionHistory,
+          [tid]: [historyEntry, ...(s.tenantPermissionHistory[tid] ?? [])],
+        },
+        currentUser:
+          s.currentUser?.id === finalEmployee.id ? finalEmployee : s.currentUser,
+      };
+    });
+
+    get().addToast({
+      title: isNew ? `Employee ${finalEmployee.name} created` : `Updated ${finalEmployee.name}`,
+      description: isNew
+        ? `Login "${finalEmployee.username}" ready (${finalEmployee.invitationStatus}).`
+        : 'Profile and effective permissions saved.',
+      tone: 'success',
+    });
+  },
+
+  toggleEmployeeStatus: (employeeId) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const list = get().tenantEmployees[tid] ?? [];
+    const target = list.find((e) => e.id === employeeId);
+    if (!target) return;
+
+    const nextStatus: 'active' | 'inactive' =
+      target.status === 'active' ? 'inactive' : 'active';
+
+    set((s) => ({
+      tenantEmployees: {
+        ...s.tenantEmployees,
+        [tid]: (s.tenantEmployees[tid] ?? []).map((e) =>
+          e.id === employeeId ? { ...e, status: nextStatus } : e
+        ),
+      },
+      tenantPermissionHistory: {
+        ...s.tenantPermissionHistory,
+        [tid]: [
+          {
+            id: `ph-${Date.now()}`,
+            timestamp: nowLabel(),
+            actorName: actor?.name ?? 'Administrator',
+            actorRole: actor?.roleLabel ?? 'Admin',
+            targetName: target.name,
+            category: 'Account Status',
+            action: nextStatus === 'active' ? 'Activated Account' : 'Deactivated Account',
+            summary: `${target.employeeCode} status changed to ${nextStatus}.`,
+          },
+          ...(s.tenantPermissionHistory[tid] ?? []),
+        ],
+      },
+    }));
+
+    get().addToast({
+      title: `${target.name} ${nextStatus === 'active' ? 'activated' : 'deactivated'}`,
+      description: 'Status change logged in permission audit history.',
+      tone: nextStatus === 'active' ? 'success' : 'warning',
+    });
+  },
+
+  resendEmployeeInvitation: (employeeId) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const target = (get().tenantEmployees[tid] ?? []).find((e) => e.id === employeeId);
+    if (!target) return;
+
+    const sentStamp = `${CRM_TODAY_DATE} • ${new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    })}`;
+
+    set((s) => ({
+      tenantEmployees: {
+        ...s.tenantEmployees,
+        [tid]: (s.tenantEmployees[tid] ?? []).map((e) =>
+          e.id === employeeId
+            ? {
+                ...e,
+                invitationStatus: 'Pending Invite',
+                invitationSentDate: sentStamp,
+              }
+            : e
+        ),
+      },
+      tenantPermissionHistory: {
+        ...s.tenantPermissionHistory,
+        [tid]: [
+          {
+            id: `ph-${Date.now()}`,
+            timestamp: nowLabel(),
+            actorName: actor?.name ?? 'Administrator',
+            actorRole: actor?.roleLabel ?? 'Admin',
+            targetName: target.name,
+            category: 'Account Status',
+            action: 'Resent Workspace Invitation',
+            summary: `Invitation link re-issued to ${target.email || target.username} (${sentStamp}).`,
+          },
+          ...(s.tenantPermissionHistory[tid] ?? []),
+        ],
+      },
+    }));
+
+    get().addToast({
+      title: 'Invitation resent successfully.',
+      description: `Login setup link queued for ${target.name} (${target.email || target.username}).`,
+      tone: 'success',
+    });
+  },
+
+  updateEmployeePermissions: (employeeId, permissions, assignedRoles) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const target = (get().tenantEmployees[tid] ?? []).find((e) => e.id === employeeId);
+    if (!target) return;
+
+    const enforced =
+      actor?.roleCategory === 'company_admin'
+        ? clampProfileToCeiling(permissions, actor.delegationCeiling, actor.permissions)
+        : permissions;
+
+    set((s) => {
+      const updatedEmp: EmployeeRecord = {
+        ...target,
+        permissions: enforced,
+        assignedRoles: assignedRoles ?? target.assignedRoles,
+      };
+      return {
+        tenantEmployees: {
+          ...s.tenantEmployees,
+          [tid]: (s.tenantEmployees[tid] ?? []).map((e) =>
+            e.id === employeeId ? updatedEmp : e
+          ),
+        },
+        tenantPermissionHistory: {
+          ...s.tenantPermissionHistory,
+          [tid]: [
+            {
+              id: `ph-${Date.now()}`,
+              timestamp: nowLabel(),
+              actorName: actor?.name ?? 'Administrator',
+              actorRole: actor?.roleLabel ?? 'Admin',
+              targetName: target.name,
+              category: 'Employee Permission',
+              action: 'Modified Module & Scope Permissions',
+              summary: `Updated permissions${actor?.roleCategory === 'company_admin' ? ' (enforced within Admin delegation ceiling)' : ''}.`,
+            },
+            ...(s.tenantPermissionHistory[tid] ?? []),
+          ],
+        },
+        currentUser: s.currentUser?.id === employeeId ? updatedEmp : s.currentUser,
+      };
+    });
+
+    get().addToast({
+      title: `Permissions updated for ${target.name}`,
+      description: 'Changes logged and applied across navigation, search, and reports.',
+      tone: 'success',
+    });
+  },
+
+  upsertCompanyAdmin: (params) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const tenant = get().tenants[tid];
+    const list = get().tenantEmployees[tid] ?? [];
+    const existing = params.id ? list.find((e) => e.id === params.id) : undefined;
+    if (!actor || actor.roleCategory !== 'company_super_admin') {
+      get().addToast({
+        title: 'Above your limit',
+        description: 'Only the Company Super Admin can create or edit Company Admins.',
+        tone: 'error',
+      });
+      return existing ?? list[0];
+    }
+    const branch = tenant?.branches.find((b) => b.id === params.branchId) ?? tenant?.branches[0];
+
+    const initials = params.name
+      .split(' ')
+      .map((p) => p[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase();
+
+    const adminRecord: EmployeeRecord = existing
+      ? {
+          ...existing,
+          name: params.name,
+          email: params.email,
+          username: params.username,
+          employeeCode: params.employeeCode,
+          designation: params.designation,
+          branchId: branch?.id,
+          branchName: branch?.name,
+          roleLabel: params.roleLabel,
+          permissions: params.permissions,
+          delegationCeiling: params.delegationCeiling,
+          avatarInitials: initials || existing.avatarInitials,
+        }
+      : {
+          id: `${tid}-u-ca-${Date.now().toString(36)}`,
+          tenantId: tid,
+          environment: 'tenant',
+          employeeCode: params.employeeCode,
+          name: params.name,
+          email: params.email,
+          username: params.username,
+          avatarInitials: initials || 'CA',
+          designation: params.designation,
+          branchId: branch?.id,
+          branchName: branch?.name,
+          reportingManagerId: actor.id,
+          reportingManagerName: actor.name,
+          roleCategory: 'company_admin',
+          roleLabel: params.roleLabel,
+          assignedRoles: [params.roleLabel],
+          permissions: params.permissions,
+          delegationCeiling: params.delegationCeiling,
+          status: 'active',
+          phone: '+1 (555) 019-2000',
+          address: branch?.city ?? 'HQ',
+          joiningDate: '2026-12-10',
+          employmentStatus: 'Permanent',
+          invitationStatus: 'Accepted',
+          lastActiveAt: 'Ready to sign in',
+        };
+
+    set((s) => {
+      const nextList = existing
+        ? (s.tenantEmployees[tid] ?? []).map((e) => (e.id === adminRecord.id ? adminRecord : e))
+        : [adminRecord, ...(s.tenantEmployees[tid] ?? [])];
+
+      return {
+        tenantEmployees: { ...s.tenantEmployees, [tid]: nextList },
+        tenantPermissionHistory: {
+          ...s.tenantPermissionHistory,
+          [tid]: [
+            {
+              id: `ph-${Date.now()}`,
+              timestamp: nowLabel(),
+              actorName: actor?.name ?? 'Company Super Admin',
+              actorRole: actor?.roleLabel ?? 'Company Super Admin',
+              targetName: adminRecord.name,
+              category: 'Admin Delegation',
+              action: existing ? 'Updated Admin Authority & Ceiling' : 'Created Delegated Company Admin',
+              summary: `${adminRecord.roleLabel} • Sales Reports: ${
+                adminRecord.permissions.specialCapabilities.viewSalesReports ? 'Granted' : 'Denied'
+              } • Finance: ${
+                adminRecord.permissions.specialCapabilities.viewFinancialInfo ? 'Granted' : 'Denied'
+              } • Delegate: ${
+                adminRecord.permissions.specialCapabilities.delegatePermissions ? 'Yes' : 'No'
+              }`,
+            },
+            ...(s.tenantPermissionHistory[tid] ?? []),
+          ],
+        },
+        currentUser: s.currentUser?.id === adminRecord.id ? adminRecord : s.currentUser,
+      };
+    });
+
+    get().addToast({
+      title: existing
+        ? `Updated authority for ${adminRecord.name}`
+        : `Company Admin ${adminRecord.name} created`,
+      description: `Credentials issued for username "${adminRecord.username}".`,
+      tone: 'success',
+    });
+
+    return adminRecord;
+  },
+
+  upsertTeam: (team, isNew) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const canManageTeams =
+      actor?.roleCategory === 'company_super_admin' ||
+      actor?.roleCategory === 'company_admin' ||
+      Boolean(
+        actor?.permissions.modules.employees?.actions.some((a) =>
+          ['create', 'edit', 'manage'].includes(a)
+        )
+      );
+    if (!canManageTeams) {
+      get().addToast({
+        title: 'Permission required',
+        description: 'Only authorized administrators or managers can create or edit teams.',
+        tone: 'warning',
+      });
+      return { ok: false, error: 'Unauthorized to manage teams.' };
+    }
+    const existingList = get().tenantTeams[tid] ?? [];
+    const existing = !isNew ? existingList.find((t) => t.id === team.id) : undefined;
+    const dup = existingList.some(
+      (t) =>
+        t.id !== team.id &&
+        t.name.trim().toLowerCase() === team.name.trim().toLowerCase()
+    );
+    if (dup) {
+      get().addToast({
+        title: 'Duplicate team name',
+        description: `A team named "${team.name.trim()}" already exists.`,
+        tone: 'warning',
+      });
+      return { ok: false, error: 'Duplicate team name.' };
+    }
+    const prevMembers = new Set(existing?.memberIds ?? []);
+    const addedMembers = team.memberIds.filter((id) => !prevMembers.has(id));
+    const cleaned: TeamRecord = {
+      ...team,
+      name: team.name.trim(),
+      description: team.description?.trim(),
+      createdBy: existing?.createdBy ?? actor?.name ?? 'System',
+      createdAt: existing?.createdAt ?? nowLabel(),
+    };
+    set((s) => {
+      const list = s.tenantTeams[tid] ?? [];
+      const nextTeams = isNew
+        ? [cleaned, ...list]
+        : list.map((t) => (t.id === cleaned.id ? cleaned : t));
+      const newNotif: NotificationItem | null =
+        addedMembers.length > 0
+          ? {
+              id: `notif-team-${Date.now().toString(36)}`,
+              title: `Added to team "${cleaned.name}"`,
+              message: `${addedMembers.length} member(s) assigned by ${actor?.name ?? 'Admin'}.`,
+              timestamp: 'Just now',
+              read: false,
+              category: 'system',
+              targetRoute: '/employees?tab=teams',
+              requiredModule: 'employees',
+            }
+          : null;
+      return {
+        tenantTeams: { ...s.tenantTeams, [tid]: nextTeams },
+        tenantNotifications: newNotif
+          ? {
+              ...s.tenantNotifications,
+              [tid]: [newNotif, ...(s.tenantNotifications[tid] ?? [])],
+            }
+          : s.tenantNotifications,
+      };
+    });
+    get().logTenantAudit({
+      action: isNew ? `Created Team "${cleaned.name}"` : `Updated Team "${cleaned.name}"`,
+      module: 'Organization',
+      recordRef: cleaned.id,
+      outcome: 'Success',
+      changeSummary: `${cleaned.memberIds.length} member(s)${cleaned.leadName ? ` • Lead: ${cleaned.leadName}` : ''}`,
+    });
+    get().addToast({
+      title: isNew ? `Team "${cleaned.name}" created` : `Team "${cleaned.name}" updated`,
+      description: `${cleaned.memberIds.length} employee(s) in team.`,
+      tone: 'success',
+    });
+    return { ok: true };
+  },
+
+  deleteTeam: (teamId) => {
+    const tid = get().activeTenantId;
+    const existing = (get().tenantTeams[tid] ?? []).find((t) => t.id === teamId);
+    if (!existing) return;
+    set((s) => ({
+      tenantTeams: {
+        ...s.tenantTeams,
+        [tid]: (s.tenantTeams[tid] ?? []).filter((t) => t.id !== teamId),
+      },
+    }));
+    get().logTenantAudit({
+      action: `Removed Team "${existing.name}"`,
+      module: 'Organization',
+      recordRef: teamId,
+      outcome: 'Success',
+      changeSummary: `Removed team with ${existing.memberIds.length} member(s).`,
+    });
+    get().addToast({
+      title: `Team "${existing.name}" removed`,
+      tone: 'info',
+    });
+  },
+
+  saveRoleTemplate: (template, isNew) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const enforced =
+      actor?.roleCategory === 'company_admin'
+        ? clampProfileToCeiling(template.profile, actor.delegationCeiling, actor.permissions)
+        : template.profile;
+
+    const finalTemplate: RoleTemplate = { ...template, profile: enforced };
+
+    set((s) => {
+      const list = s.tenantRoleTemplates[tid] ?? [];
+      const nextList = isNew
+        ? [finalTemplate, ...list]
+        : list.map((r) => (r.id === finalTemplate.id ? finalTemplate : r));
+      return {
+        tenantRoleTemplates: { ...s.tenantRoleTemplates, [tid]: nextList },
+        tenantPermissionHistory: {
+          ...s.tenantPermissionHistory,
+          [tid]: [
+            {
+              id: `ph-${Date.now()}`,
+              timestamp: nowLabel(),
+              actorName: actor?.name ?? 'Administrator',
+              actorRole: actor?.roleLabel ?? 'Admin',
+              targetName: finalTemplate.name,
+              category: 'Role Template',
+              action: isNew ? 'Created Custom Role Template' : 'Updated Role Template',
+              summary: finalTemplate.description,
+            },
+            ...(s.tenantPermissionHistory[tid] ?? []),
+          ],
+        },
+      };
+    });
+
+    get().addToast({
+      title: isNew ? `Role "${finalTemplate.name}" created` : `Role "${finalTemplate.name}" updated`,
+      description: 'Permission matrix saved and logged.',
+      tone: 'success',
+    });
+  },
+
+  /* ---------------------------------------------------------------------- */
+  /*                            Phase 3 Actions                             */
+  /* ---------------------------------------------------------------------- */
+
+  upsertBranch: (branch, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const t = s.tenants[tid];
+      if (!t) return s;
+      const nextBranches = isNew
+        ? [...t.branches, branch]
+        : t.branches.map((b) => (b.id === branch.id ? branch : b));
+      return {
+        tenants: { ...s.tenants, [tid]: { ...t, branches: nextBranches } },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Branch "${branch.name}" added` : `Updated branch "${branch.name}"`,
+      tone: 'success',
+    });
+  },
+
+  upsertStore: (store, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const list = s.tenantStores[tid] ?? [];
+      return {
+        tenantStores: {
+          ...s.tenantStores,
+          [tid]: isNew ? [store, ...list] : list.map((st) => (st.id === store.id ? store : st)),
+        },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Store "${store.name}" added` : `Updated store "${store.name}"`,
+      tone: 'success',
+    });
+  },
+
+  upsertWarehouse: (wh, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const list = s.tenantWarehouses[tid] ?? [];
+      return {
+        tenantWarehouses: {
+          ...s.tenantWarehouses,
+          [tid]: isNew ? [wh, ...list] : list.map((w) => (w.id === wh.id ? wh : w)),
+        },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Warehouse "${wh.name}" added` : `Updated warehouse "${wh.name}"`,
+      tone: 'success',
+    });
+  },
+
+  upsertLead: (lead, isNew) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    set((s) => {
+      const list = s.tenantLeads[tid] ?? [];
+      const acts = s.activities[tid] ?? [];
+      const nextActs: CrmActivityRecord[] = isNew
+        ? [
+            {
+              id: `${tid}-act-ld-note-${Date.now().toString(36)}`,
+              type: 'note',
+              targetType: 'lead',
+              leadId: lead.id,
+              leadName: lead.companyName ? `${lead.leadName} (${lead.companyName})` : lead.leadName,
+              customerId: '',
+              customerName: lead.companyName || lead.leadName,
+              employeeId: actor?.id ?? lead.assignedEmployeeId,
+              employeeName: actor?.name ?? lead.assignedEmployeeName,
+              branchId: lead.branchId,
+              title: 'Lead Created',
+              description: `Lead ${lead.code} created from ${lead.leadSource}. Assigned to ${lead.assignedEmployeeName}.`,
+              date: CRM_TODAY_DATE,
+              time: nowLabel(),
+              timestamp: nowLabel(),
+              userEntered: true,
+            },
+            ...acts,
+          ]
+        : acts;
+      return {
+        tenantLeads: {
+          ...s.tenantLeads,
+          [tid]: isNew ? [lead, ...list] : list.map((l) => (l.id === lead.id ? lead : l)),
+        },
+        activities: {
+          ...s.activities,
+          [tid]: nextActs,
+        },
+      };
+    });
+    get().logTenantAudit({
+      action: isNew ? 'Create Lead' : 'Update Lead',
+      module: 'Leads',
+      recordRef: lead.code,
+      outcome: 'Success',
+      changeSummary: `${isNew ? 'Created' : 'Updated'} lead "${lead.leadName}" (${lead.status})`,
+    });
+    get().addToast({
+      title: isNew ? 'Lead created' : 'Lead updated',
+      description: `${lead.leadName}${lead.companyName ? ` • ${lead.companyName}` : ''}`,
+      tone: 'success',
+    });
+  },
+
+  updateLeadStatus: (leadId, status, lostReason) => {
+    const tid = get().activeTenantId;
+    const lead = (get().tenantLeads[tid] ?? []).find((l) => l.id === leadId);
+    if (!lead) return;
+    set((s) => ({
+      tenantLeads: {
+        ...s.tenantLeads,
+        [tid]: (s.tenantLeads[tid] ?? []).map((l) =>
+          l.id === leadId
+            ? {
+                ...l,
+                status,
+                lostReason: status === 'Lost' ? (lostReason?.trim() || l.lostReason || 'Marked as lost') : l.lostReason,
+              }
+            : l
+        ),
+      },
+    }));
+    get().logTenantAudit({
+      action: 'Update Lead Status',
+      module: 'Leads',
+      recordRef: lead.code,
+      outcome: 'Success',
+      changeSummary: `Lead "${lead.leadName}" status changed from ${lead.status} to ${status}${lostReason ? ` (${lostReason})` : ''}`,
+    });
+    get().addToast({
+      title: `Lead marked ${status}`,
+      description: lead.leadName,
+      tone: status === 'Lost' ? 'warning' : 'success',
+    });
+  },
+
+  addLeadNote: ({ leadId, title, description }) => {
+    const tid = get().activeTenantId;
+    const user = get().currentUser;
+    const lead = (get().tenantLeads[tid] ?? []).find((l) => l.id === leadId);
+    if (!lead || !user) return;
+    const noteAct: CrmActivityRecord = {
+      id: `${tid}-act-ld-note-${Date.now().toString(36)}`,
+      type: 'note',
+      targetType: 'lead',
+      leadId: lead.id,
+      leadName: lead.companyName ? `${lead.leadName} (${lead.companyName})` : lead.leadName,
+      customerId: '',
+      customerName: lead.companyName || lead.leadName,
+      employeeId: user.id,
+      employeeName: user.name,
+      branchId: lead.branchId,
+      title: title.trim() || 'Lead Note',
+      description: description.trim(),
+      date: CRM_TODAY_DATE,
+      timestamp: nowLabel(),
+      userEntered: true,
+    };
+    set((s) => ({
+      activities: {
+        ...s.activities,
+        [tid]: [noteAct, ...(s.activities[tid] ?? [])],
+      },
+    }));
+    get().addToast({
+      title: 'Note added to lead',
+      tone: 'success',
+    });
+  },
+
+  convertLeadToCustomer: (leadId, details) => {
+    const tid = get().activeTenantId;
+    const tenant = get().tenants[tid];
+    const lead = (get().tenantLeads[tid] ?? []).find((l) => l.id === leadId);
+    if (!lead || lead.status === 'Converted') return null;
+
+    const existingCusts = get().tenantCustomers[tid] ?? [];
+    const employees = get().tenantEmployees[tid] ?? [];
+    const newCustId = `${tid}-c-${Date.now().toString(36)}`;
+    const custCode = `CUST-${(tenant?.code ?? tid).slice(0, 3).toUpperCase()}-${100 + existingCusts.length + 1}`;
+    const businessName = details?.businessName?.trim() || lead.companyName?.trim() || lead.leadName;
+    const branch = tenant?.branches.find((b) => b.id === lead.branchId);
+    const assignedEmpId = details?.assignedEmployeeId || lead.assignedEmployeeId;
+    const assignedEmp = employees.find((e) => e.id === assignedEmpId);
+    const assignedEmpName = assignedEmp?.name ?? lead.assignedEmployeeName;
+
+    const newCustomer: CustomerRecord = {
+      id: newCustId,
+      code: custCode,
+      businessName,
+      contactPerson: lead.leadName,
+      category: details?.category?.trim() || 'Retail Partner',
+      phone: lead.mobileNumber,
+      email: lead.email ?? '',
+      address: details?.address?.trim() ?? '',
+      city: details?.city?.trim() || branch?.city || '',
+      state: details?.state?.trim() || branch?.state || undefined,
+      taxId: details?.taxId?.trim().toUpperCase() ?? '',
+      assignedEmployeeId: assignedEmpId,
+      assignedEmployeeName: assignedEmpName,
+      branchId: lead.branchId,
+      status: 'Active',
+      tags: ['Converted Lead', lead.leadSource],
+      notes: details?.notes?.trim() ?? lead.notes,
+      createdAt: CRM_TODAY_DATE,
+      convertedFromLeadId: lead.id,
+      convertedFromLeadCode: lead.code,
+      leadSource: lead.leadSource,
+      leadConvertedAt: CRM_TODAY_DATE,
+    };
+
+    const actor = get().currentUser;
+    const conversionNote: CrmActivityRecord = {
+      id: `${tid}-act-conv-${Date.now().toString(36)}`,
+      type: 'note',
+      targetType: 'customer',
+      leadId: lead.id,
+      leadName: lead.companyName ? `${lead.leadName} (${lead.companyName})` : lead.leadName,
+      customerId: newCustId,
+      customerName: businessName,
+      employeeId: actor?.id ?? lead.assignedEmployeeId,
+      employeeName: actor?.name ?? lead.assignedEmployeeName,
+      branchId: lead.branchId,
+      title: `Converted from Lead ${lead.code}`,
+      description: `Lead "${lead.leadName}" (Source: ${lead.leadSource}) converted to Customer ${custCode}. All call and follow-up history preserved.`,
+      date: CRM_TODAY_DATE,
+      time: nowLabel(),
+      timestamp: nowLabel(),
+      userEntered: true,
+    };
+
+    set((s) => ({
+      tenantCustomers: {
+        ...s.tenantCustomers,
+        [tid]: [newCustomer, ...(s.tenantCustomers[tid] ?? [])],
+      },
+      tenantLeads: {
+        ...s.tenantLeads,
+        [tid]: (s.tenantLeads[tid] ?? []).map((l) =>
+          l.id === lead.id
+            ? {
+                ...l,
+                status: 'Converted',
+                convertedCustomerId: newCustId,
+                convertedAt: CRM_TODAY_DATE,
+              }
+            : l
+        ),
+      },
+      // Preserve call and follow-up history by linking existing lead records to the new customer
+      tenantCalls: {
+        ...s.tenantCalls,
+        [tid]: (s.tenantCalls[tid] ?? []).map((c) =>
+          c.leadId === lead.id
+            ? { ...c, customerId: newCustId, customerName: businessName }
+            : c
+        ),
+      },
+      activities: {
+        ...s.activities,
+        [tid]: [
+          conversionNote,
+          ...(s.activities[tid] ?? []).map((a) =>
+            a.leadId === lead.id
+              ? { ...a, customerId: newCustId, customerName: businessName }
+              : a
+          ),
+        ],
+      },
+    }));
+
+    get().logTenantAudit({
+      action: 'Convert Lead to Customer',
+      module: 'Leads',
+      recordRef: `${lead.code} -> ${custCode}`,
+      outcome: 'Success',
+      changeSummary: `Converted lead "${lead.leadName}" to customer "${businessName}" (${custCode}) with full call & follow-up history.`,
+    });
+
+    get().addToast({
+      title: 'Lead converted to Customer',
+      description: `${businessName} (${custCode}) created with full call & follow-up history.`,
+      tone: 'success',
+    });
+
+    return newCustomer;
+  },
+
+  upsertCustomer: (customer, isNew) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    set((s) => {
+      const list = s.tenantCustomers[tid] ?? [];
+      const acts = s.activities[tid] ?? [];
+      const nextActs: CrmActivityRecord[] = isNew
+        ? [
+            {
+              id: `${tid}-act-note-${Date.now().toString(36)}`,
+              type: 'note',
+              customerId: customer.id,
+              customerName: customer.businessName,
+              employeeId: actor?.id ?? customer.assignedEmployeeId,
+              employeeName: actor?.name ?? customer.assignedEmployeeName,
+              branchId: customer.branchId,
+              title: 'Customer Account Created',
+              description: `${customer.category} account opened (${customer.code}). Contact: ${customer.contactPerson}.`,
+              date: CRM_TODAY_DATE,
+              time: 'Just now',
+              timestamp: nowLabel(),
+              userEntered: true,
+            },
+            ...acts,
+          ]
+        : acts;
+      return {
+        tenantCustomers: {
+          ...s.tenantCustomers,
+          [tid]: isNew ? [customer, ...list] : list.map((c) => (c.id === customer.id ? customer : c)),
+        },
+        activities: {
+          ...s.activities,
+          [tid]: nextActs,
+        },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Customer "${customer.businessName}" created` : `Updated "${customer.businessName}"`,
+      tone: 'success',
+    });
+  },
+
+  reassignCustomerOwner: (customerId, employeeId) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const emp = (get().tenantEmployees[tid] ?? []).find((e) => e.id === employeeId);
+    const cust = (get().tenantCustomers[tid] ?? []).find((c) => c.id === customerId);
+    if (!emp || !cust) return;
+
+    const noteAct: CrmActivityRecord = {
+      id: `${tid}-act-note-${Date.now().toString(36)}`,
+      type: 'note',
+      customerId: cust.id,
+      customerName: cust.businessName,
+      employeeId: actor?.id ?? emp.id,
+      employeeName: actor?.name ?? emp.name,
+      branchId: cust.branchId,
+      title: `Owner Reassigned to ${emp.name}`,
+      description: `Account ownership transferred from ${cust.assignedEmployeeName} to ${emp.name}.`,
+      date: CRM_TODAY_DATE,
+      timestamp: nowLabel(),
+      userEntered: true,
+    };
+
+    set((s) => ({
+      tenantCustomers: {
+        ...s.tenantCustomers,
+        [tid]: (s.tenantCustomers[tid] ?? []).map((c) =>
+          c.id === customerId
+            ? { ...c, assignedEmployeeId: emp.id, assignedEmployeeName: emp.name }
+            : c
+        ),
+      },
+      activities: {
+        ...s.activities,
+        [tid]: [noteAct, ...(s.activities[tid] ?? [])],
+      },
+    }));
+
+    get().addToast({
+      title: `Reassigned "${cust.businessName}"`,
+      description: `New owner: ${emp.name}`,
+      tone: 'success',
+    });
+  },
+
+  importCustomerContacts: (contacts) => {
+    const tid = get().activeTenantId;
+    const user = get().currentUser;
+    const existing = get().tenantCustomers[tid] ?? [];
+    const tenant = get().tenants[tid];
+    const baseNum = existing.length + 110;
+    const importedCustomers: CustomerRecord[] = [];
+    const importedActs: CrmActivityRecord[] = [];
+
+    contacts.forEach((item, idx) => {
+      const custId = `${tid}-c-imp-${Date.now().toString(36)}-${idx}`;
+      const code = `CUST-${(tenant?.code ?? 'RES').slice(0, 3)}-${baseNum + idx}`;
+      const source = item.sourceLabel ?? 'Mobile App Contact Preview';
+      const ownerId = item.assignedEmployeeId || user?.id || `${tid}-u-se`;
+      const ownerName = item.assignedEmployeeName || user?.name || 'Sales Executive';
+      importedCustomers.push({
+        id: custId,
+        code,
+        businessName: item.businessName,
+        contactPerson: item.contactPerson,
+        category: item.category,
+        phone: item.phone,
+        email: item.email,
+        address: item.address ?? '',
+        city: item.city,
+        state: item.state,
+        taxId: item.taxId ?? '',
+        assignedEmployeeId: ownerId,
+        assignedEmployeeName: ownerName,
+        branchId: user?.branchId ?? tenant?.branches[0]?.id ?? `${tid}-b1`,
+        status: item.status ?? 'Active',
+        leadSource: item.sourceLabel ?? 'Direct Enquiry',
+        tags: ['Imported Contact'],
+        notes: `Imported via ${source}.`,
+        createdAt: CRM_TODAY_DATE,
+      });
+      importedActs.push({
+        id: `${tid}-act-note-imp-${Date.now().toString(36)}-${idx}`,
+        type: 'note',
+        customerId: custId,
+        customerName: item.businessName,
+        employeeId: ownerId,
+        employeeName: ownerName,
+        branchId: user?.branchId ?? `${tid}-b1`,
+        title: `Imported via ${source}`,
+        description: `Primary contact ${item.contactPerson} (${item.phone}) added after review.`,
+        date: CRM_TODAY_DATE,
+        timestamp: nowLabel(),
+        userEntered: true,
+      });
+    });
+
+    set((s) => ({
+      tenantCustomers: {
+        ...s.tenantCustomers,
+        [tid]: [...importedCustomers, ...(s.tenantCustomers[tid] ?? [])],
+      },
+      activities: {
+        ...s.activities,
+        [tid]: [...importedActs, ...(s.activities[tid] ?? [])],
+      },
+    }));
+
+    get().logTenantAudit({
+      action: 'Imported Customer Contacts',
+      module: 'Customers',
+      recordRef: `CUST-${(tenant?.code ?? 'RES').slice(0, 3)}`,
+      outcome: 'Success',
+      changeSummary: `Imported ${importedCustomers.length} customer accounts (${contacts[0]?.sourceLabel ?? 'Mobile App Contact Preview'}).`,
+    });
+
+    get().addToast({
+      title: `${importedCustomers.length} contact${importedCustomers.length === 1 ? '' : 's'} imported`,
+      description: 'Added to Customer CRM and activity timeline.',
+      tone: 'success',
+    });
+
+    return importedCustomers.length;
+  },
+
+  addCallLog: (call, createFollowUpTask) => {
+    const tid = get().activeTenantId;
+    const callDate = call.callDate ?? CRM_TODAY_DATE;
+    const followUpTime = call.followUpTime ?? '11:00';
+    const branchId = get().currentUser?.branchId ?? `${tid}-b1`;
+    const targetType = call.targetType ?? (call.leadId ? 'lead' : 'customer');
+    const displayName =
+      targetType === 'lead'
+        ? call.leadName || call.customerName
+        : call.customerName;
+    let finalCall: CallLogRecord = {
+      ...call,
+      targetType,
+      callDate,
+      followUpTime,
+    };
+    const newActivities: CrmActivityRecord[] = [];
+    let followUpActId: string | undefined = call.linkedFollowUpActivityId;
+
+    // Never create duplicate follow-ups if already linked to an existing follow-up
+    if (createFollowUpTask && call.followUpDate && !followUpActId) {
+      followUpActId = `${tid}-act-fu-${Date.now().toString(36)}`;
+      const fuEmpId = call.followUpAssignedEmployeeId || call.employeeId;
+      const fuEmpName = call.followUpAssignedEmployeeName || call.employeeName;
+
+      finalCall = {
+        ...finalCall,
+        linkedFollowUpActivityId: followUpActId,
+        followUpCompleted: false,
+      };
+
+      newActivities.push({
+        id: followUpActId,
+        type: 'follow_up',
+        eventCategory: 'Follow-up',
+        targetType,
+        leadId: call.leadId,
+        leadName: call.leadName,
+        customerId: call.customerId,
+        customerName: displayName,
+        employeeId: fuEmpId,
+        employeeName: fuEmpName,
+        branchId,
+        title: `Follow-up: ${displayName}`,
+        description:
+          call.followUpNotes?.trim() ||
+          call.remarks?.trim() ||
+          `Scheduled after "${call.outcome}" call on ${callDate}.`,
+        date: call.followUpDate,
+        time: followUpTime,
+        timestamp: `Due ${call.followUpDate} ${followUpTime}`,
+        reminderSet: call.reminderSet ?? true,
+        status: 'Pending',
+        linkedCallId: finalCall.id,
+      });
+    }
+
+    newActivities.push({
+      id: `${tid}-act-call-${Date.now().toString(36)}`,
+      type: 'call',
+      targetType,
+      leadId: call.leadId,
+      leadName: call.leadName,
+      customerId: call.customerId,
+      customerName: displayName,
+      employeeId: call.employeeId,
+      employeeName: call.employeeName,
+      branchId,
+      title: `Outbound Call — ${call.outcome} (${call.durationLabel})`,
+      description: call.remarks || 'User-entered call outcome logged.',
+      date: callDate,
+      time: nowLabel(),
+      timestamp: call.timestamp || nowLabel(),
+      outcome: call.outcome,
+      durationLabel: call.durationLabel,
+      userEntered: true,
+      linkedCallId: finalCall.id,
+      linkedFollowUpId: followUpActId,
+    });
+
+    set((s) => ({
+      tenantCalls: {
+        ...s.tenantCalls,
+        [tid]: [finalCall, ...(s.tenantCalls[tid] ?? [])],
+      },
+      activities: {
+        ...s.activities,
+        [tid]: [...newActivities, ...(s.activities[tid] ?? [])],
+      },
+    }));
+
+    get().addToast({
+      title: `Call logged (${call.outcome})`,
+      description: createFollowUpTask
+        ? 'Call and follow-up saved together.'
+        : 'User-entered call record saved.',
+      tone: 'success',
+    });
+  },
+
+  addCustomerNote: ({ customerId, title, description }) => {
+    const tid = get().activeTenantId;
+    const user = get().currentUser;
+    const cust = (get().tenantCustomers[tid] ?? []).find((c) => c.id === customerId);
+    if (!cust || !user) return;
+
+    const noteAct: CrmActivityRecord = {
+      id: `${tid}-act-note-${Date.now().toString(36)}`,
+      type: 'note',
+      customerId: cust.id,
+      customerName: cust.businessName,
+      employeeId: user.id,
+      employeeName: user.name,
+      branchId: cust.branchId,
+      title: title.trim() || 'Account Note',
+      description: description.trim(),
+      date: CRM_TODAY_DATE,
+      timestamp: nowLabel(),
+      userEntered: true,
+    };
+
+    set((s) => ({
+      activities: {
+        ...s.activities,
+        [tid]: [noteAct, ...(s.activities[tid] ?? [])],
+      },
+    }));
+
+    get().addToast({
+      title: 'Note added to customer timeline',
+      tone: 'success',
+    });
+  },
+
+  addFollowUpActivity: ({ targetType, leadId, customerId, employeeId, title, description, date, time, reminderSet }) => {
+    const tid = get().activeTenantId;
+    const user = get().currentUser;
+    const employees = get().tenantEmployees[tid] ?? [];
+    const lead = leadId ? (get().tenantLeads[tid] ?? []).find((l) => l.id === leadId) : undefined;
+    const cust = customerId ? (get().tenantCustomers[tid] ?? []).find((c) => c.id === customerId) : undefined;
+    if ((!lead && !cust) || !user) return;
+
+    const resolvedTargetType: 'lead' | 'customer' = targetType ?? (lead ? 'lead' : 'customer');
+    const assignedEmp = employeeId
+      ? employees.find((e) => e.id === employeeId) ?? (user.id === employeeId ? user : undefined)
+      : undefined;
+    const empId = assignedEmp?.id ?? user.id;
+    const empName = assignedEmp?.name ?? user.name;
+    const displayName = lead
+      ? lead.companyName
+        ? `${lead.leadName} (${lead.companyName})`
+        : lead.leadName
+      : cust!.businessName;
+
+    const fuAct: CrmActivityRecord = {
+      id: `${tid}-act-fu-${Date.now().toString(36)}`,
+      type: 'follow_up',
+      eventCategory: 'Follow-up',
+      targetType: resolvedTargetType,
+      leadId: lead?.id,
+      leadName: lead ? displayName : undefined,
+      customerId: cust?.id ?? '',
+      customerName: cust?.businessName ?? (lead?.companyName || lead?.leadName || displayName),
+      employeeId: empId,
+      employeeName: empName,
+      branchId: lead?.branchId ?? cust?.branchId ?? user.branchId ?? `${tid}-b1`,
+      title: title.trim() || `Follow-up: ${displayName}`,
+      description: description.trim() || 'Scheduled follow-up.',
+      date,
+      time: time || '11:00',
+      timestamp: `Due ${date} ${time || '11:00'}`,
+      reminderSet,
+      status: 'Pending',
+    };
+
+    set((s) => ({
+      activities: {
+        ...s.activities,
+        [tid]: [fuAct, ...(s.activities[tid] ?? [])],
+      },
+    }));
+
+    get().addToast({
+      title: 'Follow-up scheduled',
+      description: `${displayName} • Due ${date} at ${time || '11:00'}`,
+      tone: 'success',
+    });
+  },
+
+  completeFollowUpActivity: (activityId, completionNotes) => {
+    const tid = get().activeTenantId;
+    const target = (get().activities[tid] ?? []).find((a) => a.id === activityId);
+    if (!target) return;
+
+    const doneLabel = `Completed ${nowLabel()}`;
+    set((s) => ({
+      activities: {
+        ...s.activities,
+        [tid]: (s.activities[tid] ?? []).map((a) =>
+          a.id === activityId
+            ? {
+                ...a,
+                status: 'Completed',
+                completedAt: doneLabel,
+                completionNotes: completionNotes?.trim() || a.completionNotes || 'Follow-up completed',
+                timestamp: doneLabel,
+              }
+            : a
+        ),
+      },
+      tenantCalls: {
+        ...s.tenantCalls,
+        [tid]: (s.tenantCalls[tid] ?? []).map((c) =>
+          c.linkedFollowUpActivityId === activityId ||
+          (target.linkedCallId && c.id === target.linkedCallId)
+            ? { ...c, followUpCompleted: true }
+            : c
+        ),
+      },
+      tenantTasks: {
+        ...s.tenantTasks,
+        [tid]: (s.tenantTasks[tid] ?? []).map((t) =>
+          t.id === target.linkedTaskId
+            ? {
+                ...t,
+                status: 'Completed',
+                completionRemarks: completionNotes?.trim() || 'Completed from customer follow-ups',
+                updatedAt: nowLabel(),
+              }
+            : t
+        ),
+      },
+    }));
+
+    get().addToast({
+      title: 'Follow-up marked complete',
+      description: 'Customer timeline, Follow-ups tab, and Calls log updated.',
+      tone: 'success',
+    });
+  },
+
+  checkInAttendance: (locationDenied, simulatedTime, coordinates, gpsUnavailable) => {
+    const tid = get().activeTenantId;
+    const user = get().currentUser;
+    if (!user) return;
+    const now = new Date();
+    const timeStr =
+      simulatedTime && /^\d{2}:\d{2}$/.test(simulatedTime)
+        ? simulatedTime
+        : `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const [hh, mm] = timeStr.split(':').map(Number);
+    const isLate = hh > 9 || (hh === 9 && mm > 30);
+    const locationStatus: AttendanceRecord['locationStatus'] = locationDenied
+      ? 'Permission Denied'
+      : coordinates
+        ? 'Verified'
+        : gpsUnavailable
+          ? 'GPS Unavailable'
+          : 'Verified';
+
+    const record: AttendanceRecord = {
+      id: `${tid}-att-${Date.now().toString(36)}`,
+      employeeId: user.id,
+      employeeName: user.name,
+      branchId: user.branchId ?? `${tid}-b1`,
+      branchName: user.branchName ?? 'HQ',
+      date: CRM_TODAY_DATE,
+      checkInTime: timeStr,
+      status: isLate ? 'Late Arrival' : 'Present',
+      locationStatus,
+      coordinates: !locationDenied ? coordinates : undefined,
+    };
+
+    set((s) => ({
+      tenantAttendance: {
+        ...s.tenantAttendance,
+        [tid]: [record, ...(s.tenantAttendance[tid] ?? [])],
+      },
+    }));
+
+    get().addToast({
+      title: `Checked in at ${timeStr} (${isLate ? 'Late Arrival' : 'Present'})`,
+      description: locationDenied
+        ? 'Recorded without GPS (location permission denied).'
+        : gpsUnavailable && !coordinates
+          ? `Checked in without live GPS (${record.branchName}).`
+          : coordinates
+            ? `GPS verified (${coordinates.lat.toFixed(4)}, ${coordinates.lng.toFixed(4)}) • ${record.branchName}`
+            : `Branch GPS verified (${record.branchName}).`,
+      tone: locationDenied || gpsUnavailable || isLate ? 'warning' : 'success',
+    });
+  },
+
+  checkOutAttendance: (attendanceId, simulatedTime, coordinates) => {
+    const tid = get().activeTenantId;
+    const now = new Date();
+    const timeStr =
+      simulatedTime && /^\d{2}:\d{2}$/.test(simulatedTime)
+        ? simulatedTime
+        : `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const [hh] = timeStr.split(':').map(Number);
+    const isEarly = hh < 17;
+
+    set((s) => ({
+      tenantAttendance: {
+        ...s.tenantAttendance,
+        [tid]: (s.tenantAttendance[tid] ?? []).map((a) =>
+          a.id === attendanceId
+            ? {
+                ...a,
+                checkOutTime: timeStr,
+                status: isEarly ? 'Early Check-Out' : 'Checked Out',
+                checkOutCoordinates: coordinates ?? a.checkOutCoordinates,
+              }
+            : a
+        ),
+      },
+    }));
+
+    get().addToast({
+      title: `Checked out at ${timeStr} (${isEarly ? 'Early Check-Out' : 'Checked Out'})`,
+      description: coordinates
+        ? `Check-out GPS (${coordinates.lat.toFixed(4)}, ${coordinates.lng.toFixed(4)})`
+        : undefined,
+      tone: isEarly ? 'warning' : 'success',
+    });
+  },
+
+  requestAttendanceCorrection: (attendanceId, requestedCheckOut, reason) => {
+    const tid = get().activeTenantId;
+    const user = get().currentUser;
+    set((s) => ({
+      tenantAttendance: {
+        ...s.tenantAttendance,
+        [tid]: (s.tenantAttendance[tid] ?? []).map((a) =>
+          a.id === attendanceId
+            ? {
+                ...a,
+                correctionRequested: {
+                  reason,
+                  requestedCheckOut,
+                  approvalStatus: 'Pending',
+                },
+              }
+            : a
+        ),
+      },
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: [
+          {
+            id: `${tid}-notif-${Date.now()}`,
+            title: 'Attendance correction requested',
+            message: `${user?.name ?? 'Employee'} requested check-out correction to ${requestedCheckOut}.`,
+            timestamp: nowLabel(),
+            read: false,
+            category: 'approval',
+            targetRoute: '/attendance',
+            requiredModule: 'attendance',
+          },
+          ...(s.tenantNotifications[tid] ?? []),
+        ],
+      },
+    }));
+    get().addToast({
+      title: 'Correction request submitted',
+      description: 'Manager notified for approval.',
+      tone: 'info',
+    });
+  },
+
+  reviewAttendanceCorrection: (attendanceId, decision) => {
+    const tid = get().activeTenantId;
+    set((s) => ({
+      tenantAttendance: {
+        ...s.tenantAttendance,
+        [tid]: (s.tenantAttendance[tid] ?? []).map((a) => {
+          if (a.id !== attendanceId || !a.correctionRequested) return a;
+          return {
+            ...a,
+            checkOutTime:
+              decision === 'Approved' ? a.correctionRequested.requestedCheckOut : a.checkOutTime,
+            status: decision === 'Approved' ? 'Checked Out' : a.status,
+            correctionRequested: {
+              ...a.correctionRequested,
+              approvalStatus: decision,
+            },
+          };
+        }),
+      },
+    }));
+    get().addToast({
+      title: `Attendance correction ${decision.toLowerCase()}`,
+      tone: decision === 'Approved' ? 'success' : 'warning',
+    });
+  },
+
+  upsertFieldVisit: (visit, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const list = s.tenantVisits[tid] ?? [];
+      const acts = s.activities[tid] ?? [];
+      const mappedCalStatus: CrmActivityRecord['status'] =
+        visit.status === 'Completed'
+          ? 'Completed'
+          : visit.status === 'Cancelled'
+            ? 'Cancelled'
+            : 'Scheduled';
+      const visitAct: CrmActivityRecord = {
+        id: `${tid}-act-vis-${visit.id}`,
+        type: 'visit',
+        eventCategory: 'Field visit',
+        targetType: visit.entityType === 'lead' ? 'lead' : 'customer',
+        leadId: visit.entityType === 'lead' ? visit.leadId : undefined,
+        leadName: visit.entityType === 'lead' ? visit.customerName : undefined,
+        customerId: visit.entityType === 'lead' ? '' : visit.customerId,
+        customerName: visit.customerName,
+        employeeId: visit.employeeId,
+        employeeName: visit.employeeName,
+        branchId: visit.branchId,
+        title: `Field Visit (${visit.status}): ${visit.purpose}`,
+        description: visit.outcome
+          ? `${visit.outcome} — ${visit.remarks}`
+          : visit.instructions || visit.remarks,
+        date: visit.plannedDate,
+        time: visit.actualTime ?? visit.startedAt ?? visit.plannedTime,
+        location: visit.customerAddress || visit.mapZone.label,
+        timestamp: `${visit.plannedDate} ${visit.actualTime ?? visit.plannedTime}`,
+        outcome: visit.outcome,
+        outcomeRemarks: visit.remarks,
+        cancelReason: visit.cancelReason,
+        status: mappedCalStatus,
+        linkedVisitId: visit.id,
+      };
+      const hasAct = acts.some((a) => a.linkedVisitId === visit.id);
+      return {
+        tenantVisits: {
+          ...s.tenantVisits,
+          [tid]: isNew ? [visit, ...list] : list.map((v) => (v.id === visit.id ? visit : v)),
+        },
+        activities: {
+          ...s.activities,
+          [tid]: hasAct
+            ? acts.map((a) => (a.linkedVisitId === visit.id ? { ...a, ...visitAct, id: a.id } : a))
+            : [visitAct, ...acts],
+        },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Field visit scheduled: ${visit.customerName}` : `Visit updated (${visit.status})`,
+      tone: 'success',
+    });
+  },
+
+  createTask: (taskInput) => {
+    const tid = get().activeTenantId;
+    const derivedIsOverdue = Boolean(
+      taskInput.status !== 'Completed' && taskInput.dueDate && taskInput.dueDate < CRM_TODAY_DATE
+    );
+    const derivedIsDueToday = Boolean(
+      taskInput.status !== 'Completed' && taskInput.dueDate === CRM_TODAY_DATE
+    );
+    const newTask: TaskRecord = {
+      ...taskInput,
+      status: derivedIsOverdue ? 'Overdue' : taskInput.status,
+      id: `${tid}-task-${Date.now().toString(36)}`,
+      reviewStatus: 'Not Reviewed',
+      updatedAt: nowLabel(),
+    };
+
+    const notifsToAdd: NotificationItem[] = [
+      {
+        id: `${tid}-notif-${Date.now().toString(36)}`,
+        title: `New task assigned: ${newTask.title}`,
+        message: `${newTask.createdByName} assigned "${newTask.title}" (${newTask.priority} priority) to ${newTask.assigneeName}.`,
+        timestamp: nowLabel(),
+        read: false,
+        category: 'task',
+        targetRoute: '/tasks',
+        requiredModule: 'tasks',
+      },
+    ];
+
+    if (derivedIsOverdue) {
+      notifsToAdd.unshift({
+        id: `${tid}-notif-od-${Date.now().toString(36)}`,
+        title: `Task overdue alert: ${newTask.title}`,
+        message: `Task for ${newTask.assigneeName} has passed its due date (${newTask.dueDate}).`,
+        timestamp: nowLabel(),
+        read: false,
+        category: 'task',
+        targetRoute: '/tasks',
+        requiredModule: 'tasks',
+      });
+    } else if (derivedIsDueToday && newTask.reminderSet) {
+      notifsToAdd.unshift({
+        id: `${tid}-notif-due-${Date.now().toString(36)}`,
+        title: `Task due today (${newTask.dueTime}): ${newTask.title}`,
+        message: `Due today for ${newTask.assigneeName}.`,
+        timestamp: nowLabel(),
+        read: false,
+        category: 'task',
+        targetRoute: '/tasks',
+        requiredModule: 'tasks',
+      });
+    }
+
+    set((s) => ({
+      tenantTasks: {
+        ...s.tenantTasks,
+        [tid]: [newTask, ...(s.tenantTasks[tid] ?? [])],
+      },
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: [...notifsToAdd, ...(s.tenantNotifications[tid] ?? [])],
+      },
+    }));
+
+    get().addToast({
+      title: `Task assigned to ${newTask.assigneeName}`,
+      description: 'Notification dispatched to assignee.',
+      tone: 'success',
+    });
+
+    return newTask;
+  },
+
+  updateTaskProgress: ({ taskId, status, progressNote, completionRemarks }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const existing = (get().tenantTasks[tid] ?? []).find((t) => t.id === taskId);
+    if (!existing) return;
+
+    const updated: TaskRecord = {
+      ...existing,
+      status,
+      progressNote: progressNote ?? existing.progressNote,
+      completionRemarks: completionRemarks ?? existing.completionRemarks,
+      updatedAt: nowLabel(),
+    };
+
+    const notif: NotificationItem = {
+      id: `${tid}-notif-${Date.now().toString(36)}`,
+      title: `Task ${status}: ${existing.title}`,
+      message: `${actor?.name ?? existing.assigneeName} updated "${existing.title}" to ${status}${
+        completionRemarks ? ` — "${completionRemarks}"` : progressNote ? ` — "${progressNote}"` : '.'
+      }`,
+      timestamp: nowLabel(),
+      read: false,
+      category: 'task',
+      targetRoute: '/tasks',
+      requiredModule: 'tasks',
+    };
+
+    set((s) => {
+      const doneLabel = `Completed ${nowLabel()}`;
+      const matchedFuIds = (s.activities[tid] ?? [])
+        .filter((a) => a.type === 'follow_up' && a.linkedTaskId === taskId)
+        .map((a) => a.id);
+
+      return {
+        tenantTasks: {
+          ...s.tenantTasks,
+          [tid]: (s.tenantTasks[tid] ?? []).map((t) => (t.id === taskId ? updated : t)),
+        },
+        activities:
+          status === 'Completed' && matchedFuIds.length > 0
+            ? {
+                ...s.activities,
+                [tid]: (s.activities[tid] ?? []).map((a) =>
+                  matchedFuIds.includes(a.id)
+                    ? {
+                        ...a,
+                        status: 'Completed',
+                        completedAt: doneLabel,
+                        completionNotes: completionRemarks ?? a.completionNotes,
+                        timestamp: doneLabel,
+                      }
+                    : a
+                ),
+              }
+            : s.activities,
+        tenantCalls:
+          status === 'Completed' && matchedFuIds.length > 0
+            ? {
+                ...s.tenantCalls,
+                [tid]: (s.tenantCalls[tid] ?? []).map((c) =>
+                  c.linkedTaskId === taskId ||
+                  (c.linkedFollowUpActivityId && matchedFuIds.includes(c.linkedFollowUpActivityId))
+                    ? { ...c, followUpCompleted: true }
+                    : c
+                ),
+              }
+            : s.tenantCalls,
+        tenantNotifications: {
+          ...s.tenantNotifications,
+          [tid]: [notif, ...(s.tenantNotifications[tid] ?? [])],
+        },
+      };
+    });
+
+    get().addToast({
+      title: `Task marked ${status}`,
+      description: 'Progress update synced and supervisor notified.',
+      tone: status === 'Completed' ? 'success' : 'info',
+    });
+  },
+
+  reviewTaskCompletion: (taskId, decision) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const existing = (get().tenantTasks[tid] ?? []).find((t) => t.id === taskId);
+    if (!existing) return;
+    if (actor?.id === existing.assigneeId) {
+      get().addToast({
+        title: 'Self-verification not allowed',
+        description: 'A manager or creator other than the assignee must verify completion.',
+        tone: 'warning',
+      });
+      return;
+    }
+
+    set((s) => ({
+      tenantTasks: {
+        ...s.tenantTasks,
+        [tid]: (s.tenantTasks[tid] ?? []).map((t) =>
+          t.id === taskId
+            ? {
+                ...t,
+                reviewStatus: decision,
+                status: decision === 'Follow-up Requested' ? 'In Progress' : t.status,
+                updatedAt: nowLabel(),
+              }
+            : t
+        ),
+      },
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: [
+          {
+            id: `${tid}-notif-${Date.now().toString(36)}`,
+            title: `Task review: ${decision}`,
+            message: `${actor?.name ?? 'Admin'} reviewed "${existing.title}" (${decision}).`,
+            timestamp: nowLabel(),
+            read: false,
+            category: 'task',
+            targetRoute: '/tasks',
+            requiredModule: 'tasks',
+          },
+          ...(s.tenantNotifications[tid] ?? []),
+        ],
+      },
+    }));
+
+    get().addToast({
+      title: `Task marked "${decision}"`,
+      tone: decision === 'Verified' ? 'success' : 'warning',
+    });
+  },
+
+  upsertMeeting: (meeting, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const list = s.tenantMeetings[tid] ?? [];
+      const acts = s.activities[tid] ?? [];
+      let nextActs = acts;
+      if (meeting.customerId) {
+        const mtgAct: CrmActivityRecord = {
+          id: `${tid}-act-mtg-${meeting.id}`,
+          type: 'meeting',
+          eventCategory: meeting.meetingKind ?? 'Customer meeting',
+          customerId: meeting.customerId,
+          customerName: meeting.customerName ?? 'Customer Account',
+          employeeId: meeting.ownerId,
+          employeeName: meeting.ownerName,
+          title: meeting.title,
+          description: `${meeting.location} • ${meeting.agenda}`,
+          date: meeting.date,
+          time: meeting.startTime,
+          endTime: meeting.endTime,
+          location: meeting.location,
+          status: meeting.status,
+          reminderMinutes: meeting.reminderMinutes,
+          reminderSet: meeting.reminderMinutes > 0,
+          timestamp: `${meeting.date} ${meeting.startTime}`,
+          linkedMeetingId: meeting.id,
+        };
+        const hasAct = acts.some((a) => a.linkedMeetingId === meeting.id);
+        nextActs = hasAct
+          ? acts.map((a) => (a.linkedMeetingId === meeting.id ? { ...a, ...mtgAct, id: a.id } : a))
+          : [mtgAct, ...acts];
+      }
+      return {
+        tenantMeetings: {
+          ...s.tenantMeetings,
+          [tid]: isNew ? [meeting, ...list] : list.map((m) => (m.id === meeting.id ? meeting : m)),
+        },
+        activities: {
+          ...s.activities,
+          [tid]: nextActs,
+        },
+        tenantNotifications: isNew
+          ? {
+              ...s.tenantNotifications,
+              [tid]: [
+                {
+                  id: `${tid}-notif-${Date.now().toString(36)}`,
+                  title: `Meeting scheduled: ${meeting.title}`,
+                  message: `${meeting.date} at ${meeting.startTime} (${meeting.location})`,
+                  timestamp: nowLabel(),
+                  read: false,
+                  category: 'system',
+                  targetRoute: '/calendar',
+                  requiredModule: 'calendar',
+                },
+                ...(s.tenantNotifications[tid] ?? []),
+              ],
+            }
+          : s.tenantNotifications,
+      };
+    });
+    get().addToast({
+      title: isNew ? `Meeting "${meeting.title}" scheduled` : `Meeting updated (${meeting.status})`,
+      tone: 'success',
+    });
+  },
+
+  createScheduleEvent: ({
+    eventType,
+    title,
+    customerId,
+    leadId,
+    employeeId,
+    date,
+    startTime,
+    durationMinutes,
+    location,
+    notes,
+    reminderMinutes,
+    priority = 'Medium',
+    attendees,
+  }) => {
+    const tid = get().activeTenantId;
+    const currentUser = get().currentUser;
+    const employees = get().tenantEmployees[tid] ?? [];
+    const customers = get().tenantCustomers[tid] ?? [];
+    const leads = get().tenantLeads[tid] ?? [];
+
+    const emp = employees.find((e) => e.id === employeeId) ??
+      (currentUser?.id === employeeId ? currentUser : undefined);
+    const empName = emp?.name ?? currentUser?.name ?? 'Assigned Employee';
+    const empBranch = emp?.branchId ?? currentUser?.branchId ?? `${tid}-b1`;
+    const cust = customerId ? customers.find((c) => c.id === customerId) : undefined;
+    const lead = !cust && leadId ? leads.find((l) => l.id === leadId) : undefined;
+    const targetName = cust?.businessName ?? (lead ? (lead.companyName ? `${lead.leadName} (${lead.companyName})` : lead.leadName) : undefined);
+    const endTime = addMinutesToTime(startTime, durationMinutes);
+    const hasReminder = reminderMinutes > 0;
+    const stamp = `${date} ${startTime}`;
+
+    if (eventType === 'Task deadline') {
+      const created = get().createTask({
+        title: title.trim(),
+        description: notes?.trim() || 'Scheduled task deadline from Calendar.',
+        priority,
+        status: 'Pending',
+        dueDate: date,
+        dueTime: startTime,
+        assigneeType: 'employee',
+        assigneeId: employeeId,
+        assigneeName: empName,
+        createdById: currentUser?.id ?? employeeId,
+        createdByName: currentUser?.name ?? empName,
+        branchId: empBranch,
+        customerId: cust?.id,
+        customerName: cust?.businessName,
+        attachments: [],
+        reminderSet: hasReminder,
+      });
+
+      if (hasReminder) {
+        set((s) => ({
+          tenantNotifications: {
+            ...s.tenantNotifications,
+            [tid]: [
+              {
+                id: `${tid}-notif-rem-${Date.now().toString(36)}`,
+                title: `Calendar Reminder (${reminderMinutes}m): ${created.title}`,
+                message: `Due ${date} at ${startTime} • Assigned to ${empName}`,
+                timestamp: nowLabel(),
+                read: false,
+                category: 'task',
+                targetRoute: '/calendar',
+                requiredModule: 'calendar',
+              },
+              ...(s.tenantNotifications[tid] ?? []),
+            ],
+          },
+        }));
+      }
+      return;
+    }
+
+    const actId = `${tid}-act-sch-${Date.now().toString(36)}`;
+    const isMeetingLike = eventType === 'Customer meeting' || eventType === 'Sales appointment';
+    const isFollowUpLike = eventType === 'Follow-up' || eventType === 'Call-back';
+    const isVisit = eventType === 'Field visit';
+
+    const linkedMeetingId = isMeetingLike ? `${tid}-mtg-${Date.now().toString(36)}` : undefined;
+    const linkedVisitId = isVisit ? `${tid}-vis-${Date.now().toString(36)}` : undefined;
+
+    const activity: CrmActivityRecord = {
+      id: actId,
+      type: isMeetingLike ? 'meeting' : isFollowUpLike ? 'follow_up' : 'visit',
+      eventCategory: eventType,
+      targetType: lead ? 'lead' : cust ? 'customer' : undefined,
+      leadId: lead?.id,
+      leadName: lead ? targetName : undefined,
+      customerId: cust?.id ?? '',
+      customerName: targetName ?? 'Internal / General',
+      employeeId,
+      employeeName: empName,
+      branchId: cust?.branchId ?? lead?.branchId ?? empBranch,
+      title: title.trim(),
+      description: notes?.trim() || `${eventType} scheduled for ${targetName ?? 'internal alignment'}.`,
+      date,
+      time: startTime,
+      endTime,
+      durationMinutes,
+      location: location?.trim() || (isMeetingLike || isVisit ? 'Office / On-site' : undefined),
+      priority,
+      attendees: attendees && attendees.length > 0 ? attendees : [empName, cust?.contactPerson ?? lead?.leadName ?? ''].filter(Boolean),
+      timestamp: stamp,
+      reminderMinutes,
+      reminderSet: hasReminder,
+      status: isFollowUpLike ? 'Pending' : 'Scheduled',
+      linkedMeetingId,
+      linkedVisitId,
+    };
+
+    const newNotif: NotificationItem | null = hasReminder
+      ? {
+          id: `${tid}-notif-cal-${Date.now().toString(36)}`,
+          title: `Reminder (${reminderMinutes}m): ${activity.title}`,
+          message: `${eventType} for ${empName} on ${date} (${startTime}–${endTime})${targetName ? ` • ${targetName}` : ''}`,
+          timestamp: nowLabel(),
+          read: false,
+          category: isFollowUpLike ? 'task' : 'system',
+          targetRoute: '/calendar',
+          requiredModule: 'calendar',
+        }
+      : null;
+
+    set((s) => {
+      const nextMeetings = linkedMeetingId
+        ? [
+            {
+              id: linkedMeetingId,
+              title: activity.title,
+              meetingKind: eventType as 'Customer meeting' | 'Sales appointment',
+              date,
+              startTime,
+              endTime,
+              customerId: cust?.id,
+              customerName: cust?.businessName,
+              ownerId: employeeId,
+              ownerName: empName,
+              attendees: activity.attendees ?? [empName],
+              location: activity.location ?? 'Online / Office',
+              agenda: activity.description,
+              reminderMinutes,
+              status: 'Scheduled' as const,
+            },
+            ...(s.tenantMeetings[tid] ?? []),
+          ]
+        : s.tenantMeetings[tid] ?? [];
+
+      const nextVisits = linkedVisitId
+        ? [
+            {
+              id: linkedVisitId,
+              customerId: cust?.id ?? '',
+              customerName: cust?.businessName ?? 'Field Account',
+              employeeId,
+              employeeName: empName,
+              branchId: empBranch,
+              purpose: activity.title,
+              plannedDate: date,
+              plannedTime: startTime,
+              remarks: activity.description,
+              status: 'Planned' as const,
+              mapZone: { x: 45, y: 48, label: activity.location || 'Field Territory' },
+            },
+            ...(s.tenantVisits[tid] ?? []),
+          ]
+        : s.tenantVisits[tid] ?? [];
+
+      return {
+        activities: {
+          ...s.activities,
+          [tid]: [activity, ...(s.activities[tid] ?? [])],
+        },
+        tenantMeetings: { ...s.tenantMeetings, [tid]: nextMeetings },
+        tenantVisits: { ...s.tenantVisits, [tid]: nextVisits },
+        tenantNotifications: newNotif
+          ? {
+              ...s.tenantNotifications,
+              [tid]: [newNotif, ...(s.tenantNotifications[tid] ?? [])],
+            }
+          : s.tenantNotifications,
+      };
+    });
+
+    get().addToast({
+      title: `${eventType} scheduled`,
+      description: `${empName} • ${date} at ${startTime}${hasReminder ? ` • Reminder added to bell` : ''}`,
+      tone: 'success',
+    });
+  },
+
+  updateScheduleEventStatus: ({
+    source,
+    id,
+    action,
+    outcome,
+    outcomeRemarks,
+    date,
+    startTime,
+    durationMinutes,
+    rescheduleReason,
+    cancelReason,
+  }) => {
+    const tid = get().activeTenantId;
+    if (source === 'task') {
+      const task = (get().tenantTasks[tid] ?? []).find((t) => t.id === id);
+      if (!task) return;
+      if (action === 'complete') {
+        get().updateTaskProgress({
+          taskId: id,
+          status: 'Completed',
+          completionRemarks: outcomeRemarks || outcome || 'Completed from Calendar',
+        });
+      } else if (action === 'reschedule' && date) {
+        set((s) => ({
+          tenantTasks: {
+            ...s.tenantTasks,
+            [tid]: (s.tenantTasks[tid] ?? []).map((t) =>
+              t.id === id
+                ? {
+                    ...t,
+                    dueDate: date,
+                    dueTime: startTime || t.dueTime,
+                    status: 'Pending',
+                    progressNote: rescheduleReason
+                      ? `Rescheduled: ${rescheduleReason}`
+                      : t.progressNote,
+                    updatedAt: nowLabel(),
+                  }
+                : t
+            ),
+          },
+        }));
+        get().addToast({
+          title: `Task deadline rescheduled to ${date}`,
+          description: rescheduleReason || undefined,
+          tone: 'info',
+        });
+      } else if (action === 'cancel') {
+        set((s) => ({
+          tenantTasks: {
+            ...s.tenantTasks,
+            [tid]: (s.tenantTasks[tid] ?? []).map((t) =>
+              t.id === id
+                ? {
+                    ...t,
+                    status: 'Completed',
+                    completionRemarks: `Cancelled: ${cancelReason || 'Cancelled from Calendar'}`,
+                    updatedAt: nowLabel(),
+                  }
+                : t
+            ),
+          },
+        }));
+        get().addToast({ title: 'Task deadline cancelled', tone: 'warning' });
+      }
+      return;
+    }
+
+    const act = (get().activities[tid] ?? []).find((a) => a.id === id);
+    if (!act) return;
+
+    const nextDate = date ?? act.date;
+    const nextStart = startTime ?? act.time ?? '09:00';
+    const nextDuration = durationMinutes ?? act.durationMinutes ?? 30;
+    const nextEnd = addMinutesToTime(nextStart, nextDuration);
+    const doneStamp = `Completed ${nowLabel()}`;
+
+    set((s) => {
+      const nextActs = (s.activities[tid] ?? []).map((a) => {
+        if (a.id !== id) return a;
+        if (action === 'complete') {
+          return {
+            ...a,
+            status: 'Completed' as const,
+            outcome: outcome || a.outcome || 'Completed',
+            outcomeRemarks: outcomeRemarks?.trim() || a.outcomeRemarks,
+            completedAt: doneStamp,
+            completionNotes:
+              outcomeRemarks?.trim() || outcome || a.completionNotes || 'Completed from Calendar',
+            timestamp: doneStamp,
+          };
+        }
+        if (action === 'reschedule') {
+          return {
+            ...a,
+            status: 'Rescheduled' as const,
+            date: nextDate,
+            time: nextStart,
+            endTime: nextEnd,
+            durationMinutes: nextDuration,
+            rescheduleReason: rescheduleReason?.trim() || 'Rescheduled by user',
+            timestamp: `Rescheduled → ${nextDate} ${nextStart}`,
+          };
+        }
+        return {
+          ...a,
+          status: 'Cancelled' as const,
+          cancelReason: cancelReason?.trim() || 'Cancelled from Calendar',
+          timestamp: `Cancelled (${nowLabel()})`,
+        };
+      });
+
+      const nextMeetings = (s.tenantMeetings[tid] ?? []).map((m) => {
+        if (!act.linkedMeetingId || m.id !== act.linkedMeetingId) return m;
+        if (action === 'complete') {
+          return {
+            ...m,
+            status: 'Completed' as const,
+            outcome: outcome || m.outcome,
+            outcomeRemarks: outcomeRemarks || m.outcomeRemarks,
+          };
+        }
+        if (action === 'reschedule') {
+          return {
+            ...m,
+            status: 'Rescheduled' as const,
+            date: nextDate,
+            startTime: nextStart,
+            endTime: nextEnd,
+            rescheduleReason: rescheduleReason || m.rescheduleReason,
+          };
+        }
+        return { ...m, status: 'Cancelled' as const, cancelReason: cancelReason || m.cancelReason };
+      });
+
+      const nextVisits = (s.tenantVisits[tid] ?? []).map((v) => {
+        if (!act.linkedVisitId || v.id !== act.linkedVisitId) return v;
+        if (action === 'complete') {
+          return {
+            ...v,
+            status: 'Completed' as const,
+            outcome: outcome || v.outcome,
+            remarks: outcomeRemarks || v.remarks,
+            actualTime: nextStart,
+          };
+        }
+        if (action === 'reschedule') {
+          return {
+            ...v,
+            status: 'Planned' as const,
+            plannedDate: nextDate,
+            plannedTime: nextStart,
+            remarks: rescheduleReason ? `${v.remarks} (Rescheduled: ${rescheduleReason})` : v.remarks,
+          };
+        }
+        return { ...v, status: 'Cancelled' as const };
+      });
+
+      const nextCalls = (s.tenantCalls[tid] ?? []).map((c) => {
+        const matches = c.linkedFollowUpActivityId === id || (act.linkedCallId && c.id === act.linkedCallId);
+        if (!matches) return c;
+        if (action === 'complete') return { ...c, followUpCompleted: true };
+        if (action === 'reschedule') return { ...c, followUpDate: nextDate, followUpTime: nextStart };
+        return c;
+      });
+
+      const nextTasks = (s.tenantTasks[tid] ?? []).map((t) => {
+        if (!act.linkedTaskId || t.id !== act.linkedTaskId) return t;
+        if (action === 'complete') {
+          return {
+            ...t,
+            status: 'Completed' as const,
+            completionRemarks: outcomeRemarks || outcome || 'Completed from Calendar',
+            updatedAt: nowLabel(),
+          };
+        }
+        if (action === 'reschedule') {
+          return {
+            ...t,
+            dueDate: nextDate,
+            dueTime: nextStart,
+            status: 'Pending' as const,
+            progressNote: rescheduleReason ? `Rescheduled: ${rescheduleReason}` : t.progressNote,
+            updatedAt: nowLabel(),
+          };
+        }
+        return t;
+      });
+
+      const notifOnReschedule =
+        action === 'reschedule' && act.reminderSet
+          ? [
+              {
+                id: `${tid}-notif-rsch-${Date.now().toString(36)}`,
+                title: `Rescheduled reminder: ${act.title}`,
+                message: `Moved to ${nextDate} at ${nextStart}${rescheduleReason ? ` — ${rescheduleReason}` : ''}`,
+                timestamp: nowLabel(),
+                read: false,
+                category: 'system' as const,
+                targetRoute: '/calendar',
+                requiredModule: 'calendar' as const,
+              },
+              ...(s.tenantNotifications[tid] ?? []),
+            ]
+          : s.tenantNotifications[tid] ?? [];
+
+      return {
+        activities: { ...s.activities, [tid]: nextActs },
+        tenantMeetings: { ...s.tenantMeetings, [tid]: nextMeetings },
+        tenantVisits: { ...s.tenantVisits, [tid]: nextVisits },
+        tenantCalls: { ...s.tenantCalls, [tid]: nextCalls },
+        tenantTasks: { ...s.tenantTasks, [tid]: nextTasks },
+        tenantNotifications: { ...s.tenantNotifications, [tid]: notifOnReschedule },
+      };
+    });
+
+    get().addToast({
+      title:
+        action === 'complete'
+          ? `Event completed`
+          : action === 'reschedule'
+          ? `Rescheduled to ${nextDate} ${nextStart}`
+          : `Event cancelled`,
+      description: 'Calendar, schedule, and customer timeline updated.',
+      tone: action === 'cancel' ? 'warning' : 'success',
+    });
+  },
+
+  updateNotificationPrefs: (prefs) => {
+    const tid = get().activeTenantId;
+    set((s) => ({
+      tenantNotificationPrefs: {
+        ...s.tenantNotificationPrefs,
+        [tid]: prefs,
+      },
+    }));
+    get().addToast({ title: 'Notification preferences saved', tone: 'success' });
+  },
+
+  toggleNotificationRead: (notificationId) => {
+    const tid = get().activeTenantId;
+    set((s) => ({
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: (s.tenantNotifications[tid] ?? []).map((n) =>
+          n.id === notificationId ? { ...n, read: !n.read } : n
+        ),
+      },
+    }));
+  },
+
+  /* ---------------------------------------------------------------------- */
+  /*                            Phase 4 Actions                             */
+  /* ---------------------------------------------------------------------- */
+
+  updateTargetSettings: (settings) => {
+    const tid = get().activeTenantId;
+    set((s) => ({
+      tenantTargetSettings: { ...s.tenantTargetSettings, [tid]: settings },
+    }));
+    const basisName =
+      settings.basis === 'confirmed_orders'
+        ? 'Confirmed Order Value'
+        : settings.basis === 'invoiced_value'
+        ? 'Invoiced Value'
+        : 'Collected Payment Value';
+    get().addToast({
+      title: `Target basis set to ${basisName}`,
+      description: settings.includeQuotations
+        ? 'Accepted quotations included in target progress.'
+        : 'Quotations excluded from achieved sales (default rule).',
+      tone: 'info',
+    });
+  },
+
+  upsertSalesTarget: (target, isNew, reason) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const tenant = get().tenants[tid];
+    const tenantToday = getTenantTodayDate(tenant?.timezone);
+    const existingList = get().tenantTargets[tid] ?? [];
+    const existing = !isNew ? existingList.find((t) => t.id === target.id) : undefined;
+
+    if (
+      existing &&
+      (existing.status === 'Closed' ||
+        (existing.effectiveTo && existing.effectiveTo < tenantToday))
+    ) {
+      get().addToast({
+        title: 'Target is in a closed period',
+        description: 'Closed-period targets are read-only and cannot be modified.',
+        tone: 'warning',
+      });
+      return { ok: false, error: 'Closed-period targets cannot be modified.' };
+    }
+
+    const isAdmin =
+      actor?.roleCategory === 'company_super_admin' ||
+      actor?.roleCategory === 'company_admin';
+    const nextStatus =
+      target.status ?? (isAdmin ? 'Approved' : 'Pending Approval');
+    const employees = get().tenantEmployees[tid] ?? [];
+    const emp =
+      target.entityType === 'employee'
+        ? employees.find((e) => e.id === target.entityId)
+        : undefined;
+    const effectiveFrom =
+      target.effectiveFrom ??
+      (target.periodType === 'Daily' ? target.periodLabel : `${target.periodLabel}-01`);
+    const effectiveTo =
+      target.effectiveTo ??
+      (target.periodType === 'Daily' ? target.periodLabel : `${target.periodLabel}-31`);
+    const timestamp = `${tenantToday} ${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
+
+    const enriched: SalesTargetRecord = {
+      ...target,
+      reportingManagerId: target.reportingManagerId ?? emp?.reportingManagerId,
+      storeId: target.storeId ?? (target.entityType === 'store' ? target.entityId : emp?.storeId),
+      status: nextStatus,
+      createdById: target.createdById ?? actor?.id,
+      lastModifiedById: actor?.id ?? target.lastModifiedById,
+      effectiveFrom,
+      effectiveTo,
+      auditHistory: [
+        {
+          at: timestamp,
+          by: actor?.name ?? 'System',
+          action: isNew
+            ? 'Created'
+            : existing?.entityId !== target.entityId
+              ? 'Reassigned'
+              : 'Revised',
+          status: nextStatus,
+          effectiveFrom,
+          effectiveTo,
+          previousAmount: existing?.targetAmount,
+          newAmount: target.targetAmount,
+          previousOwnerId: existing?.entityId,
+          newOwnerId: target.entityId,
+          reason,
+        },
+        ...(existing?.auditHistory ?? target.auditHistory ?? []),
+      ],
+    };
+
+    set((s) => {
+      const list = s.tenantTargets[tid] ?? [];
+      return {
+        tenantTargets: {
+          ...s.tenantTargets,
+          [tid]: isNew
+            ? [enriched, ...list]
+            : list.map((t) => (t.id === enriched.id ? enriched : t)),
+        },
+      };
+    });
+    get().addToast({
+      title: isNew
+        ? `Target created for ${enriched.entityName}`
+        : `Target updated for ${enriched.entityName}`,
+      description:
+        nextStatus === 'Pending Approval'
+          ? 'Submitted for Company Admin / Super Admin approval.'
+          : undefined,
+      tone: 'success',
+    });
+    return { ok: true };
+  },
+
+  approveSalesTarget: (targetId, decision, reason) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const tenant = get().tenants[tid];
+    const tenantToday = getTenantTodayDate(tenant?.timezone);
+    const list = get().tenantTargets[tid] ?? [];
+    const target = list.find((t) => t.id === targetId);
+    if (!target) return { ok: false, error: 'Target not found.' };
+
+    const canApproveRole =
+      actor?.roleCategory === 'company_super_admin' ||
+      (actor?.roleCategory === 'company_admin' &&
+        Boolean(
+          actor.permissions.modules.sales_targets?.actions.includes('approve') ||
+            actor.permissions.modules.sales_targets?.actions.includes('manage')
+        ));
+    if (!canApproveRole) {
+      get().addToast({
+        title: 'Approval restricted',
+        description: 'Only authorized Company Admins or Company Super Admins can approve targets.',
+        tone: 'warning',
+      });
+      return { ok: false, error: 'Unauthorized to approve targets.' };
+    }
+
+    if (
+      target.status === 'Closed' ||
+      (target.effectiveTo && target.effectiveTo < tenantToday)
+    ) {
+      get().addToast({
+        title: 'Target is in a closed period',
+        description: 'Closed-period targets cannot be approved or modified.',
+        tone: 'warning',
+      });
+      return { ok: false, error: 'Closed-period target cannot be modified.' };
+    }
+
+    if (target.lastModifiedById && actor?.id && target.lastModifiedById === actor.id) {
+      get().addToast({
+        title: 'Self-approval blocked',
+        description: 'Separation of duties requires another authorized admin to approve your revision.',
+        tone: 'warning',
+      });
+      return { ok: false, error: 'Cannot approve your own target revision.' };
+    }
+
+    const timestamp = `${tenantToday} ${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
+    set((s) => ({
+      tenantTargets: {
+        ...s.tenantTargets,
+        [tid]: (s.tenantTargets[tid] ?? []).map((t) =>
+          t.id === targetId
+            ? {
+                ...t,
+                status: decision,
+                approvedBy: actor?.name ?? 'Admin',
+                approvedAt: timestamp,
+                auditHistory: [
+                  {
+                    at: timestamp,
+                    by: actor?.name ?? 'Admin',
+                    action: decision,
+                    status: decision,
+                    effectiveFrom: t.effectiveFrom,
+                    effectiveTo: t.effectiveTo,
+                    reason,
+                  },
+                  ...(t.auditHistory ?? []),
+                ],
+              }
+            : t
+        ),
+      },
+    }));
+    get().addToast({
+      title: `Sales target ${decision.toLowerCase()}`,
+      tone: decision === 'Approved' ? 'success' : 'warning',
+    });
+    return { ok: true };
+  },
+
+  upsertCategory: (category, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const list = s.tenantCategories[tid] ?? [];
+      const products = s.tenantProducts[tid] ?? [];
+      return {
+        tenantCategories: {
+          ...s.tenantCategories,
+          [tid]: isNew ? [category, ...list] : list.map((c) => (c.id === category.id ? category : c)),
+        },
+        tenantProducts: isNew
+          ? s.tenantProducts
+          : {
+              ...s.tenantProducts,
+              [tid]: products.map((p) =>
+                p.categoryId === category.id ? { ...p, categoryName: category.name } : p
+              ),
+            },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Category "${category.name}" created` : `Updated "${category.name}"`,
+      tone: 'success',
+    });
+  },
+
+  upsertAttributeDef: (attr, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const list = s.tenantAttributes[tid] ?? [];
+      return {
+        tenantAttributes: {
+          ...s.tenantAttributes,
+          [tid]: isNew ? [...list, attr] : list.map((a) => (a.id === attr.id ? attr : a)),
+        },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Attribute "${attr.name}" added` : `Updated "${attr.name}"`,
+      tone: 'success',
+    });
+  },
+
+  upsertProduct: (product, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const list = s.tenantProducts[tid] ?? [];
+      return {
+        tenantProducts: {
+          ...s.tenantProducts,
+          [tid]: isNew ? [product, ...list] : list.map((p) => (p.id === product.id ? product : p)),
+        },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Product "${product.name}" added` : `Updated "${product.name}"`,
+      description: `${product.variants.length} SKU variant(s) saved.`,
+      tone: 'success',
+    });
+  },
+
+  deleteProduct: (productId) => {
+    const tid = get().activeTenantId;
+    const existing = (get().tenantProducts[tid] ?? []).find((p) => p.id === productId);
+    if (!existing) return;
+    set((s) => ({
+      tenantProducts: {
+        ...s.tenantProducts,
+        [tid]: (s.tenantProducts[tid] ?? []).filter((p) => p.id !== productId),
+      },
+    }));
+    get().addToast({
+      title: `Product "${existing.name}" deleted`,
+      description: `${existing.code} removed from catalogue.`,
+      tone: 'info',
+    });
+  },
+
+  addLabelHistory: (entry) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser?.name ?? 'System User';
+    const record: LabelHistoryRecord = {
+      ...entry,
+      id: `${tid}-lbl-${Date.now().toString(36)}`,
+      timestamp: nowLabel(),
+      userName: actor,
+    };
+    set((s) => ({
+      tenantLabelHistory: {
+        ...s.tenantLabelHistory,
+        [tid]: [record, ...(s.tenantLabelHistory[tid] ?? [])].slice(0, 50),
+      },
+    }));
+  },
+
+  updateReorderLevel: (balanceId, reorderLevel) => {
+    const tid = get().activeTenantId;
+    const clamped = Math.max(0, Math.round(reorderLevel));
+    const existing = (get().tenantStockBalances[tid] ?? []).find((b) => b.id === balanceId);
+    if (!existing) return;
+    set((s) => ({
+      tenantStockBalances: {
+        ...s.tenantStockBalances,
+        [tid]: (s.tenantStockBalances[tid] ?? []).map((b) =>
+          b.id === balanceId ? { ...b, reorderLevel: clamped } : b
+        ),
+      },
+    }));
+    get().addToast({
+      title: `Reorder level updated (${existing.sku})`,
+      description: `${existing.warehouseName} threshold set to ${clamped}.`,
+      tone: 'success',
+    });
+  },
+
+  /* ---------------------------------------------------------------------- */
+  /*                            Phase 5 Actions                             */
+  /* ---------------------------------------------------------------------- */
+
+  recordStockOperation: ({
+    variantId,
+    warehouseId,
+    type,
+    quantity,
+    reason,
+    reference,
+    supplier,
+    date,
+    remarks,
+    allowNegative,
+    reorderLevel,
+    issueToType,
+    issueToTarget,
+    adjustmentDirection,
+    classifyAsDamaged,
+    requiresApproval,
+    saveAsDraft,
+  }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const balances = get().tenantStockBalances[tid] ?? [];
+    const products = get().tenantProducts[tid] ?? [];
+    const warehouses = get().tenantWarehouses[tid] ?? [];
+    const stores = get().tenantStores[tid] ?? [];
+
+    const loc =
+      warehouses.find((w) => w.id === warehouseId) ??
+      stores.find((s) => s.id === warehouseId);
+    const matchedProd = products.find((p) => p.variants.some((v) => v.id === variantId));
+    const matchedVar = matchedProd?.variants.find((v) => v.id === variantId);
+
+    if (!loc || !matchedProd || !matchedVar) {
+      return { ok: false, error: 'Selected SKU or location not found.' };
+    }
+    if (!reason.trim()) {
+      return { ok: false, error: 'A mandatory reason is required for all stock operations.' };
+    }
+
+    const canOverrideNegative =
+      Boolean(allowNegative) &&
+      (actor?.roleCategory === 'company_super_admin' ||
+        hasSpecialCapability(actor, 'approveTransactions'));
+
+    const existingBal = balances.find(
+      (b) => b.variantId === variantId && b.warehouseId === warehouseId
+    );
+    const currentOnHand = existingBal?.onHand ?? 0;
+    const currentReserved = existingBal?.reserved ?? 0;
+    const currentDamaged = existingBal?.damaged ?? 0;
+    const currentAvailable = computeAvailableStock({
+      onHand: currentOnHand,
+      reserved: currentReserved,
+      damaged: currentDamaged,
+    });
+
+    let nextOnHand = currentOnHand;
+    let nextDamaged = currentDamaged;
+    let delta = 0;
+    let damagedDelta = 0;
+
+    if (type === 'Receipt') {
+      if (quantity <= 0) return { ok: false, error: 'Receipt quantity must be greater than zero.' };
+      delta = quantity;
+      nextOnHand = currentOnHand + quantity;
+    } else if (type === 'Issue') {
+      if (quantity <= 0) return { ok: false, error: 'Issue quantity must be greater than zero.' };
+      if (quantity > currentAvailable) {
+        return {
+          ok: false,
+          error: `Issue quantity (${quantity}) exceeds available stock (${currentAvailable} available; ${currentReserved} reserved).`,
+        };
+      }
+      delta = -quantity;
+      nextOnHand = currentOnHand - quantity;
+    } else if (type === 'Damage / Write-Off') {
+      if (quantity <= 0) return { ok: false, error: 'Damage quantity must be greater than zero.' };
+      if (quantity > currentAvailable) {
+        return {
+          ok: false,
+          error: `Cannot mark ${quantity} damaged; only ${currentAvailable} available units are unreserved.`,
+        };
+      }
+      delta = -quantity;
+      damagedDelta = quantity;
+      nextDamaged = currentDamaged + quantity;
+    } else if (type === 'Cycle Count') {
+      if (quantity < 0) return { ok: false, error: 'Physical count cannot be negative.' };
+      if (quantity < currentReserved + currentDamaged) {
+        return {
+          ok: false,
+          error: `Physical count (${quantity}) cannot be less than locked reserved + damaged (${currentReserved + currentDamaged}).`,
+        };
+      }
+      delta = quantity - currentOnHand;
+      nextOnHand = quantity;
+    } else if (type === 'Adjustment') {
+      if (quantity === 0) return { ok: false, error: 'Adjustment quantity cannot be zero.' };
+      if (classifyAsDamaged && quantity < 0) {
+        const mag = Math.abs(quantity);
+        if (mag > currentAvailable) {
+          return {
+            ok: false,
+            error: `Cannot classify ${mag} unit(s) as damaged; only ${currentAvailable} available.`,
+          };
+        }
+        delta = -mag;
+        damagedDelta = mag;
+        nextDamaged = currentDamaged + mag;
+      } else {
+        if (!canOverrideNegative && currentOnHand + quantity < currentReserved + currentDamaged) {
+          return {
+            ok: false,
+            error: `Adjustment violates stock constraints (${currentAvailable} available; ${currentReserved} reserved).`,
+          };
+        }
+        delta = quantity;
+        nextOnHand = currentOnHand + quantity;
+      }
+    }
+
+    const colour = matchedVar.colour ?? matchedVar.attributes.Colour;
+    const size = matchedVar.size ?? matchedVar.attributes.Size;
+    const attrSummary =
+      colour && size
+        ? `${colour} • Size ${size}`
+        : Object.values(matchedVar.attributes).join(' • ') || matchedProd.unit;
+
+    const isPendingApproval = Boolean(requiresApproval) && !saveAsDraft;
+    const isUnposted = Boolean(saveAsDraft) || isPendingApproval;
+
+    const updatedBal: StockBalanceRecord = existingBal
+      ? {
+          ...existingBal,
+          productCode: matchedProd.code,
+          productName: matchedProd.name,
+          colour,
+          size,
+          attributesLabel: attrSummary,
+          onHand: nextOnHand,
+          damaged: nextDamaged,
+          reorderLevel:
+            reorderLevel !== undefined && Number.isFinite(reorderLevel) && reorderLevel >= 0
+              ? reorderLevel
+              : existingBal.reorderLevel,
+          lastUpdated: date ? `${date} (${nowLabel()})` : nowLabel(),
+        }
+      : {
+          id: `${tid}-sb-${Date.now().toString(36)}`,
+          productId: matchedProd.id,
+          productCode: matchedProd.code,
+          productName: matchedProd.name,
+          variantId: matchedVar.id,
+          sku: matchedVar.sku,
+          colour,
+          size,
+          attributesLabel: attrSummary,
+          unit: matchedProd.unit,
+          warehouseId: loc.id,
+          warehouseName: loc.name,
+          onHand: nextOnHand,
+          reserved: 0,
+          damaged: nextDamaged,
+          reorderLevel:
+            reorderLevel !== undefined && Number.isFinite(reorderLevel) && reorderLevel >= 0
+              ? reorderLevel
+              : 20,
+          costPrice: matchedVar.costPrice,
+          lastUpdated: date ? `${date} (${nowLabel()})` : nowLabel(),
+        };
+
+    const nextBalances = isUnposted
+      ? balances
+      : existingBal
+      ? balances.map((b) => (b.id === existingBal.id ? updatedBal : b))
+      : [updatedBal, ...balances];
+
+    const fullReason = [
+      reason.trim(),
+      issueToType
+        ? `Issued to ${issueToType}${issueToTarget?.trim() ? `: ${issueToTarget.trim()}` : ''}`
+        : '',
+      supplier?.trim() ? `Supplier: ${supplier.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
+    const sysRef = `${type === 'Cycle Count' ? 'CNT' : type.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-5)}`;
+    const actorName = actor?.name ?? 'Inventory Staff';
+    const movement: StockMovementRecord = {
+      id: `${tid}-mv-${Date.now().toString(36)}`,
+      reference: sysRef,
+      referenceNumber: reference?.trim() || undefined,
+      timestamp: date ? `${date} • ${nowLabel()}` : nowLabel(),
+      date: date || undefined,
+      productId: matchedProd.id,
+      productName: matchedProd.name,
+      variantId: matchedVar.id,
+      sku: matchedVar.sku,
+      colour,
+      size,
+      warehouseId: loc.id,
+      warehouseName: loc.name,
+      type,
+      previousOnHand: currentOnHand,
+      quantityDelta: delta,
+      balanceAfter: isUnposted ? currentOnHand : nextOnHand,
+      damagedDelta: damagedDelta || undefined,
+      reservedSnapshot: currentReserved,
+      availableSnapshot: isUnposted
+        ? currentAvailable
+        : computeAvailableStock({
+            onHand: nextOnHand,
+            reserved: currentReserved,
+            damaged: nextDamaged,
+          }),
+      reason: fullReason,
+      remarks: remarks?.trim() || undefined,
+      issueToType,
+      issueToTarget: issueToTarget?.trim() || undefined,
+      adjustmentDirection,
+      actorName,
+      authorizedBy: isUnposted ? 'Pending' : actorName,
+      approvedBy: isUnposted ? undefined : isPendingApproval ? undefined : actorName,
+      approvalStatus: saveAsDraft
+        ? 'Not Required'
+        : isPendingApproval
+        ? 'Pending Approval'
+        : 'Approved',
+      postedStatus: saveAsDraft ? 'Draft' : isPendingApproval ? 'Unposted' : 'Posted',
+      auditHistory: [
+        {
+          timestamp: nowLabel(),
+          actor: actorName,
+          action: saveAsDraft
+            ? 'Saved as Draft'
+            : isPendingApproval
+            ? 'Submitted for Approval'
+            : 'Posted',
+          summary: `${type} (${delta >= 0 ? `+${delta}` : delta} ${matchedProd.unit}) — ${fullReason}`,
+        },
+      ],
+    };
+
+    const totalSkuStock = nextBalances
+      .filter((b) => b.variantId === variantId)
+      .reduce((acc, b) => acc + b.onHand, 0);
+
+    set((s) => ({
+      tenantStockBalances: { ...s.tenantStockBalances, [tid]: nextBalances },
+      tenantStockMovements: {
+        ...s.tenantStockMovements,
+        [tid]: [movement, ...(s.tenantStockMovements[tid] ?? [])],
+      },
+      tenantProducts: isUnposted
+        ? s.tenantProducts
+        : {
+            ...s.tenantProducts,
+            [tid]: (s.tenantProducts[tid] ?? []).map((p) =>
+              p.id === matchedProd.id
+                ? {
+                    ...p,
+                    variants: p.variants.map((v) =>
+                      v.id === variantId ? { ...v, stockOnHand: totalSkuStock } : v
+                    ),
+                  }
+                : p
+            ),
+          },
+    }));
+
+    get().addToast({
+      title: isPendingApproval
+        ? `${type} submitted for approval (${matchedVar.sku})`
+        : saveAsDraft
+        ? `${type} saved as draft (${matchedVar.sku})`
+        : `${type} posted (${matchedVar.sku})`,
+      description: `${delta >= 0 ? `+${delta}` : delta} ${matchedProd.unit} at ${loc.name}`,
+      tone: isPendingApproval ? 'warning' : 'success',
+    });
+
+    return { ok: true, movement };
+  },
+
+  approveAndPostMovement: (movementId) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const movements = get().tenantStockMovements[tid] ?? [];
+    const balances = get().tenantStockBalances[tid] ?? [];
+    const products = get().tenantProducts[tid] ?? [];
+    const mv = movements.find((m) => m.id === movementId);
+    if (!mv) return { ok: false, error: 'Movement record not found.' };
+    if (mv.postedStatus === 'Posted') {
+      return { ok: false, error: 'Movement is already posted.' };
+    }
+
+    const existingBal = balances.find(
+      (b) =>
+        (mv.variantId ? b.variantId === mv.variantId : b.sku === mv.sku) &&
+        b.warehouseId === mv.warehouseId
+    );
+    const currentOnHand = existingBal?.onHand ?? 0;
+    const currentReserved = existingBal?.reserved ?? 0;
+    const currentDamaged = existingBal?.damaged ?? 0;
+
+    let nextOnHand = currentOnHand;
+    let nextDamaged = currentDamaged;
+    if (mv.damagedDelta && mv.damagedDelta > 0) {
+      if (mv.damagedDelta > currentOnHand - currentReserved - currentDamaged) {
+        return { ok: false, error: 'Insufficient available stock to post damaged classification.' };
+      }
+      nextDamaged = currentDamaged + mv.damagedDelta;
+    } else {
+      nextOnHand = currentOnHand + mv.quantityDelta;
+      if (nextOnHand < currentReserved + currentDamaged) {
+        return {
+          ok: false,
+          error: `Posting would violate locked reserved + damaged (${currentReserved + currentDamaged}).`,
+        };
+      }
+    }
+
+    const nextAvailable = computeAvailableStock({
+      onHand: nextOnHand,
+      reserved: currentReserved,
+      damaged: nextDamaged,
+    });
+    const approverName = actor?.name ?? 'Inventory Manager';
+
+    const nextBalances = existingBal
+      ? balances.map((b) =>
+          b.id === existingBal.id
+            ? { ...b, onHand: nextOnHand, damaged: nextDamaged, lastUpdated: nowLabel() }
+            : b
+        )
+      : balances;
+
+    const updatedMv: StockMovementRecord = {
+      ...mv,
+      previousOnHand: currentOnHand,
+      balanceAfter: nextOnHand,
+      reservedSnapshot: currentReserved,
+      availableSnapshot: nextAvailable,
+      approvalStatus: 'Approved',
+      postedStatus: 'Posted',
+      approvedBy: approverName,
+      authorizedBy: approverName,
+      auditHistory: [
+        ...(mv.auditHistory ?? []),
+        {
+          timestamp: nowLabel(),
+          actor: approverName,
+          action: 'Approved & Posted',
+          summary: `Posted to stock ledger. New On-Hand: ${nextOnHand}, Available: ${nextAvailable}.`,
+        },
+      ],
+    };
+
+    const totalSkuStock = nextBalances
+      .filter((b) => (mv.variantId ? b.variantId === mv.variantId : b.sku === mv.sku))
+      .reduce((acc, b) => acc + b.onHand, 0);
+
+    set((s) => ({
+      tenantStockBalances: { ...s.tenantStockBalances, [tid]: nextBalances },
+      tenantStockMovements: {
+        ...s.tenantStockMovements,
+        [tid]: movements.map((m) => (m.id === movementId ? updatedMv : m)),
+      },
+      tenantProducts: {
+        ...s.tenantProducts,
+        [tid]: products.map((p) =>
+          p.id === mv.productId
+            ? {
+                ...p,
+                variants: p.variants.map((v) =>
+                  v.sku === mv.sku ? { ...v, stockOnHand: totalSkuStock } : v
+                ),
+              }
+            : p
+        ),
+      },
+    }));
+
+    get().addToast({
+      title: `Approved & posted ${mv.reference}`,
+      description: `${mv.sku} updated to On-Hand ${nextOnHand} (${nextAvailable} available).`,
+      tone: 'success',
+    });
+    return { ok: true };
+  },
+
+  updateMovementRecord: (movementId, patch) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const movements = get().tenantStockMovements[tid] ?? [];
+    const mv = movements.find((m) => m.id === movementId);
+    if (!mv) return { ok: false, error: 'Movement not found.' };
+    if (mv.postedStatus === 'Posted' || mv.postedStatus === 'Reversed') {
+      return {
+        ok: false,
+        error: 'Posted stock movements cannot be overwritten directly. Create a reversal instead.',
+      };
+    }
+
+    const actorName = actor?.name ?? 'Inventory Staff';
+    const nextDelta = patch.quantityDelta !== undefined ? patch.quantityDelta : mv.quantityDelta;
+    const nextReason = patch.reason !== undefined ? patch.reason.trim() : mv.reason;
+    if (!nextReason) return { ok: false, error: 'Reason cannot be empty.' };
+
+    const updatedMv: StockMovementRecord = {
+      ...mv,
+      quantityDelta: nextDelta,
+      reason: nextReason,
+      remarks: patch.remarks !== undefined ? patch.remarks.trim() || undefined : mv.remarks,
+      referenceNumber:
+        patch.referenceNumber !== undefined
+          ? patch.referenceNumber.trim() || undefined
+          : mv.referenceNumber,
+      approvalStatus: patch.resubmitForApproval ? 'Pending Approval' : mv.approvalStatus,
+      postedStatus: patch.resubmitForApproval ? 'Unposted' : mv.postedStatus,
+      auditHistory: [
+        ...(mv.auditHistory ?? []),
+        {
+          timestamp: nowLabel(),
+          actor: actorName,
+          action: patch.resubmitForApproval ? 'Edited & Resubmitted' : 'Edited Draft',
+          summary: `Updated qty delta to ${nextDelta >= 0 ? `+${nextDelta}` : nextDelta}; reason: ${nextReason}`,
+        },
+      ],
+    };
+
+    set((s) => ({
+      tenantStockMovements: {
+        ...s.tenantStockMovements,
+        [tid]: movements.map((m) => (m.id === movementId ? updatedMv : m)),
+      },
+    }));
+
+    get().addToast({
+      title: `Updated ${mv.reference}`,
+      description: patch.resubmitForApproval ? 'Resubmitted for approval.' : 'Draft updated.',
+      tone: 'success',
+    });
+    return { ok: true };
+  },
+
+  reverseMovementRecord: (movementId, reason) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const movements = get().tenantStockMovements[tid] ?? [];
+    const balances = get().tenantStockBalances[tid] ?? [];
+    const mv = movements.find((m) => m.id === movementId);
+    if (!mv) return { ok: false, error: 'Movement not found.' };
+    if (mv.postedStatus === 'Reversed') {
+      return { ok: false, error: 'This movement has already been reversed.' };
+    }
+    if (!reason.trim()) {
+      return { ok: false, error: 'A reason is required to reverse a posted movement.' };
+    }
+
+    const existingBal = balances.find(
+      (b) =>
+        (mv.variantId ? b.variantId === mv.variantId : b.sku === mv.sku) &&
+        b.warehouseId === mv.warehouseId
+    );
+    const currentOnHand = existingBal?.onHand ?? 0;
+    const currentReserved = existingBal?.reserved ?? 0;
+    const currentDamaged = existingBal?.damaged ?? 0;
+
+    let nextOnHand = currentOnHand;
+    let nextDamaged = currentDamaged;
+    const revDelta = mv.damagedDelta ? mv.damagedDelta : -mv.quantityDelta;
+
+    if (mv.damagedDelta && mv.damagedDelta > 0) {
+      nextDamaged = Math.max(0, currentDamaged - mv.damagedDelta);
+    } else {
+      nextOnHand = currentOnHand + revDelta;
+      if (nextOnHand < currentReserved + currentDamaged) {
+        return {
+          ok: false,
+          error: `Cannot reverse: resulting On-Hand (${nextOnHand}) would fall below locked reserved + damaged (${currentReserved + currentDamaged}).`,
+        };
+      }
+    }
+
+    const actorName = actor?.name ?? 'Inventory Manager';
+    const nextAvailable = computeAvailableStock({
+      onHand: nextOnHand,
+      reserved: currentReserved,
+      damaged: nextDamaged,
+    });
+
+    const reversalMv: StockMovementRecord = {
+      id: `${tid}-mv-rev-${Date.now().toString(36)}`,
+      reference: `REV-${mv.reference}`,
+      timestamp: nowLabel(),
+      productId: mv.productId,
+      productName: mv.productName,
+      variantId: mv.variantId,
+      sku: mv.sku,
+      colour: mv.colour,
+      size: mv.size,
+      warehouseId: mv.warehouseId,
+      warehouseName: mv.warehouseName,
+      type: 'Adjustment',
+      previousOnHand: currentOnHand,
+      quantityDelta: mv.damagedDelta ? mv.damagedDelta : revDelta,
+      balanceAfter: nextOnHand,
+      damagedDelta: mv.damagedDelta ? -mv.damagedDelta : undefined,
+      reservedSnapshot: currentReserved,
+      availableSnapshot: nextAvailable,
+      reason: `Reversal of ${mv.reference}: ${reason.trim()}`,
+      referenceNumber: mv.reference,
+      actorName,
+      authorizedBy: actorName,
+      approvedBy: actorName,
+      approvalStatus: 'Approved',
+      postedStatus: 'Posted',
+      auditHistory: [
+        {
+          timestamp: nowLabel(),
+          actor: actorName,
+          action: 'Reversal Posted',
+          summary: `Reversed ${mv.reference} (${reason.trim()})`,
+        },
+      ],
+    };
+
+    const markedOriginal: StockMovementRecord = {
+      ...mv,
+      postedStatus: 'Reversed',
+      auditHistory: [
+        ...(mv.auditHistory ?? []),
+        {
+          timestamp: nowLabel(),
+          actor: actorName,
+          action: 'Reversed',
+          summary: `Offset by ${reversalMv.reference}: ${reason.trim()}`,
+        },
+      ],
+    };
+
+    const nextBalances = existingBal
+      ? balances.map((b) =>
+          b.id === existingBal.id
+            ? { ...b, onHand: nextOnHand, damaged: nextDamaged, lastUpdated: nowLabel() }
+            : b
+        )
+      : balances;
+
+    set((s) => ({
+      tenantStockBalances: { ...s.tenantStockBalances, [tid]: nextBalances },
+      tenantStockMovements: {
+        ...s.tenantStockMovements,
+        [tid]: [
+          reversalMv,
+          ...movements.map((m) => (m.id === movementId ? markedOriginal : m)),
+        ],
+      },
+    }));
+
+    get().addToast({
+      title: `Reversed ${mv.reference}`,
+      description: `Created offsetting entry ${reversalMv.reference}.`,
+      tone: 'info',
+    });
+    return { ok: true };
+  },
+
+  createStockTransfer: ({
+    sourceWarehouseId,
+    destWarehouseId,
+    items,
+    requiresApproval,
+    saveAsDraft,
+    reason,
+    transferDate,
+    expectedArrivalDate,
+    notes,
+  }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const warehouses = get().tenantWarehouses[tid] ?? [];
+    const stores = get().tenantStores[tid] ?? [];
+    const allLocations = [...warehouses, ...stores];
+    const balances = get().tenantStockBalances[tid] ?? [];
+    const transfers = get().tenantStockTransfers[tid] ?? [];
+
+    if (sourceWarehouseId === destWarehouseId) {
+      return { ok: false, error: 'Source and destination locations must be different.' };
+    }
+    if (items.length === 0 || items.some((i) => i.quantity <= 0)) {
+      return { ok: false, error: 'Select at least one SKU with a positive quantity.' };
+    }
+
+    for (const item of items) {
+      const bal = balances.find(
+        (b) => b.variantId === item.variantId && b.warehouseId === sourceWarehouseId
+      );
+      const avail = bal ? computeAvailableStock(bal) : 0;
+      if (item.quantity > avail) {
+        return {
+          ok: false,
+          error: `Insufficient available stock for ${item.sku} at source (${avail} available).`,
+        };
+      }
+    }
+
+    const srcWh = allLocations.find((w) => w.id === sourceWarehouseId);
+    const dstWh = allLocations.find((w) => w.id === destWarehouseId);
+    if (!srcWh || !dstWh) return { ok: false, error: 'Invalid location selection.' };
+
+    const initialStatus: TransferStatus = saveAsDraft
+      ? 'Draft'
+      : requiresApproval
+      ? 'Pending Approval'
+      : 'Approved';
+
+    const trf: StockTransferRecord = {
+      id: `${tid}-trf-${Date.now().toString(36)}`,
+      transferNumber: `TRF-${tid.toUpperCase().slice(0, 3)}-${100 + transfers.length + 1}`,
+      sourceWarehouseId,
+      sourceWarehouseName: srcWh.name,
+      destWarehouseId,
+      destWarehouseName: dstWh.name,
+      items,
+      status: initialStatus,
+      requiresApproval,
+      reason: reason?.trim() || 'Store Replenishment',
+      transferDate: transferDate || undefined,
+      expectedArrivalDate: expectedArrivalDate || undefined,
+      requestedBy: actor?.name ?? 'Inventory Staff',
+      approvedBy: initialStatus === 'Approved' ? actor?.name : undefined,
+      notes: notes.trim() || 'Inter-location replenishment transfer',
+      createdAt: nowLabel(),
+      updatedAt: nowLabel(),
+    };
+
+    set((s) => ({
+      tenantStockTransfers: {
+        ...s.tenantStockTransfers,
+        [tid]: [trf, ...(s.tenantStockTransfers[tid] ?? [])],
+      },
+      tenantNotifications:
+        !saveAsDraft && requiresApproval
+          ? {
+              ...s.tenantNotifications,
+              [tid]: [
+                {
+                  id: `${tid}-notif-${Date.now().toString(36)}`,
+                  title: `Transfer approval needed: ${trf.transferNumber}`,
+                  message: `${trf.requestedBy} requested transfer from ${srcWh.name} to ${dstWh.name}.`,
+                  timestamp: nowLabel(),
+                  read: false,
+                  category: 'approval',
+                  targetRoute: '/transfers',
+                  requiredModule: 'transfers',
+                },
+                ...(s.tenantNotifications[tid] ?? []),
+              ],
+            }
+          : s.tenantNotifications,
+    }));
+
+    get().addToast({
+      title: `${trf.transferNumber} ${saveAsDraft ? 'saved as draft' : 'created'}`,
+      description: saveAsDraft
+        ? 'Submit transfer when ready for approval or dispatch.'
+        : requiresApproval
+        ? 'Queued for approval before dispatch.'
+        : 'Approved and ready for dispatch.',
+      tone: 'success',
+    });
+
+    return { ok: true, transfer: trf };
+  },
+
+  advanceStockTransfer: ({
+    transferId,
+    action,
+    receivedQuantities,
+    carrierRef,
+    receiptRemarks,
+  }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const transfers = get().tenantStockTransfers[tid] ?? [];
+    const trf = transfers.find((t) => t.id === transferId);
+    if (!trf) return { ok: false, error: 'Transfer not found.' };
+
+    let balances = [...(get().tenantStockBalances[tid] ?? [])];
+    const newMovements: StockMovementRecord[] = [];
+    const products = get().tenantProducts[tid] ?? [];
+
+    if (action === 'cancel') {
+      if (trf.status === 'In Transit' || trf.status === 'Received' || trf.status === 'Completed') {
+        return { ok: false, error: 'Cannot cancel a transfer after dispatch.' };
+      }
+      set((s) => ({
+        tenantStockTransfers: {
+          ...s.tenantStockTransfers,
+          [tid]: transfers.map((t) =>
+            t.id === transferId ? { ...t, status: 'Cancelled', updatedAt: nowLabel() } : t
+          ),
+        },
+      }));
+      get().addToast({ title: `${trf.transferNumber} cancelled`, tone: 'warning' });
+      return { ok: true };
+    }
+
+    if (action === 'submit') {
+      const nextStatus: TransferStatus = trf.requiresApproval ? 'Pending Approval' : 'Approved';
+      set((s) => ({
+        tenantStockTransfers: {
+          ...s.tenantStockTransfers,
+          [tid]: transfers.map((t) =>
+            t.id === transferId
+              ? {
+                  ...t,
+                  status: nextStatus,
+                  approvedBy: nextStatus === 'Approved' ? actor?.name ?? 'Manager' : t.approvedBy,
+                  updatedAt: nowLabel(),
+                }
+              : t
+          ),
+        },
+      }));
+      get().addToast({
+        title: `${trf.transferNumber} submitted`,
+        description: nextStatus === 'Approved' ? 'Ready for dispatch.' : 'Queued for approval.',
+        tone: 'success',
+      });
+      return { ok: true };
+    }
+
+    if (action === 'approve') {
+      if (actor && actor.roleCategory !== 'company_super_admin' && trf.requestedBy === actor.name) {
+        const error = 'You cannot approve your own transfer request.';
+        get().addToast({ title: 'Approval blocked', description: error, tone: 'error' });
+        return { ok: false, error };
+      }
+      set((s) => ({
+        tenantStockTransfers: {
+          ...s.tenantStockTransfers,
+          [tid]: transfers.map((t) =>
+            t.id === transferId
+              ? {
+                  ...t,
+                  status: 'Approved',
+                  approvedBy: actor?.name ?? 'Approver',
+                  updatedAt: nowLabel(),
+                }
+              : t
+          ),
+        },
+      }));
+      get().addToast({ title: `${trf.transferNumber} approved for dispatch`, tone: 'success' });
+      return { ok: true };
+    }
+
+    if (action === 'dispatch') {
+      for (const item of trf.items) {
+        const srcBal = balances.find(
+          (b) => b.variantId === item.variantId && b.warehouseId === trf.sourceWarehouseId
+        );
+        const avail = srcBal ? computeAvailableStock(srcBal) : 0;
+        if (!srcBal || item.quantity > avail) {
+          return {
+            ok: false,
+            error: `Cannot dispatch ${item.sku}: insufficient available stock (${avail}).`,
+          };
+        }
+        const nextOnHand = srcBal.onHand - item.quantity;
+        balances = balances.map((b) =>
+          b.id === srcBal.id ? { ...b, onHand: nextOnHand, lastUpdated: nowLabel() } : b
+        );
+        newMovements.push({
+          id: `${tid}-mv-${Date.now().toString(36)}-${item.sku}`,
+          reference: trf.transferNumber,
+          referenceNumber: carrierRef?.trim() || undefined,
+          timestamp: nowLabel(),
+          productId: item.productId,
+          productName: item.productName,
+          variantId: item.variantId,
+          sku: item.sku,
+          colour: item.colour ?? srcBal.colour,
+          size: item.size ?? srcBal.size,
+          warehouseId: trf.sourceWarehouseId,
+          warehouseName: trf.sourceWarehouseName,
+          type: 'Transfer Out',
+          previousOnHand: srcBal.onHand,
+          quantityDelta: -item.quantity,
+          balanceAfter: nextOnHand,
+          reason: `Dispatched to ${trf.destWarehouseName}${carrierRef?.trim() ? ` (${carrierRef.trim()})` : ''}`,
+          actorName: actor?.name ?? 'Warehouse Lead',
+          authorizedBy: trf.approvedBy ?? actor?.name ?? 'Manager',
+          approvalStatus: 'Approved',
+          postedStatus: 'Posted',
+        });
+      }
+
+      set((s) => ({
+        tenantStockBalances: { ...s.tenantStockBalances, [tid]: balances },
+        tenantStockMovements: {
+          ...s.tenantStockMovements,
+          [tid]: [...newMovements, ...(s.tenantStockMovements[tid] ?? [])],
+        },
+        tenantStockTransfers: {
+          ...s.tenantStockTransfers,
+          [tid]: transfers.map((t) =>
+            t.id === transferId
+              ? {
+                  ...t,
+                  status: 'In Transit',
+                  carrierRef: carrierRef?.trim() || t.carrierRef,
+                  dispatchedBy: actor?.name ?? 'Warehouse Lead',
+                  updatedAt: nowLabel(),
+                }
+              : t
+          ),
+        },
+      }));
+      get().addToast({
+        title: `${trf.transferNumber} dispatched`,
+        description: `Stock deducted from ${trf.sourceWarehouseName} and placed in transit.`,
+        tone: 'info',
+      });
+      return { ok: true };
+    }
+
+    if (action === 'receive') {
+      const updatedItems = trf.items.map((item) => ({
+        ...item,
+        receivedQuantity: receivedQuantities?.[item.variantId] ?? item.quantity,
+      }));
+
+      for (const item of updatedItems) {
+        const recvQty = item.receivedQuantity ?? item.quantity;
+        const dstBal = balances.find(
+          (b) => b.variantId === item.variantId && b.warehouseId === trf.destWarehouseId
+        );
+        const prod = products.find((p) => p.id === item.productId);
+        const variant = prod?.variants.find((v) => v.id === item.variantId);
+        const nextOnHand = (dstBal?.onHand ?? 0) + recvQty;
+
+        const colour = variant?.colour ?? variant?.attributes.Colour;
+        const size = variant?.size ?? variant?.attributes.Size;
+        if (dstBal) {
+          balances = balances.map((b) =>
+            b.id === dstBal.id ? { ...b, onHand: nextOnHand, lastUpdated: nowLabel() } : b
+          );
+        } else {
+          balances = [
+            {
+              id: `${tid}-sb-${Date.now().toString(36)}-${item.sku}`,
+              productId: item.productId,
+              productCode: prod?.code,
+              productName: item.productName,
+              variantId: item.variantId,
+              sku: item.sku,
+              colour,
+              size,
+              attributesLabel:
+                colour && size
+                  ? `${colour} • Size ${size}`
+                  : variant
+                  ? Object.values(variant.attributes).join(' • ')
+                  : prod?.unit ?? 'Piece',
+              unit: prod?.unit ?? 'Piece',
+              warehouseId: trf.destWarehouseId,
+              warehouseName: trf.destWarehouseName,
+              onHand: nextOnHand,
+              reserved: 0,
+              damaged: 0,
+              reorderLevel: 20,
+              costPrice: variant?.costPrice ?? 0,
+              lastUpdated: nowLabel(),
+            },
+            ...balances,
+          ];
+        }
+
+        newMovements.push({
+          id: `${tid}-mv-in-${Date.now().toString(36)}-${item.sku}`,
+          reference: trf.transferNumber,
+          timestamp: nowLabel(),
+          productId: item.productId,
+          productName: item.productName,
+          variantId: item.variantId,
+          sku: item.sku,
+          colour,
+          size,
+          warehouseId: trf.destWarehouseId,
+          warehouseName: trf.destWarehouseName,
+          type: 'Transfer In',
+          previousOnHand: dstBal?.onHand ?? 0,
+          quantityDelta: recvQty,
+          balanceAfter: nextOnHand,
+          reason: `Received from ${trf.sourceWarehouseName}`,
+          remarks: receiptRemarks?.trim() || undefined,
+          actorName: actor?.name ?? 'Receiving Staff',
+          authorizedBy: actor?.name ?? 'Warehouse Lead',
+          approvalStatus: 'Approved',
+          postedStatus: 'Posted',
+        });
+      }
+
+      const isPartialReceipt = updatedItems.some(
+        (i) => (i.receivedQuantity ?? 0) < i.quantity
+      );
+
+      set((s) => ({
+        tenantStockBalances: { ...s.tenantStockBalances, [tid]: balances },
+        tenantStockMovements: {
+          ...s.tenantStockMovements,
+          [tid]: [...newMovements, ...(s.tenantStockMovements[tid] ?? [])],
+        },
+        tenantStockTransfers: {
+          ...s.tenantStockTransfers,
+          [tid]: transfers.map((t) =>
+            t.id === transferId
+              ? {
+                  ...t,
+                  items: updatedItems,
+                  status: isPartialReceipt ? 'Partially Received' : 'Received',
+                  receiptRemarks: receiptRemarks?.trim() || t.receiptRemarks,
+                  receivedBy: actor?.name ?? 'Receiving Staff',
+                  updatedAt: nowLabel(),
+                }
+              : t
+          ),
+        },
+      }));
+      get().addToast({
+        title: `${trf.transferNumber} ${isPartialReceipt ? 'partially received' : 'received'} at ${trf.destWarehouseName}`,
+        description: 'Destination balances updated. Ready for final confirmation.',
+        tone: 'success',
+      });
+      return { ok: true };
+    }
+
+    if (action === 'confirm') {
+      // Sync aggregate product variant stock totals
+      const nextProducts = products.map((p) => ({
+        ...p,
+        variants: p.variants.map((v) => ({
+          ...v,
+          stockOnHand: balances
+            .filter((b) => b.variantId === v.id)
+            .reduce((acc, b) => acc + b.onHand, 0),
+        })),
+      }));
+
+      set((s) => ({
+        tenantProducts: { ...s.tenantProducts, [tid]: nextProducts },
+        tenantStockTransfers: {
+          ...s.tenantStockTransfers,
+          [tid]: transfers.map((t) =>
+            t.id === transferId
+              ? {
+                  ...t,
+                  status: 'Completed',
+                  confirmedBy: actor?.name ?? 'Inventory Manager',
+                  updatedAt: nowLabel(),
+                }
+              : t
+          ),
+        },
+      }));
+      get().addToast({
+        title: `${trf.transferNumber} confirmed & completed`,
+        description: 'All warehouse balances and movements reconciled.',
+        tone: 'success',
+      });
+      return { ok: true };
+    }
+
+    return { ok: false, error: 'Unsupported action.' };
+  },
+
+  /* ---------------------------------------------------------------------- */
+  /*                            Phase 6 Actions                             */
+  /* ---------------------------------------------------------------------- */
+
+  upsertQuotation: (quote, isNew) => {
+    const tid = get().activeTenantId;
+    set((s) => {
+      const list = s.tenantQuotations[tid] ?? [];
+      return {
+        tenantQuotations: {
+          ...s.tenantQuotations,
+          [tid]: isNew ? [quote, ...list] : list.map((q) => (q.id === quote.id ? quote : q)),
+        },
+      };
+    });
+    get().addToast({
+      title: isNew ? `Quotation ${quote.quoteNumber} saved` : `Updated ${quote.quoteNumber}`,
+      tone: 'success',
+    });
+  },
+
+  updateQuotationStatus: (quoteId, status, approvalStatus) => {
+    const tid = get().activeTenantId;
+    const list = get().tenantQuotations[tid] ?? [];
+    const target = list.find((q) => q.id === quoteId);
+    if (!target) return;
+
+    set((s) => ({
+      tenantQuotations: {
+        ...s.tenantQuotations,
+        [tid]: list.map((q) =>
+          q.id === quoteId
+            ? {
+                ...q,
+                status,
+                approvalStatus: approvalStatus ?? q.approvalStatus,
+              }
+            : q
+        ),
+      },
+    }));
+
+    get().addToast({
+      title: `${target.quoteNumber} → ${status}`,
+      description: approvalStatus === 'Approved' ? 'Discount approval granted.' : undefined,
+      tone: status === 'Rejected' || status === 'Expired' ? 'warning' : 'success',
+    });
+  },
+
+  convertQuotationToOrder: (quoteId) => {
+    const tid = get().activeTenantId;
+    const quotes = get().tenantQuotations[tid] ?? [];
+    const orders = get().tenantSalesOrders[tid] ?? [];
+    const quote = quotes.find((q) => q.id === quoteId);
+    if (!quote) return { ok: false, error: 'Quotation not found.' };
+    if (quote.convertedOrderId) {
+      return { ok: false, error: 'Quotation has already been converted to a sales order.' };
+    }
+
+    const empOwner = (get().tenantEmployees[tid] ?? []).find((e) => e.id === quote.ownerId);
+    const orderNum = `SO-${tid.toUpperCase().slice(0, 3)}-${4830 + orders.length + 1}`;
+    const newOrder: SalesOrderRecord = {
+      id: `${tid}-so-${Date.now().toString(36)}`,
+      orderNumber: orderNum,
+      source: 'Quotation',
+      quotationId: quote.id,
+      quotationNumber: quote.quoteNumber,
+      customerId: quote.customerId,
+      customerName: quote.customerName,
+      ownerId: quote.ownerId,
+      ownerName: quote.ownerName,
+      reportingManagerId: empOwner?.reportingManagerId,
+      storeId: empOwner?.storeId,
+      branchId: quote.branchId,
+      warehouseId: quote.warehouseId,
+      warehouseName: quote.warehouseName,
+      lines: quote.lines.map((l) => ({ ...l, dispatchedQty: 0 })),
+      subtotal: quote.subtotal,
+      discountTotal: quote.discountTotal,
+      taxTotal: quote.taxTotal,
+      grandTotal: quote.grandTotal,
+      paymentTerms: quote.terms,
+      deliveryDate: '2026-12-15',
+      status: 'Draft',
+      stockReserved: false,
+      createdAt: nowLabel(),
+    };
+
+    set((s) => ({
+      tenantSalesOrders: {
+        ...s.tenantSalesOrders,
+        [tid]: [newOrder, ...orders],
+      },
+      tenantQuotations: {
+        ...s.tenantQuotations,
+        [tid]: quotes.map((q) =>
+          q.id === quoteId ? { ...q, convertedOrderId: newOrder.id } : q
+        ),
+      },
+    }));
+
+    // Attempt immediate stock check & reservation
+    const confirmRes = get().confirmSalesOrder(newOrder.id);
+    if (!confirmRes.ok) {
+      get().addToast({
+        title: `${orderNum} created as Draft`,
+        description: confirmRes.error,
+        tone: 'warning',
+      });
+      return { ok: true, order: newOrder };
+    }
+
+    return { ok: true, order: { ...newOrder, status: 'Confirmed', stockReserved: true } };
+  },
+
+  createDirectOrder: ({ customerId, warehouseId, lines, paymentTerms, deliveryDate, submitForApproval }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const customers = get().tenantCustomers[tid] ?? [];
+    const warehouses = get().tenantWarehouses[tid] ?? [];
+    const orders = get().tenantSalesOrders[tid] ?? [];
+
+    const cust = customers.find((c) => c.id === customerId);
+    const wh = warehouses.find((w) => w.id === warehouseId) ?? warehouses[0];
+    const totals = computeDocumentTotals(lines);
+
+    const newOrder: SalesOrderRecord = {
+      id: `${tid}-so-${Date.now().toString(36)}`,
+      orderNumber: `SO-${tid.toUpperCase().slice(0, 3)}-${4830 + orders.length + 1}`,
+      source: 'Direct',
+      customerId: cust?.id ?? customerId,
+      customerName: cust?.businessName ?? 'Direct Customer',
+      ownerId: actor?.id ?? 'owner',
+      ownerName: actor?.name ?? 'Sales Rep',
+      reportingManagerId: (get().tenantEmployees[tid] ?? []).find((e) => e.id === actor?.id)?.reportingManagerId,
+      storeId: (get().tenantEmployees[tid] ?? []).find((e) => e.id === actor?.id)?.storeId,
+      branchId: wh?.branchId ?? actor?.branchId ?? `${tid}-b1`,
+      warehouseId: wh?.id ?? warehouseId,
+      warehouseName: wh?.name ?? 'Main Warehouse',
+      lines: lines.map((l) => ({ ...l, dispatchedQty: 0 })),
+      ...totals,
+      paymentTerms,
+      deliveryDate,
+      status: submitForApproval ? 'Pending Approval' : 'Draft',
+      stockReserved: false,
+      createdAt: nowLabel(),
+    };
+
+    set((s) => ({
+      tenantSalesOrders: {
+        ...s.tenantSalesOrders,
+        [tid]: [newOrder, ...orders],
+      },
+    }));
+
+    get().addToast({
+      title: `Direct Order ${newOrder.orderNumber} created`,
+      description: submitForApproval ? 'Submitted for approval before stock reservation.' : 'Ready to confirm & reserve stock.',
+      tone: 'success',
+    });
+
+    return newOrder;
+  },
+
+  confirmSalesOrder: (orderId) => {
+    const tid = get().activeTenantId;
+    const orders = get().tenantSalesOrders[tid] ?? [];
+    const order = orders.find((o) => o.id === orderId);
+    if (!order) return { ok: false, error: 'Order not found.' };
+    if (order.stockReserved) return { ok: true };
+
+    let balances = [...(get().tenantStockBalances[tid] ?? [])];
+
+    // Validate available stock (onHand - reserved - damaged) across every line
+    for (const line of order.lines) {
+      const bal = balances.find(
+        (b) => b.variantId === line.variantId && b.warehouseId === order.warehouseId
+      );
+      const avail = bal ? Math.max(0, bal.onHand - bal.reserved - bal.damaged) : 0;
+      if (!bal || line.quantity > avail) {
+        return {
+          ok: false,
+          error: `Insufficient unreserved stock for ${line.sku} at ${order.warehouseName}: requested ${line.quantity}, only ${avail} available (${bal?.reserved ?? 0} already reserved).`,
+        };
+      }
+    }
+
+    // Reserve stock
+    for (const line of order.lines) {
+      balances = balances.map((b) =>
+        b.variantId === line.variantId && b.warehouseId === order.warehouseId
+          ? { ...b, reserved: b.reserved + line.quantity, lastUpdated: nowLabel() }
+          : b
+      );
+    }
+
+    // Update targets (confirmedOrdersValue) using snapshot attribution & milestone date
+    const tenant = get().tenants[tid];
+    const confirmedDate = getTenantTodayDate(tenant?.timezone);
+    const empSnap = (get().tenantEmployees[tid] ?? []).find((e) => e.id === order.ownerId);
+    const mgrSnap = order.reportingManagerId ?? empSnap?.reportingManagerId;
+    const storeSnap = order.storeId ?? empSnap?.storeId;
+
+    const targets = applyTargetTransactionDelta({
+      targets: get().tenantTargets[tid] ?? [],
+      eventKey: `confirm:${order.id}`,
+      ownerId: order.ownerId,
+      reportingManagerId: mgrSnap,
+      storeId: storeSnap,
+      milestoneDate: confirmedDate,
+      confirmedOrdersDelta: order.grandTotal,
+      note: `Confirmed ${order.orderNumber}`,
+    });
+
+    const ds = get().tenantDatasets[tid];
+
+    set((s) => ({
+      tenantStockBalances: { ...s.tenantStockBalances, [tid]: balances },
+      tenantSalesOrders: {
+        ...s.tenantSalesOrders,
+        [tid]: orders.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                status: 'Confirmed',
+                stockReserved: true,
+                confirmedDate,
+                reportingManagerId: mgrSnap,
+                storeId: storeSnap,
+              }
+            : o
+        ),
+      },
+      tenantTargets: { ...s.tenantTargets, [tid]: targets },
+      tenantDatasets: ds
+        ? {
+            ...s.tenantDatasets,
+            [tid]: {
+              ...ds,
+              kpis: { ...ds.kpis, activeOrders: ds.kpis.activeOrders + 1 },
+            },
+          }
+        : s.tenantDatasets,
+    }));
+
+    get().addToast({
+      title: `${order.orderNumber} confirmed & stock reserved`,
+      description: `Reserved quantities locked at ${order.warehouseName}.`,
+      tone: 'success',
+    });
+
+    return { ok: true };
+  },
+
+  cancelSalesOrder: (orderId) => {
+    const tid = get().activeTenantId;
+    const orders = get().tenantSalesOrders[tid] ?? [];
+    const order = orders.find((o) => o.id === orderId);
+    if (!order || order.status === 'Cancelled') return;
+
+    let balances = [...(get().tenantStockBalances[tid] ?? [])];
+    if (order.stockReserved) {
+      for (const line of order.lines) {
+        const remainingReserved = Math.max(0, line.quantity - (line.dispatchedQty ?? 0));
+        balances = balances.map((b) =>
+          b.variantId === line.variantId && b.warehouseId === order.warehouseId
+            ? { ...b, reserved: Math.max(0, b.reserved - remainingReserved), lastUpdated: nowLabel() }
+            : b
+        );
+      }
+    }
+
+    const wasConfirmed =
+      order.status === 'Confirmed' ||
+      order.status === 'Dispatched' ||
+      order.status === 'Completed' ||
+      order.stockReserved ||
+      Boolean(order.confirmedDate);
+
+    const tenant = get().tenants[tid];
+    const cancelDate = getTenantTodayDate(tenant?.timezone);
+    const empSnap = (get().tenantEmployees[tid] ?? []).find((e) => e.id === order.ownerId);
+    const nextTargets = wasConfirmed
+      ? applyTargetTransactionDelta({
+          targets: get().tenantTargets[tid] ?? [],
+          eventKey: `cancel:${order.id}`,
+          ownerId: order.ownerId,
+          reportingManagerId: order.reportingManagerId ?? empSnap?.reportingManagerId,
+          storeId: order.storeId ?? empSnap?.storeId,
+          milestoneDate: cancelDate,
+          confirmedOrdersDelta: -order.grandTotal,
+          note: `Cancelled ${order.orderNumber}`,
+        })
+      : get().tenantTargets[tid] ?? [];
+
+    set((s) => ({
+      tenantStockBalances: { ...s.tenantStockBalances, [tid]: balances },
+      tenantSalesOrders: {
+        ...s.tenantSalesOrders,
+        [tid]: orders.map((o) =>
+          o.id === orderId ? { ...o, status: 'Cancelled', stockReserved: false } : o
+        ),
+      },
+      tenantTargets: { ...s.tenantTargets, [tid]: nextTargets },
+    }));
+
+    get().addToast({
+      title: `${order.orderNumber} cancelled`,
+      description: order.stockReserved ? 'Reserved stock released back to available pool.' : undefined,
+      tone: 'warning',
+    });
+  },
+
+  dispatchSalesOrder: ({ orderId, dispatchQtys, carrier, deliveryReference }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const orders = get().tenantSalesOrders[tid] ?? [];
+    const dispatches = get().tenantDispatches[tid] ?? [];
+    const order = orders.find((o) => o.id === orderId);
+    if (!order) return { ok: false, error: 'Order not found.' };
+
+    const itemsToShip: DispatchRecord['items'] = [];
+    for (const line of order.lines) {
+      const qtyToShip = Number(dispatchQtys[line.variantId] ?? 0);
+      const remaining = line.quantity - (line.dispatchedQty ?? 0);
+      if (qtyToShip < 0 || qtyToShip > remaining) {
+        return {
+          ok: false,
+          error: `Invalid dispatch quantity for ${line.sku} (remaining: ${remaining}).`,
+        };
+      }
+      if (qtyToShip > 0) {
+        itemsToShip.push({
+          variantId: line.variantId,
+          sku: line.sku,
+          productName: line.productName,
+          dispatchedQty: qtyToShip,
+        });
+      }
+    }
+
+    if (itemsToShip.length === 0) {
+      return { ok: false, error: 'Enter at least one quantity > 0 to dispatch.' };
+    }
+
+    let balances = [...(get().tenantStockBalances[tid] ?? [])];
+    const movements: StockMovementRecord[] = [];
+
+    for (const item of itemsToShip) {
+      const bal = balances.find(
+        (b) => b.variantId === item.variantId && b.warehouseId === order.warehouseId
+      );
+      if (!bal || bal.onHand < item.dispatchedQty) {
+        return { ok: false, error: `Insufficient on-hand stock for ${item.sku}.` };
+      }
+      const nextOnHand = bal.onHand - item.dispatchedQty;
+      const nextReserved = order.stockReserved
+        ? Math.max(0, bal.reserved - item.dispatchedQty)
+        : bal.reserved;
+      balances = balances.map((b) =>
+        b.id === bal.id
+          ? { ...b, onHand: nextOnHand, reserved: nextReserved, lastUpdated: nowLabel() }
+          : b
+      );
+      movements.push({
+        id: `${tid}-mv-dsp-${Date.now().toString(36)}-${item.sku}`,
+        reference: order.orderNumber,
+        timestamp: nowLabel(),
+        productId: bal.productId,
+        productName: item.productName,
+        sku: item.sku,
+        warehouseId: order.warehouseId,
+        warehouseName: order.warehouseName,
+        type: 'Issue',
+        quantityDelta: -item.dispatchedQty,
+        balanceAfter: nextOnHand,
+        reason: `Dispatched to ${order.customerName} (${deliveryReference || 'Standard Delivery'})`,
+        actorName: actor?.name ?? 'Dispatch Staff',
+        authorizedBy: actor?.name ?? 'Warehouse Lead',
+      });
+    }
+
+    const updatedLines = order.lines.map((line) => ({
+      ...line,
+      dispatchedQty: (line.dispatchedQty ?? 0) + (dispatchQtys[line.variantId] ?? 0),
+    }));
+    const allDispatched = updatedLines.every((l) => (l.dispatchedQty ?? 0) >= l.quantity);
+
+    const dispatchRec: DispatchRecord = {
+      id: `${tid}-dsp-${Date.now().toString(36)}`,
+      dispatchNumber: `DSP-${tid.toUpperCase().slice(0, 3)}-${300 + dispatches.length + 1}`,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      customerName: order.customerName,
+      warehouseId: order.warehouseId,
+      warehouseName: order.warehouseName,
+      items: itemsToShip,
+      deliveryReference: deliveryReference || `TRACK-${Date.now().toString().slice(-6)}`,
+      carrier: carrier || 'Express Logistics',
+      isPartial: !allDispatched,
+      dispatchedBy: actor?.name ?? 'Dispatch Staff',
+      dispatchedAt: nowLabel(),
+    };
+
+    const products = (get().tenantProducts[tid] ?? []).map((p) => ({
+      ...p,
+      variants: p.variants.map((v) => ({
+        ...v,
+        stockOnHand: balances
+          .filter((b) => b.variantId === v.id)
+          .reduce((acc, b) => acc + b.onHand, 0),
+      })),
+    }));
+
+    set((s) => ({
+      tenantStockBalances: { ...s.tenantStockBalances, [tid]: balances },
+      tenantStockMovements: {
+        ...s.tenantStockMovements,
+        [tid]: [...movements, ...(s.tenantStockMovements[tid] ?? [])],
+      },
+      tenantProducts: { ...s.tenantProducts, [tid]: products },
+      tenantDispatches: {
+        ...s.tenantDispatches,
+        [tid]: [dispatchRec, ...dispatches],
+      },
+      tenantSalesOrders: {
+        ...s.tenantSalesOrders,
+        [tid]: orders.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                lines: updatedLines,
+                status: allDispatched ? 'Dispatched' : 'Processing',
+              }
+            : o
+        ),
+      },
+    }));
+
+    get().addToast({
+      title: `${dispatchRec.dispatchNumber} dispatched (${allDispatched ? 'Full' : 'Partial'})`,
+      description: `Stock updated and movement posted for ${order.orderNumber}.`,
+      tone: 'success',
+    });
+
+    return { ok: true, dispatch: dispatchRec };
+  },
+
+  createInvoice: ({ orderId, customerId, lines, dueDate, terms }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const customers = get().tenantCustomers[tid] ?? [];
+    const orders = get().tenantSalesOrders[tid] ?? [];
+    const invoices = get().tenantInvoices[tid] ?? [];
+
+    const order = orderId ? orders.find((o) => o.id === orderId) : undefined;
+    const cust = customers.find((c) => c.id === (order?.customerId ?? customerId));
+    const totals = computeDocumentTotals(lines);
+
+    const invOwnerId = order?.ownerId ?? actor?.id ?? 'owner';
+    const invOwnerEmp = (get().tenantEmployees[tid] ?? []).find((e) => e.id === invOwnerId);
+    const invMgrSnap = order?.reportingManagerId ?? invOwnerEmp?.reportingManagerId;
+    const invStoreSnap = order?.storeId ?? invOwnerEmp?.storeId;
+    const tenant = get().tenants[tid];
+    const issueDate = getTenantTodayDate(tenant?.timezone);
+
+    const invNum = `INV-${tid.toUpperCase().slice(0, 3)}-${2110 + invoices.length + 1}`;
+    const newInv: InvoiceRecord = {
+      id: `${tid}-inv-${Date.now().toString(36)}`,
+      invoiceNumber: invNum,
+      orderId: order?.id,
+      orderNumber: order?.orderNumber,
+      customerId: cust?.id ?? customerId,
+      customerName: order?.customerName ?? cust?.businessName ?? 'Customer',
+      ownerId: invOwnerId,
+      ownerName: order?.ownerName ?? actor?.name ?? 'Billing',
+      reportingManagerId: invMgrSnap,
+      storeId: invStoreSnap,
+      branchId: order?.branchId ?? actor?.branchId ?? `${tid}-b1`,
+      lines,
+      ...totals,
+      paidAmount: 0,
+      outstandingAmount: totals.grandTotal,
+      issueDate,
+      dueDate,
+      terms,
+      status: 'Unpaid',
+    };
+
+    const ledgerEntry: CustomerLedgerEntry = {
+      id: `${tid}-led-${Date.now().toString(36)}`,
+      customerId: newInv.customerId,
+      customerName: newInv.customerName,
+      date: newInv.issueDate,
+      type: 'Invoice',
+      reference: newInv.invoiceNumber,
+      debit: newInv.grandTotal,
+      credit: 0,
+      notes: order ? `Invoiced against ${order.orderNumber}` : 'Direct customer invoice',
+    };
+
+    const targets = applyTargetTransactionDelta({
+      targets: get().tenantTargets[tid] ?? [],
+      eventKey: `invoice:${newInv.id}`,
+      ownerId: newInv.ownerId,
+      reportingManagerId: invMgrSnap,
+      storeId: invStoreSnap,
+      milestoneDate: newInv.issueDate,
+      invoicedDelta: newInv.grandTotal,
+      note: `Posted ${newInv.invoiceNumber}`,
+    });
+
+    const ds = get().tenantDatasets[tid];
+
+    set((s) => ({
+      tenantInvoices: { ...s.tenantInvoices, [tid]: [newInv, ...invoices] },
+      tenantLedgerEntries: {
+        ...s.tenantLedgerEntries,
+        [tid]: [...(s.tenantLedgerEntries[tid] ?? []), ledgerEntry],
+      },
+      tenantSalesOrders: order
+        ? {
+            ...s.tenantSalesOrders,
+            [tid]: orders.map((o) =>
+              o.id === order.id
+                ? {
+                    ...o,
+                    invoicedId: newInv.id,
+                    status: o.status === 'Dispatched' ? 'Completed' : o.status,
+                  }
+                : o
+            ),
+          }
+        : s.tenantSalesOrders,
+      tenantTargets: { ...s.tenantTargets, [tid]: targets },
+      tenantDatasets: ds
+        ? {
+            ...s.tenantDatasets,
+            [tid]: {
+              ...ds,
+              kpis: {
+                ...ds.kpis,
+                monthlyRevenue: ds.kpis.monthlyRevenue + newInv.grandTotal,
+                receivablesOutstanding: ds.kpis.receivablesOutstanding + newInv.grandTotal,
+              },
+            },
+          }
+        : s.tenantDatasets,
+    }));
+
+    get().addToast({
+      title: `Invoice ${newInv.invoiceNumber} posted`,
+      description: `Customer ledger & invoiced target metrics updated.`,
+      tone: 'success',
+    });
+
+    return newInv;
+  },
+
+  recordPayment: ({ customerId, amount, method, reference, notes, allocations, isRefund }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const customers = get().tenantCustomers[tid] ?? [];
+    const invoices = get().tenantInvoices[tid] ?? [];
+    const payments = get().tenantPayments[tid] ?? [];
+
+    if (amount <= 0) return { ok: false, error: 'Payment amount must be greater than zero.' };
+    const totalAllocated = allocations.reduce((s, a) => s + a.allocatedAmount, 0);
+    if (totalAllocated > amount) {
+      return { ok: false, error: 'Total allocated exceeds payment amount.' };
+    }
+
+    const cust = customers.find((c) => c.id === customerId);
+    const tenant = get().tenants[tid];
+    const payDate = getTenantTodayDate(tenant?.timezone);
+    const payNum = `PAY-${tid.toUpperCase().slice(0, 3)}-${910 + payments.length + 1}`;
+
+    const allocMap = new Map(allocations.map((a) => [a.invoiceId, a.allocatedAmount]));
+    const ownerCredits = new Map<
+      string,
+      { amount: number; reportingManagerId?: string; storeId?: string }
+    >();
+
+    const nextInvoices = invoices.map((inv) => {
+      const alloc = allocMap.get(inv.id);
+      if (!alloc || alloc <= 0) return inv;
+      const prev = ownerCredits.get(inv.ownerId);
+      ownerCredits.set(inv.ownerId, {
+        amount: (prev?.amount ?? 0) + alloc,
+        reportingManagerId: inv.reportingManagerId ?? prev?.reportingManagerId,
+        storeId: inv.storeId ?? prev?.storeId,
+      });
+      const nextPaid = isRefund ? Math.max(0, inv.paidAmount - alloc) : inv.paidAmount + alloc;
+      const nextOut = Math.max(0, inv.grandTotal - nextPaid);
+      const nextStatus: InvoiceRecord['status'] =
+        nextOut === 0 ? 'Paid' : nextPaid > 0 ? 'Partially Paid' : 'Unpaid';
+      return {
+        ...inv,
+        paidAmount: nextPaid,
+        outstandingAmount: nextOut,
+        status: nextStatus,
+      };
+    });
+
+    // If unallocated on-account payment/refund, attribute to customer's assigned rep or actor
+    if (ownerCredits.size === 0) {
+      const fallbackOwnerId = cust?.assignedEmployeeId ?? actor?.id;
+      if (fallbackOwnerId) {
+        const empSnap = (get().tenantEmployees[tid] ?? []).find((e) => e.id === fallbackOwnerId);
+        ownerCredits.set(fallbackOwnerId, {
+          amount,
+          reportingManagerId: empSnap?.reportingManagerId,
+          storeId: empSnap?.storeId,
+        });
+      }
+    }
+
+    const firstOwner = ownerCredits.entries().next().value as
+      | [string, { amount: number; reportingManagerId?: string; storeId?: string }]
+      | undefined;
+
+    const payment: PaymentRecord = {
+      id: `${tid}-pay-${Date.now().toString(36)}`,
+      paymentNumber: payNum,
+      customerId,
+      customerName: cust?.businessName ?? 'Customer',
+      amount,
+      date: payDate,
+      method,
+      reference: reference || `REF-${Date.now().toString().slice(-6)}`,
+      notes: notes || (isRefund ? 'Customer refund' : 'Invoice settlement'),
+      allocations,
+      recordedBy: actor?.name ?? 'Accounts',
+      ownerId: firstOwner?.[0],
+      reportingManagerId: firstOwner?.[1].reportingManagerId,
+      storeId: firstOwner?.[1].storeId,
+      isRefund,
+    };
+
+    const ledgerEntry: CustomerLedgerEntry = {
+      id: `${tid}-led-${Date.now().toString(36)}`,
+      customerId,
+      customerName: payment.customerName,
+      date: payment.date,
+      type: 'Payment',
+      reference: payment.paymentNumber,
+      debit: isRefund ? amount : 0,
+      credit: isRefund ? 0 : amount,
+      notes: `${method} (${payment.reference}) • Allocated to ${allocations.map((a) => a.invoiceNumber).join(', ') || 'On-Account'}`,
+    };
+
+    let targets = get().tenantTargets[tid] ?? [];
+    const employees = get().tenantEmployees[tid] ?? [];
+    for (const [ownerId, info] of ownerCredits.entries()) {
+      const empSnap = employees.find((e) => e.id === ownerId);
+      const mgrSnap = info.reportingManagerId ?? empSnap?.reportingManagerId;
+      const storeSnap = info.storeId ?? empSnap?.storeId;
+      const delta = isRefund ? -info.amount : info.amount;
+      targets = applyTargetTransactionDelta({
+        targets,
+        eventKey: `${isRefund ? 'refund' : 'payment'}:${payment.id}:${ownerId}`,
+        ownerId,
+        reportingManagerId: mgrSnap,
+        storeId: storeSnap,
+        milestoneDate: payment.date,
+        collectedPaymentsDelta: delta,
+        note: isRefund ? `Refunded ${payment.paymentNumber}` : `Collected ${payment.paymentNumber}`,
+      });
+    }
+
+    const ds = get().tenantDatasets[tid];
+
+    set((s) => ({
+      tenantPayments: { ...s.tenantPayments, [tid]: [payment, ...payments] },
+      tenantInvoices: { ...s.tenantInvoices, [tid]: nextInvoices },
+      tenantLedgerEntries: {
+        ...s.tenantLedgerEntries,
+        [tid]: [...(s.tenantLedgerEntries[tid] ?? []), ledgerEntry],
+      },
+      tenantTargets: { ...s.tenantTargets, [tid]: targets },
+      tenantDatasets: ds
+        ? {
+            ...s.tenantDatasets,
+            [tid]: {
+              ...ds,
+              kpis: {
+                ...ds.kpis,
+                receivablesOutstanding: Math.max(
+                  0,
+                  ds.kpis.receivablesOutstanding - (isRefund ? -amount : totalAllocated)
+                ),
+              },
+            },
+          }
+        : s.tenantDatasets,
+    }));
+
+    get().addToast({
+      title: `${payment.paymentNumber} recorded`,
+      description: `Invoice balances, customer ledger, and payment targets updated.`,
+      tone: 'success',
+    });
+
+    return { ok: true, payment };
+  },
+
+  /* ---------------------------------------------------------------------- */
+  /*                            Phase 7 Actions                             */
+  /* ---------------------------------------------------------------------- */
+
+  completePosSale: ({
+    storeId,
+    customerId,
+    lines,
+    orderDiscountPct,
+    applyStoreCredit,
+    paymentMethod,
+  }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const stores = get().tenantStores[tid] ?? [];
+    const customers = get().tenantCustomers[tid] ?? [];
+    const sales = get().tenantPosSales[tid] ?? [];
+    const warehouses = get().tenantWarehouses[tid] ?? [];
+    let balances = [...(get().tenantStockBalances[tid] ?? [])];
+
+    if (lines.length === 0) {
+      return { ok: false, error: 'Cart is empty. Add items before completing sale.' };
+    }
+
+    const store = stores.find((s) => s.id === storeId) ?? stores[0];
+    const cust = customerId ? customers.find((c) => c.id === customerId) : undefined;
+    const storeWh =
+      warehouses.find((w) => w.branchId === store?.branchId) ?? warehouses[0];
+
+    // Check available stock & deduct on-hand
+    const movements: StockMovementRecord[] = [];
+    const billNum = `POS-${tid.toUpperCase().slice(0, 2)}-${9045 + sales.length + 1}`;
+
+    for (const line of lines) {
+      const bal = balances.find(
+        (b) => b.variantId === line.variantId && b.warehouseId === storeWh?.id
+      ) ?? balances.find((b) => b.variantId === line.variantId);
+
+      if (bal) {
+        const avail = Math.max(0, bal.onHand - bal.reserved - bal.damaged);
+        if (line.quantity > avail) {
+          return {
+            ok: false,
+            error: `Insufficient unreserved stock for ${line.sku} (${avail} available).`,
+          };
+        }
+        const nextOnHand = bal.onHand - line.quantity;
+        balances = balances.map((b) =>
+          b.id === bal.id ? { ...b, onHand: nextOnHand, lastUpdated: nowLabel() } : b
+        );
+        movements.push({
+          id: `${tid}-mv-pos-${Date.now().toString(36)}-${line.sku}`,
+          reference: billNum,
+          timestamp: nowLabel(),
+          productId: line.productId,
+          productName: line.productName,
+          sku: line.sku,
+          warehouseId: bal.warehouseId,
+          warehouseName: bal.warehouseName,
+          type: 'Issue',
+          quantityDelta: -line.quantity,
+          balanceAfter: nextOnHand,
+          reason: `POS counter sale at ${store?.name ?? 'Store'}`,
+          actorName: actor?.name ?? 'Billing Staff',
+          authorizedBy: actor?.name ?? 'Billing Staff',
+        });
+      }
+    }
+
+    const adjustedLines = lines.map((l) => ({
+      ...l,
+      discountPct: Math.max(l.discountPct || 0, orderDiscountPct),
+    }));
+    const totals = computeDocumentTotals(adjustedLines);
+
+    const availCredit = cust ? get().tenantStoreCredits[tid]?.[cust.id] ?? 0 : 0;
+    const creditUsed =
+      applyStoreCredit && cust ? Math.min(availCredit, totals.grandTotal) : 0;
+    const netPayable = Math.max(0, totals.grandTotal - creditUsed);
+
+    const tenant = get().tenants[tid];
+    const posDate = getTenantTodayDate(tenant?.timezone);
+    const cashierEmp = (get().tenantEmployees[tid] ?? []).find((e) => e.id === actor?.id);
+
+    const newSale: PosSaleRecord = {
+      id: `${tid}-pos-${Date.now().toString(36)}`,
+      billNumber: billNum,
+      storeId: store?.id ?? storeId,
+      storeName: store?.name ?? 'Main Counter',
+      cashierId: actor?.id ?? 'cashier',
+      cashierName: actor?.name ?? 'Billing Staff',
+      reportingManagerId: cashierEmp?.reportingManagerId,
+      customerId: cust?.id,
+      customerName: cust?.businessName ?? 'Walk-in Customer',
+      lines: adjustedLines,
+      subtotal: totals.subtotal,
+      discountTotal: totals.discountTotal,
+      taxTotal: totals.taxTotal,
+      storeCreditApplied: creditUsed,
+      grandTotal: netPayable,
+      paymentMethod,
+      timestamp: nowLabel(),
+      date: posDate,
+      status: 'Completed',
+    };
+
+    const nextCredits = { ...(get().tenantStoreCredits[tid] ?? {}) };
+    if (cust && creditUsed > 0) {
+      nextCredits[cust.id] = Math.max(0, availCredit - creditUsed);
+    }
+
+    const products = (get().tenantProducts[tid] ?? []).map((p) => ({
+      ...p,
+      variants: p.variants.map((v) => ({
+        ...v,
+        stockOnHand: balances
+          .filter((b) => b.variantId === v.id)
+          .reduce((acc, b) => acc + b.onHand, 0),
+      })),
+    }));
+
+    // netPayable = incremental cash/card/UPI paid after storeCreditApplied (prevents double-counting Store Credit!)
+    const targets = applyTargetTransactionDelta({
+      targets: get().tenantTargets[tid] ?? [],
+      eventKey: `pos:${newSale.id}`,
+      ownerId: newSale.cashierId,
+      reportingManagerId: newSale.reportingManagerId,
+      storeId: newSale.storeId,
+      milestoneDate: newSale.date,
+      confirmedOrdersDelta: netPayable,
+      invoicedDelta: netPayable,
+      collectedPaymentsDelta: netPayable,
+      note: `POS ${newSale.billNumber} (${newSale.storeName})`,
+    });
+
+    const ds = get().tenantDatasets[tid];
+
+    set((s) => ({
+      tenantPosSales: { ...s.tenantPosSales, [tid]: [newSale, ...sales] },
+      tenantStockBalances: { ...s.tenantStockBalances, [tid]: balances },
+      tenantStockMovements: {
+        ...s.tenantStockMovements,
+        [tid]: [...movements, ...(s.tenantStockMovements[tid] ?? [])],
+      },
+      tenantProducts: { ...s.tenantProducts, [tid]: products },
+      tenantStoreCredits: { ...s.tenantStoreCredits, [tid]: nextCredits },
+      tenantTargets: { ...s.tenantTargets, [tid]: targets },
+      tenantDatasets: ds
+        ? {
+            ...s.tenantDatasets,
+            [tid]: {
+              ...ds,
+              kpis: {
+                ...ds.kpis,
+                posTodaySales: ds.kpis.posTodaySales + netPayable,
+                posTransactionsToday: ds.kpis.posTransactionsToday + 1,
+              },
+            },
+          }
+        : s.tenantDatasets,
+    }));
+
+    get().addToast({
+      title: `Sale ${billNum} completed`,
+      description: `Receipt generated • Stock updated.`,
+      tone: 'success',
+    });
+
+    return { ok: true, sale: newSale };
+  },
+
+  createReturnRequest: (params) => {
+    const tid = get().activeTenantId;
+    const returns = get().tenantReturns[tid] ?? [];
+    const products = get().tenantProducts[tid] ?? [];
+
+    let exSku: string | undefined;
+    let exProdName: string | undefined;
+    if (params.resolution === 'Exchange' && params.exchangeVariantId) {
+      const p = products.find((x) => x.variants.some((v) => v.id === params.exchangeVariantId));
+      const v = p?.variants.find((x) => x.id === params.exchangeVariantId);
+      exSku = v?.sku;
+      exProdName = p?.name;
+    }
+
+    const ret: ReturnExchangeRecord = {
+      id: `${tid}-ret-${Date.now().toString(36)}`,
+      returnNumber: `RET-${tid.toUpperCase().slice(0, 3)}-${205 + returns.length + 1}`,
+      sourceBillNumber: params.sourceBillNumber,
+      sourceSaleId: params.sourceSaleId,
+      customerId: params.customerId,
+      customerName: params.customerName,
+      variantId: params.variantId,
+      sku: params.sku,
+      productName: params.productName,
+      quantity: params.quantity,
+      unitPrice: params.unitPrice,
+      refundAmount: params.refundAmount,
+      reason: params.reason,
+      resolution: params.resolution,
+      exchangeVariantId: params.exchangeVariantId,
+      exchangeSku: exSku,
+      exchangeProductName: exProdName,
+      stockRestored: false, // Returned items stay non-sellable until inspected & accepted
+      status: 'Pending Inspection',
+      createdAt: nowLabel(),
+    };
+
+    set((s) => ({
+      tenantReturns: { ...s.tenantReturns, [tid]: [ret, ...returns] },
+      tenantPosSales: params.sourceSaleId
+        ? {
+            ...s.tenantPosSales,
+            [tid]: (s.tenantPosSales[tid] ?? []).map((ps) =>
+              ps.id === params.sourceSaleId ? { ...ps, status: 'Partially Returned' } : ps
+            ),
+          }
+        : s.tenantPosSales,
+    }));
+
+    get().addToast({
+      title: `${ret.returnNumber} created (Pending Inspection)`,
+      description: 'Returned units held as non-sellable until inspected and accepted.',
+      tone: 'info',
+    });
+
+    return ret;
+  },
+
+  inspectReturn: ({ returnId, outcome, notes }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const returns = get().tenantReturns[tid] ?? [];
+    const nextStatus =
+      outcome === 'Accepted for Restock'
+        ? 'Inspected - Accepted'
+        : outcome === 'Damaged / Non-Sellable'
+        ? 'Inspected - Damaged'
+        : 'Rejected';
+
+    set((s) => ({
+      tenantReturns: {
+        ...s.tenantReturns,
+        [tid]: returns.map((r) =>
+          r.id === returnId
+            ? {
+                ...r,
+                inspectionOutcome: outcome,
+                inspectionNotes: notes,
+                inspectedBy: actor?.name ?? 'Inspector',
+                status: nextStatus,
+              }
+            : r
+        ),
+      },
+    }));
+
+    get().addToast({
+      title: `Inspection recorded: ${outcome}`,
+      description:
+        outcome === 'Accepted for Restock'
+          ? 'Ready for final approval to restore sellable stock and issue credit.'
+          : 'Stock remains non-sellable.',
+      tone: outcome === 'Rejected' ? 'warning' : 'info',
+    });
+  },
+
+  approveReturnResolution: (returnId) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const returns = get().tenantReturns[tid] ?? [];
+    const ret = returns.find((r) => r.id === returnId);
+    if (!ret || ret.status === 'Approved & Settled' || ret.status === 'Rejected') return;
+
+    let balances = [...(get().tenantStockBalances[tid] ?? [])];
+    const movements: StockMovementRecord[] = [];
+    const creditNotes = get().tenantCreditNotes[tid] ?? [];
+    const warehouses = get().tenantWarehouses[tid] ?? [];
+    const products = get().tenantProducts[tid] ?? [];
+
+    const acceptedToRestock = ret.inspectionOutcome === 'Accepted for Restock';
+    let stockRestored = false;
+
+    const targetBal =
+      balances.find((b) => b.variantId === ret.variantId) ?? null;
+
+    if (targetBal) {
+      if (acceptedToRestock) {
+        // Restore to sellable on-hand stock ONLY after inspection acceptance
+        const nextOnHand = targetBal.onHand + ret.quantity;
+        balances = balances.map((b) =>
+          b.id === targetBal.id ? { ...b, onHand: nextOnHand, lastUpdated: nowLabel() } : b
+        );
+        stockRestored = true;
+        movements.push({
+          id: `${tid}-mv-ret-${Date.now().toString(36)}`,
+          reference: ret.returnNumber,
+          timestamp: nowLabel(),
+          productId: targetBal.productId,
+          productName: ret.productName,
+          sku: ret.sku,
+          warehouseId: targetBal.warehouseId,
+          warehouseName: targetBal.warehouseName,
+          type: 'Receipt',
+          quantityDelta: ret.quantity,
+          balanceAfter: nextOnHand,
+          reason: `Return inspected & accepted for restock (${ret.sourceBillNumber})`,
+          actorName: ret.inspectedBy ?? actor?.name ?? 'Inspector',
+          authorizedBy: actor?.name ?? 'Approver',
+        });
+      } else {
+        // Keep non-sellable in damaged column
+        const nextOnHand = targetBal.onHand + ret.quantity;
+        const nextDamaged = targetBal.damaged + ret.quantity;
+        balances = balances.map((b) =>
+          b.id === targetBal.id
+            ? { ...b, onHand: nextOnHand, damaged: nextDamaged, lastUpdated: nowLabel() }
+            : b
+        );
+        movements.push({
+          id: `${tid}-mv-ret-dmg-${Date.now().toString(36)}`,
+          reference: ret.returnNumber,
+          timestamp: nowLabel(),
+          productId: targetBal.productId,
+          productName: ret.productName,
+          sku: ret.sku,
+          warehouseId: targetBal.warehouseId,
+          warehouseName: targetBal.warehouseName,
+          type: 'Damage / Write-Off',
+          quantityDelta: 0,
+          balanceAfter: nextOnHand,
+          reason: `Return marked non-sellable damaged (${ret.sourceBillNumber})`,
+          actorName: ret.inspectedBy ?? actor?.name ?? 'Inspector',
+          authorizedBy: actor?.name ?? 'Approver',
+        });
+      }
+    }
+
+    // If Exchange, issue replacement SKU
+    if (ret.resolution === 'Exchange' && ret.exchangeVariantId) {
+      const exBal = balances.find((b) => b.variantId === ret.exchangeVariantId);
+      if (exBal && exBal.onHand - exBal.reserved - exBal.damaged >= ret.quantity) {
+        const nextExOnHand = exBal.onHand - ret.quantity;
+        balances = balances.map((b) =>
+          b.id === exBal.id ? { ...b, onHand: nextExOnHand, lastUpdated: nowLabel() } : b
+        );
+        movements.push({
+          id: `${tid}-mv-exch-${Date.now().toString(36)}`,
+          reference: ret.returnNumber,
+          timestamp: nowLabel(),
+          productId: exBal.productId,
+          productName: exBal.productName,
+          sku: exBal.sku,
+          warehouseId: exBal.warehouseId ?? warehouses[0]?.id ?? '',
+          warehouseName: exBal.warehouseName,
+          type: 'Issue',
+          quantityDelta: -ret.quantity,
+          balanceAfter: nextExOnHand,
+          reason: `Exchange replacement issued for ${ret.returnNumber}`,
+          actorName: actor?.name ?? 'Store Staff',
+          authorizedBy: actor?.name ?? 'Manager',
+        });
+      }
+    }
+
+    const cnNum = `CN-${tid.toUpperCase().slice(0, 3)}-${500 + creditNotes.length + 1}`;
+    const creditNote: CreditNoteRecord = {
+      id: `${tid}-cn-${Date.now().toString(36)}`,
+      creditNoteNumber: cnNum,
+      returnNumber: ret.returnNumber,
+      customerId: ret.customerId,
+      customerName: ret.customerName,
+      amount: ret.refundAmount,
+      resolution: ret.resolution,
+      issuedAt: nowLabel(),
+      issuedBy: actor?.name ?? 'Manager',
+    };
+
+    const nextCredits = { ...(get().tenantStoreCredits[tid] ?? {}) };
+    if (ret.resolution === 'Store Credit' && ret.customerId) {
+      nextCredits[ret.customerId] = (nextCredits[ret.customerId] ?? 0) + ret.refundAmount;
+    }
+
+    const ledgerAdd: CustomerLedgerEntry[] =
+      ret.customerId && ret.resolution !== 'Exchange'
+        ? [
+            {
+              id: `${tid}-led-cn-${Date.now().toString(36)}`,
+              customerId: ret.customerId,
+              customerName: ret.customerName,
+              date: '2026-12-10',
+              type: 'Credit Note',
+              reference: cnNum,
+              debit: 0,
+              credit: ret.refundAmount,
+              notes: `${ret.resolution} issued for ${ret.returnNumber}`,
+            },
+          ]
+        : [];
+
+    const nextProducts = products.map((p) => ({
+      ...p,
+      variants: p.variants.map((v) => ({
+        ...v,
+        stockOnHand: balances
+          .filter((b) => b.variantId === v.id)
+          .reduce((acc, b) => acc + b.onHand, 0),
+      })),
+    }));
+
+    const tenant = get().tenants[tid];
+    const approvedDate = getTenantTodayDate(tenant?.timezone);
+    const sourceSale = (get().tenantPosSales[tid] ?? []).find(
+      (p) => p.id === ret.sourceSaleId || p.billNumber === ret.sourceBillNumber
+    );
+    const sourceInvoice = (get().tenantInvoices[tid] ?? []).find(
+      (inv) => inv.invoiceNumber === ret.sourceBillNumber
+    );
+    const retOwnerId = sourceSale?.cashierId ?? sourceInvoice?.ownerId;
+    const retOwnerEmp = retOwnerId
+      ? (get().tenantEmployees[tid] ?? []).find((e) => e.id === retOwnerId)
+      : undefined;
+    const retMgrSnap =
+      sourceSale?.reportingManagerId ??
+      sourceInvoice?.reportingManagerId ??
+      retOwnerEmp?.reportingManagerId;
+    const retStoreSnap = sourceSale?.storeId ?? sourceInvoice?.storeId ?? retOwnerEmp?.storeId;
+
+    // Basis-specific deductions/adjustments on return/exchange approval date:
+    // - Refund: deducts all 3 bases
+    // - Store Credit: deducts Confirmed Orders & Invoiced Value (not Collected Payments)
+    // - Exchange: adjusts by net difference (replacementValue - returnedValue)
+    let deductOrderInv = 0;
+    let deductCollected = 0;
+    if (ret.resolution === 'Exchange') {
+      const exVariant = ret.exchangeVariantId
+        ? products.flatMap((p) => p.variants).find((v) => v.id === ret.exchangeVariantId)
+        : undefined;
+      const replacementValue = exVariant
+        ? exVariant.sellingPrice * ret.quantity
+        : ret.refundAmount;
+      const netExchangeDelta = replacementValue - ret.refundAmount;
+      deductOrderInv = netExchangeDelta;
+      deductCollected = netExchangeDelta;
+    } else {
+      deductOrderInv = -ret.refundAmount;
+      deductCollected = ret.resolution === 'Refund' ? -ret.refundAmount : 0;
+    }
+    const nextTargets =
+      deductOrderInv !== 0 || deductCollected !== 0
+        ? applyTargetTransactionDelta({
+            targets: get().tenantTargets[tid] ?? [],
+            eventKey: `return:${ret.id}`,
+            ownerId: retOwnerId,
+            reportingManagerId: retMgrSnap,
+            storeId: retStoreSnap,
+            milestoneDate: approvedDate,
+            confirmedOrdersDelta: deductOrderInv,
+            invoicedDelta: deductOrderInv,
+            collectedPaymentsDelta: deductCollected,
+            note: `Return ${ret.returnNumber} (${ret.resolution})`,
+          })
+        : get().tenantTargets[tid] ?? [];
+
+    set((s) => ({
+      tenantStockBalances: { ...s.tenantStockBalances, [tid]: balances },
+      tenantStockMovements: {
+        ...s.tenantStockMovements,
+        [tid]: [...movements, ...(s.tenantStockMovements[tid] ?? [])],
+      },
+      tenantProducts: { ...s.tenantProducts, [tid]: nextProducts },
+      tenantCreditNotes: { ...s.tenantCreditNotes, [tid]: [creditNote, ...creditNotes] },
+      tenantStoreCredits: { ...s.tenantStoreCredits, [tid]: nextCredits },
+      tenantTargets: { ...s.tenantTargets, [tid]: nextTargets },
+      tenantLedgerEntries: {
+        ...s.tenantLedgerEntries,
+        [tid]: [...(s.tenantLedgerEntries[tid] ?? []), ...ledgerAdd],
+      },
+      tenantReturns: {
+        ...s.tenantReturns,
+        [tid]: returns.map((r) =>
+          r.id === returnId
+            ? {
+                ...r,
+                approvedDate,
+                approvedBy: actor?.name ?? 'Manager',
+                creditNoteNumber: cnNum,
+                stockRestored,
+                status: 'Approved & Settled',
+              }
+            : r
+        ),
+      },
+    }));
+
+    get().addToast({
+      title: `${ret.returnNumber} approved • ${cnNum} issued`,
+      description: stockRestored
+        ? `Sellable stock restored (+${ret.quantity} ${ret.sku}).`
+        : 'Settlement completed (stock kept non-sellable).',
+      tone: 'success',
+    });
+  },
+
+  submitDailyClosing: ({ storeId, openingFloat, countedCash, notes }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const stores = get().tenantStores[tid] ?? [];
+    const sales = (get().tenantPosSales[tid] ?? []).filter(
+      (s) => s.storeId === storeId && s.date === '2026-12-10'
+    );
+    const returnsToday = get().tenantReturns[tid] ?? [];
+    const closings = get().tenantDailyClosings[tid] ?? [];
+    const store = stores.find((s) => s.id === storeId) ?? stores[0];
+
+    const cashTotal = sales
+      .filter((s) => s.paymentMethod === 'Cash')
+      .reduce((acc, s) => acc + s.grandTotal, 0);
+    const cardTotal = sales
+      .filter((s) => s.paymentMethod === 'Card')
+      .reduce((acc, s) => acc + s.grandTotal, 0);
+    const upiTotal = sales
+      .filter((s) => s.paymentMethod === 'UPI')
+      .reduce((acc, s) => acc + s.grandTotal, 0);
+    const otherTotal = sales
+      .filter((s) => s.paymentMethod !== 'Cash' && s.paymentMethod !== 'Card' && s.paymentMethod !== 'UPI')
+      .reduce((acc, s) => acc + s.grandTotal, 0);
+    const grossSales = cashTotal + cardTotal + upiTotal + otherTotal;
+    const refundsTotal = returnsToday
+      .filter((r) => r.status === 'Approved & Settled' && r.resolution === 'Refund')
+      .reduce((acc, r) => acc + r.refundAmount, 0);
+
+    const expectedCash = openingFloat + cashTotal - refundsTotal;
+    const variance = countedCash - expectedCash;
+
+    const closing: DailyClosingRecord = {
+      id: `${tid}-dc-${Date.now().toString(36)}`,
+      closingNumber: `CLS-${tid.toUpperCase().slice(0, 2)}-20261210-${closings.length + 1}`,
+      storeId: store?.id ?? storeId,
+      storeName: store?.name ?? 'Store Counter',
+      date: '2026-12-10',
+      cashierName: actor?.name ?? 'Billing Staff',
+      transactionsCount: sales.length,
+      cashTotal,
+      cardTotal,
+      upiTotal,
+      otherTotal,
+      grossSales,
+      refundsTotal,
+      openingFloat,
+      expectedCash,
+      countedCash,
+      variance,
+      notes: notes || 'End-of-day shift reconciliation',
+      status: 'Submitted',
+      closedAt: nowLabel(),
+    };
+
+    set((s) => ({
+      tenantDailyClosings: { ...s.tenantDailyClosings, [tid]: [closing, ...closings] },
+    }));
+
+    get().addToast({
+      title: `Daily closing ${closing.closingNumber} submitted`,
+      description: variance === 0 ? 'Cash drawer balanced cleanly.' : `Cash variance recorded: ${variance}.`,
+      tone: variance === 0 ? 'success' : 'warning',
+    });
+
+    return closing;
+  },
+
+  /* ---------------------------------------------------------------------- */
+  /*                            Phase 8 Actions                             */
+  /* ---------------------------------------------------------------------- */
+
+  logTenantAudit: (entry) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const fullEntry: TenantAuditLogEntry = {
+      ...entry,
+      id: `${tid}-aud-${Date.now().toString(36)}`,
+      timestamp: nowLabel(),
+      userName: actor?.name ?? 'User',
+      userRole: actor?.roleLabel ?? 'Staff',
+    };
+    set((s) => ({
+      tenantAuditLogs: {
+        ...s.tenantAuditLogs,
+        [tid]: [fullEntry, ...(s.tenantAuditLogs[tid] ?? [])],
+      },
+    }));
+  },
+
+  updateTenantExtendedSettings: (updates, localeUpdates) => {
+    const tid = get().activeTenantId;
+    const existingExt = get().tenantExtendedSettings[tid];
+    const existingTenant = get().tenants[tid];
+    set((s) => ({
+      tenantExtendedSettings: {
+        ...s.tenantExtendedSettings,
+        [tid]: { ...existingExt, ...updates },
+      },
+      tenants:
+        localeUpdates && existingTenant
+          ? { ...s.tenants, [tid]: { ...existingTenant, ...localeUpdates } }
+          : s.tenants,
+    }));
+    get().logTenantAudit({
+      action: 'Updated Company Settings',
+      module: 'Company Settings',
+      recordRef: existingTenant?.code ?? tid,
+      outcome: 'Success',
+      changeSummary: 'Saved tax, numbering, approval, or security preferences',
+    });
+    get().addToast({ title: 'Company settings saved', tone: 'success' });
+  },
+
+  requestSubscriptionChange: (requestedPlan, note) => {
+    const tid = get().activeTenantId;
+    const tenant = get().tenants[tid];
+    const actor = get().currentUser;
+    if (!tenant) return;
+
+    set((s) => ({
+      platformAuditLog: [
+        {
+          id: `pa-${Date.now()}`,
+          actor: `${actor?.name ?? 'Tenant Admin'} (${tenant.name})`,
+          action: `Requested plan change to ${requestedPlan}${note ? `: ${note}` : ''}`,
+          targetTenant: tenant.name,
+          category: 'Subscription',
+          timestamp: nowLabel(),
+          outcome: 'Approved',
+        },
+        ...s.platformAuditLog,
+      ],
+    }));
+
+    get().logTenantAudit({
+      action: 'Submitted Subscription Upgrade/Support Request',
+      module: 'Subscription',
+      recordRef: requestedPlan,
+      outcome: 'Success',
+      changeSummary: note || `Requested transition to ${requestedPlan} tier`,
+    });
+    get().addToast({
+      title: `Subscription request sent (${requestedPlan})`,
+      description: 'Logged for Resonira Platform Operations review.',
+      tone: 'success',
+    });
+  },
+
+  togglePlatformCompanyStatus: (companyId) => {
+    const actor = get().currentUser;
+    const target = get().platformCompanies.find((c) => c.id === companyId);
+    if (!target) return;
+    const nextStatus = target.status === 'Suspended' ? 'Active' : 'Suspended';
+
+    set((s) => ({
+      platformCompanies: s.platformCompanies.map((c) =>
+        c.id === companyId ? { ...c, status: nextStatus } : c
+      ),
+      tenants: s.tenants[companyId]
+        ? {
+            ...s.tenants,
+            [companyId]: {
+              ...s.tenants[companyId],
+              subscriptionStatus: nextStatus === 'Suspended' ? 'Expiring Soon' : 'Active',
+            },
+          }
+        : s.tenants,
+      platformAuditLog: [
+        {
+          id: `pa-${Date.now()}`,
+          actor: actor?.name ?? 'Platform Super Admin',
+          action: `${nextStatus === 'Suspended' ? 'Suspended' : 'Reactivated'} tenant workspace`,
+          targetTenant: target.name,
+          category: 'Security',
+          timestamp: nowLabel(),
+          outcome: 'Completed',
+        },
+        ...s.platformAuditLog,
+      ],
+    }));
+
+    get().addToast({
+      title: `${target.name} ${nextStatus === 'Suspended' ? 'suspended' : 'reactivated'}`,
+      tone: nextStatus === 'Suspended' ? 'warning' : 'success',
+    });
+  },
+
+  updateCompanySubscriptionPlan: (companyId, plan) => {
+    const actor = get().currentUser;
+    const target = get().platformCompanies.find((c) => c.id === companyId);
+    const planDef = get().platformPlans.find((p) => p.id === plan);
+    if (!target || !planDef) return;
+
+    const mappedTenantPlan: TenantConfig['plan'] =
+      plan === 'Starter' ? 'Growth' : plan;
+
+    set((s) => ({
+      platformCompanies: s.platformCompanies.map((c) =>
+        c.id === companyId ? { ...c, plan, seatLimit: planDef.seatLimit } : c
+      ),
+      tenants: s.tenants[companyId]
+        ? {
+            ...s.tenants,
+            [companyId]: {
+              ...s.tenants[companyId],
+              plan: mappedTenantPlan,
+              seatsLimit: planDef.seatLimit,
+              storageLimitGb: planDef.storageLimitGb,
+            },
+          }
+        : s.tenants,
+      platformAuditLog: [
+        {
+          id: `pa-${Date.now()}`,
+          actor: actor?.name ?? 'Platform Super Admin',
+          action: `Changed subscription tier from ${target.plan} to ${plan}`,
+          targetTenant: target.name,
+          category: 'Subscription',
+          timestamp: nowLabel(),
+          outcome: 'Completed',
+        },
+        ...s.platformAuditLog,
+      ],
+    }));
+
+    get().addToast({
+      title: `${target.name} moved to ${plan}`,
+      description: `Seat limit updated to ${planDef.seatLimit}.`,
+      tone: 'success',
+    });
+  },
+
+  updatePlatformPlanDef: (plan) => {
+    const actor = get().currentUser;
+    set((s) => ({
+      platformPlans: s.platformPlans.map((p) => (p.id === plan.id ? plan : p)),
+      platformAuditLog: [
+        {
+          id: `pa-${Date.now()}`,
+          actor: actor?.name ?? 'Platform Super Admin',
+          action: `Updated ${plan.id} plan limits (${plan.seatLimit} seats, ${plan.storageLimitGb} GB)`,
+          targetTenant: 'Global Plan Policy',
+          category: 'Plan Policy',
+          timestamp: nowLabel(),
+          outcome: 'Completed',
+        },
+        ...s.platformAuditLog,
+      ],
+    }));
+    get().addToast({ title: `${plan.id} plan limits updated`, tone: 'success' });
+  },
+
+  addPlatformAdmin: (admin) => {
+    const actor = get().currentUser;
+    const newAdm: PlatformAdminUser = {
+      ...admin,
+      id: `pa-u-${Date.now().toString(36)}`,
+      lastLogin: 'Invited',
+    };
+    set((s) => ({
+      platformAdmins: [newAdm, ...s.platformAdmins],
+      platformAuditLog: [
+        {
+          id: `pa-${Date.now()}`,
+          actor: actor?.name ?? 'Platform Super Admin',
+          action: `Added platform operator ${newAdm.name} (${newAdm.role})`,
+          targetTenant: 'Resonira Platform',
+          category: 'Security',
+          timestamp: nowLabel(),
+          outcome: 'Completed',
+        },
+        ...s.platformAuditLog,
+      ],
+    }));
+    get().addToast({ title: `Platform admin ${newAdm.name} added`, tone: 'success' });
+  },
+
+  togglePlatformAdminStatus: (adminId) => {
+    set((s) => ({
+      platformAdmins: s.platformAdmins.map((a) =>
+        a.id === adminId
+          ? { ...a, status: a.status === 'Active' ? 'Inactive' : 'Active' }
+          : a
+      ),
+    }));
+    get().addToast({ title: 'Platform admin status updated', tone: 'info' });
+  },
+
+  createSupportAccessRequest: (req) => {
+    const actor = get().currentUser;
+    const newReq: SupportAccessRequest = {
+      ...req,
+      id: `sar-${Date.now().toString().slice(-4)}`,
+      status: 'Pending Approval',
+      expiresAt: 'Awaiting tenant grant',
+    };
+    set((s) => ({
+      platformSupportRequests: [newReq, ...s.platformSupportRequests],
+      platformAuditLog: [
+        {
+          id: `pa-${Date.now()}`,
+          actor: actor?.name ?? 'Platform Super Admin',
+          action: `Requested ${req.durationMinutes}m audited support access (${req.reason})`,
+          targetTenant: req.tenantName,
+          category: 'Support Access',
+          timestamp: nowLabel(),
+          outcome: 'Flagged',
+        },
+        ...s.platformAuditLog,
+      ],
+    }));
+    get().addToast({
+      title: `Support access request logged for ${req.tenantName}`,
+      description: `Time limit: ${req.durationMinutes}m • Requires tenant approval.`,
+      tone: 'info',
+    });
+  },
+
+  updateSupportAccessStatus: (reqId, status) => {
+    const actor = get().currentUser;
+    const target = get().platformSupportRequests.find((r) => r.id === reqId);
+    set((s) => ({
+      platformSupportRequests: s.platformSupportRequests.map((r) =>
+        r.id === reqId
+          ? {
+              ...r,
+              status,
+              expiresAt:
+                status === 'Active'
+                  ? `Active (${r.durationMinutes}m window)`
+                  : 'Session closed',
+            }
+          : r
+      ),
+      platformAuditLog: target
+        ? [
+            {
+              id: `pa-${Date.now()}`,
+              actor: actor?.name ?? 'Platform Super Admin',
+              action: `Support access session marked ${status}`,
+              targetTenant: target.tenantName,
+              category: 'Support Access',
+              timestamp: nowLabel(),
+              outcome: status === 'Active' ? 'Approved' : 'Completed',
+            },
+            ...s.platformAuditLog,
+          ]
+        : s.platformAuditLog,
+    }));
+    get().addToast({ title: `Support access ${status}`, tone: 'success' });
+  },
+
+  updatePlatformSettings: (updates) => {
+    set({ platformSettings: updates });
+    get().addToast({ title: 'Platform settings saved', tone: 'success' });
+  },
+    }),
+    {
+      name: 'resonira-erp-prototype-v2',
+      storage: createJSONStorage(() => localStorage),
+      partialize: (state) => {
+        const {
+          toasts: _toasts,
+          commandSearchOpen: _cmd,
+          notificationsDrawerOpen: _notif,
+          mobileMenuOpen: _mob,
+          ...persisted
+        } = state;
+        return persisted;
+      },
+      merge: (persistedState, currentState) => {
+        const merged = {
+          ...currentState,
+          ...(persistedState as Partial<AppState>),
+        };
+        const hasLegacyAttrs = Object.values(merged.tenantAttributes ?? {}).some((arr) =>
+          arr.some((a) => !a.categoryId)
+        );
+        if (hasLegacyAttrs) {
+          merged.tenantAttributes = INITIAL_ATTRIBUTES;
+        }
+        if (merged.tenantCustomers) {
+          const normalizedCustomers: Record<string, CustomerRecord[]> = {};
+          for (const [tid, list] of Object.entries(merged.tenantCustomers)) {
+            normalizedCustomers[tid] = (list ?? []).map((c) =>
+              (c.status as string) === 'Lead' ? { ...c, status: 'Active' } : c
+            );
+          }
+          merged.tenantCustomers = normalizedCustomers;
+        }
+        // Sync updated Store Sales Executive template & explicit Leads grants for existing localStorage sessions
+        if (merged.tenantRoleTemplates) {
+          const nextTemplates: Record<string, RoleTemplate[]> = {};
+          for (const [tid, list] of Object.entries(merged.tenantRoleTemplates)) {
+            const freshList = currentState.tenantRoleTemplates[tid] ?? [];
+            const freshStoreExec = freshList.find((t) => t.id === 'tpl-store-sales-exec');
+            nextTemplates[tid] = (list ?? []).map((t) =>
+              t.id === 'tpl-store-sales-exec' &&
+              freshStoreExec &&
+              !t.profile.modules.pos_billing
+                ? freshStoreExec
+                : t
+            );
+          }
+          merged.tenantRoleTemplates = nextTemplates;
+        }
+        if (merged.tenantEmployees) {
+          const nextEmployees: Record<string, EmployeeRecord[]> = {};
+          for (const [tid, list] of Object.entries(merged.tenantEmployees)) {
+            const freshUsers = currentState.tenantEmployees[tid] ?? [];
+            nextEmployees[tid] = (list ?? []).map((u) => {
+              const fresh = freshUsers.find((f) => f.id === u.id);
+              if (fresh?.permissions.modules.leads && !u.permissions.modules.leads) {
+                return {
+                  ...u,
+                  permissions: {
+                    ...u.permissions,
+                    modules: {
+                      ...u.permissions.modules,
+                      leads: fresh.permissions.modules.leads,
+                    },
+                  },
+                };
+              }
+              return u;
+            });
+          }
+          merged.tenantEmployees = nextEmployees;
+          if (merged.currentUser && merged.currentUser.environment === 'tenant') {
+            const refreshed = (nextEmployees[merged.activeTenantId] ?? []).find(
+              (u) => u.id === merged.currentUser?.id
+            );
+            if (refreshed) merged.currentUser = refreshed;
+          }
+        }
+        if (!merged.tenantTeams) {
+          merged.tenantTeams = { alpha: [], beta: [], gamma: [] };
+        }
+        // Backward-compatible Sales Targets migration (preserve existing records, flag invalid legacy rows)
+        if (merged.tenantTargets) {
+          const nextTargetsByTenant: Record<string, SalesTargetRecord[]> = {};
+          for (const [tid, list] of Object.entries(merged.tenantTargets)) {
+            const emps = merged.tenantEmployees?.[tid] ?? [];
+            nextTargetsByTenant[tid] = (list ?? []).map((t) => {
+              const isValidLegacy = Boolean(
+                t.id &&
+                  t.entityId &&
+                  t.periodType &&
+                  t.periodLabel &&
+                  typeof t.targetAmount === 'number' &&
+                  t.targetAmount > 0
+              );
+              const emp =
+                t.entityType === 'employee'
+                  ? emps.find((e) => e.id === t.entityId)
+                  : undefined;
+              const defaultFrom =
+                t.periodType === 'Daily' ? t.periodLabel : `${t.periodLabel}-01`;
+              const defaultTo =
+                t.periodType === 'Daily' ? t.periodLabel : `${t.periodLabel}-31`;
+              return {
+                ...t,
+                reportingManagerId: t.reportingManagerId ?? emp?.reportingManagerId,
+                storeId: t.storeId ?? (t.entityType === 'store' ? t.entityId : emp?.storeId),
+                effectiveFrom: t.effectiveFrom ?? defaultFrom,
+                effectiveTo: t.effectiveTo ?? defaultTo,
+                status:
+                  t.status ?? (isValidLegacy ? 'Approved' : 'Draft'),
+                validationNote:
+                  !t.status && !isValidLegacy
+                    ? 'Incomplete legacy target record — review before activating'
+                    : t.validationNote,
+              };
+            });
+          }
+          merged.tenantTargets = nextTargetsByTenant;
+        }
+        return merged;
+      },
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        if (state.environment === 'tenant') {
+          applyTenantCssVariables(state.tenants[state.activeTenantId] ?? null);
+        }
+      },
+    }
+  )
+);

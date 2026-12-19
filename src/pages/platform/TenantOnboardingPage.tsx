@@ -1,0 +1,585 @@
+import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  Check,
+  CheckCircle2,
+  CreditCard,
+  Palette,
+  Rocket,
+  ShieldCheck,
+  UserPlus,
+} from 'lucide-react';
+import { useAppStore } from '@/store/useAppStore';
+import { TenantConfig, TenantTheme } from '@/types/erp';
+import { TenantLogoMark, cn } from '@/components/branding/Logos';
+import {
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  PageHeader,
+  StatusPill,
+} from '@/components/ui/primitives';
+
+const ACCENT_PRESETS: Array<{ name: string; theme: TenantTheme }> = [
+  {
+    name: 'Enterprise Indigo',
+    theme: { accent: '#4F46E5', accentHover: '#4338CA', accentSoft: '#EEF2FF', accentBorder: '#C7D2FE', accentFg: '#3730A3' },
+  },
+  {
+    name: 'Executive Teal',
+    theme: { accent: '#0D9488', accentHover: '#0F766E', accentSoft: '#F0FDFA', accentBorder: '#99F6E4', accentFg: '#115E59' },
+  },
+  {
+    name: 'Royal Violet',
+    theme: { accent: '#7C3AED', accentHover: '#6D28D9', accentSoft: '#F5F3FF', accentBorder: '#DDD6FE', accentFg: '#5B21B6' },
+  },
+  {
+    name: 'Cobalt Blue',
+    theme: { accent: '#2563EB', accentHover: '#1D4ED8', accentSoft: '#EFF6FF', accentBorder: '#BFDBFE', accentFg: '#1E40AF' },
+  },
+  {
+    name: 'Emerald Slate',
+    theme: { accent: '#059669', accentHover: '#047857', accentSoft: '#ECFDF5', accentBorder: '#A7F3D0', accentFg: '#065F46' },
+  },
+];
+
+const CURRENCY_OPTIONS = [
+  { code: 'USD', symbol: '$', label: 'USD ($) — US Dollar' },
+  { code: 'INR', symbol: '₹', label: 'INR (₹) — Indian Rupee' },
+  { code: 'EUR', symbol: '€', label: 'EUR (€) — Euro' },
+  { code: 'GBP', symbol: '£', label: 'GBP (£) — British Pound' },
+];
+
+const PLANS: Array<{
+  id: 'Enterprise' | 'Scale' | 'Growth' | 'Starter';
+  seats: number;
+  storageGb: number;
+  summary: string;
+}> = [
+  { id: 'Starter', seats: 25, storageGb: 15, summary: 'Core CRM, Catalogue, Inventory & Billing' },
+  { id: 'Growth', seats: 50, storageGb: 35, summary: 'Adds Field Visits, Sales Targets & Multi-Store POS' },
+  { id: 'Scale', seats: 100, storageGb: 75, summary: 'Adds Multi-Branch Delegation & Advanced Analytics' },
+  { id: 'Enterprise', seats: 250, storageGb: 200, summary: 'Unlimited workflows, full audit trail & priority SLA' },
+];
+
+const STEPS = [
+  { num: 1, label: 'Company Details', icon: Building2 },
+  { num: 2, label: 'White-Label Branding', icon: Palette },
+  { num: 3, label: 'Plan & Limits', icon: CreditCard },
+  { num: 4, label: 'Company Super Admin', icon: UserPlus },
+  { num: 5, label: 'Review & Activate', icon: CheckCircle2 },
+];
+
+export const TenantOnboardingPage: React.FC = () => {
+  const navigate = useNavigate();
+  const onboardNewTenant = useAppStore((s) => s.onboardNewTenant);
+  const loginAsDemoRole = useAppStore((s) => s.loginAsDemoRole);
+  const addToast = useAppStore((s) => s.addToast);
+
+  const [step, setStep] = useState(1);
+  const [activatedResult, setActivatedResult] = useState<{
+    tenantId: string;
+    adminUsername: string;
+  } | null>(null);
+
+  const [form, setForm] = useState({
+    name: 'Company Delta',
+    legalName: 'Delta Commercial Enterprises Ltd.',
+    code: 'DELTA-CORP',
+    sectorDescriptor: 'Multi-Site Wholesale & Field Distribution',
+    region: 'US-West',
+    currency: 'USD',
+    currencySymbol: '$',
+    timezone: 'America/Los_Angeles (PST)',
+    dateFormat: 'MMM DD, YYYY',
+    hqBranchName: 'San Francisco HQ',
+    hqCity: 'San Francisco',
+    logoVariant: 'hex' as TenantConfig['logoVariant'],
+    theme: ACCENT_PRESETS[3].theme,
+    plan: 'Scale' as 'Enterprise' | 'Scale' | 'Growth' | 'Starter',
+    seatsLimit: 100,
+    storageLimitGb: 75,
+    superAdminName: 'Morgan Reid',
+    superAdminEmail: 'morgan.reid@companydelta.com',
+    superAdminUsername: 'morgan.r',
+    superAdminCode: 'DLT-001',
+  });
+
+  const validateStep = (s: number): boolean => {
+    if (s === 1 && (!form.name.trim() || !form.code.trim())) {
+      addToast({ title: 'Company name and workspace code are required', tone: 'error' });
+      return false;
+    }
+    if (s === 4 && (!form.superAdminName.trim() || !form.superAdminEmail.trim() || !form.superAdminUsername.trim())) {
+      addToast({ title: 'Complete initial Company Super Admin details', tone: 'error' });
+      return false;
+    }
+    return true;
+  };
+
+  const handleNext = () => {
+    if (!validateStep(step)) return;
+    setStep((s) => Math.min(5, s + 1));
+  };
+
+  const handleActivate = () => {
+    const res = onboardNewTenant(form);
+    setActivatedResult(res);
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'Resonira Platform Console', to: '/platform/dashboard' },
+          { label: 'Tenant Onboarding' },
+        ]}
+        title="Guided Tenant Onboarding"
+        description="Provision an isolated white-label company workspace, assign its subscription tier, and create its initial Company Super Admin."
+        onNavigate={(to) => navigate(to)}
+        actions={
+          <Button variant="outline" size="sm" onClick={() => navigate('/platform/dashboard')}>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Platform Dashboard
+          </Button>
+        }
+      />
+
+      {activatedResult ? (
+        <Card className="max-w-2xl mx-auto border-emerald-200">
+          <CardContent className="p-8 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto">
+              <Rocket className="w-6 h-6" />
+            </div>
+            <div>
+              <StatusPill tone="success">Workspace Active</StatusPill>
+              <h2 className="text-xl font-bold text-slate-900 mt-3">{form.name} is ready</h2>
+              <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                Workspace <strong className="text-slate-800">{form.code.toUpperCase()}</strong> has been provisioned with isolated state, branding, and initial Company Super Admin{' '}
+                <strong className="text-slate-800">{form.superAdminName}</strong> ({activatedResult.adminUsername}).
+              </p>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-left text-xs grid grid-cols-2 gap-3 max-w-md mx-auto">
+              <div>
+                <p className="text-slate-500">Workspace Code</p>
+                <p className="font-mono font-bold text-slate-900">{form.code.toUpperCase()}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Plan & Seats</p>
+                <p className="font-semibold text-slate-900">{form.plan} ({form.seatsLimit} seats)</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Super Admin Login</p>
+                <p className="font-mono font-semibold text-slate-900">{activatedResult.adminUsername}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Currency / Region</p>
+                <p className="font-semibold text-slate-900">{form.currency} • {form.region}</p>
+              </div>
+            </div>
+            <div className="pt-2 flex items-center justify-center gap-3 flex-wrap">
+              <Button
+                onClick={() => {
+                  loginAsDemoRole('company_super_admin', activatedResult.tenantId);
+                  navigate('/dashboard');
+                }}
+              >
+                Launch {form.name} as Super Admin
+                <ArrowRight className="w-4 h-4" />
+              </Button>
+              <Button variant="outline" onClick={() => navigate('/platform/dashboard')}>
+                Return to Platform Console
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Stepper Sidebar */}
+          <Card className="lg:col-span-4">
+            <CardHeader>
+              <div>
+                <CardTitle>Provisioning Steps</CardTitle>
+                <CardDescription>Complete all 5 steps to activate tenant</CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              {STEPS.map((st) => {
+                const Icon = st.icon;
+                const done = step > st.num;
+                const current = step === st.num;
+                return (
+                  <button
+                    key={st.num}
+                    type="button"
+                    onClick={() => st.num < step && setStep(st.num)}
+                    className={cn(
+                      'w-full flex items-center gap-3 p-3 rounded-xl border text-left transition-all',
+                      current
+                        ? 'bg-accent-soft border-accent-border text-accent-fg'
+                        : done
+                        ? 'bg-emerald-50/50 border-emerald-200/70 text-emerald-800'
+                        : 'bg-white border-slate-200 text-slate-500'
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0',
+                        current
+                          ? 'bg-accent text-white'
+                          : done
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-100 text-slate-500'
+                      )}
+                    >
+                      {done ? <Check className="w-3.5 h-3.5" /> : <Icon className="w-3.5 h-3.5" />}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] uppercase tracking-wider font-semibold opacity-75">
+                        Step {st.num}
+                      </p>
+                      <p className="text-xs font-semibold truncate">{st.label}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </CardContent>
+          </Card>
+
+          {/* Active Step Card */}
+          <Card className="lg:col-span-8">
+            <CardHeader>
+              <div>
+                <CardTitle>{STEPS[step - 1].label}</CardTitle>
+                <CardDescription>Step {step} of 5 • Tenant workspace provisioning</CardDescription>
+              </div>
+              <StatusPill tone="info" hideIcon>
+                Platform Isolated
+              </StatusPill>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              {step === 1 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Company Display Name *
+                    </label>
+                    <input
+                      type="text"
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Workspace Code *
+                    </label>
+                    <input
+                      type="text"
+                      value={form.code}
+                      onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-mono uppercase"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Legal Entity Name
+                    </label>
+                    <input
+                      type="text"
+                      value={form.legalName}
+                      onChange={(e) => setForm({ ...form, legalName: e.target.value })}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Primary Currency
+                    </label>
+                    <select
+                      value={form.currency}
+                      onChange={(e) => {
+                        const c = CURRENCY_OPTIONS.find((x) => x.code === e.target.value);
+                        setForm({
+                          ...form,
+                          currency: e.target.value,
+                          currencySymbol: c?.symbol ?? '$',
+                        });
+                      }}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white"
+                    >
+                      {CURRENCY_OPTIONS.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      HQ Branch & City
+                    </label>
+                    <input
+                      type="text"
+                      value={form.hqBranchName}
+                      onChange={(e) => setForm({ ...form, hqBranchName: e.target.value })}
+                      className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {step === 2 && (
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {(['hex', 'prism', 'orbit'] as const).map((variant) => (
+                      <button
+                        key={variant}
+                        type="button"
+                        onClick={() => setForm({ ...form, logoVariant: variant })}
+                        className={cn(
+                          'p-4 rounded-xl border flex items-center gap-3 transition-all',
+                          form.logoVariant === variant
+                            ? 'border-accent bg-accent-soft/40 ring-1 ring-accent'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        )}
+                      >
+                        <TenantLogoMark
+                          tenant={{ name: form.name, logoVariant: variant, theme: form.theme }}
+                          size={36}
+                        />
+                        <div className="text-left">
+                          <p className="text-xs font-semibold text-slate-900 capitalize">{variant} Mark</p>
+                          <p className="text-[13px] text-slate-600">Vector emblem</p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-2">
+                      Workspace Accent Palette
+                    </label>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                      {ACCENT_PRESETS.map((preset) => {
+                        const selected = form.theme.accent === preset.theme.accent;
+                        return (
+                          <button
+                            key={preset.name}
+                            type="button"
+                            onClick={() => setForm({ ...form, theme: preset.theme })}
+                            className={cn(
+                              'p-2.5 rounded-xl border text-left transition-all',
+                              selected ? 'border-slate-900 ring-1 ring-slate-900' : 'border-slate-200'
+                            )}
+                          >
+                            <span
+                              className="block w-full h-5 rounded-md mb-1.5"
+                              style={{ backgroundColor: preset.theme.accent }}
+                            />
+                            <span className="text-[11px] font-medium text-slate-700 block truncate">
+                              {preset.name}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Live White-Label Shell Preview */}
+                  <div className="rounded-xl border border-slate-200 overflow-hidden">
+                    <div className="bg-navy-900 px-4 py-3 flex items-center justify-between text-white">
+                      <div className="flex items-center gap-2.5">
+                        <TenantLogoMark
+                          tenant={{ name: form.name, logoVariant: form.logoVariant, theme: form.theme }}
+                          size={28}
+                        />
+                        <div>
+                          <p className="text-xs font-bold">{form.name}</p>
+                          <p className="text-[10px] text-slate-400">{form.code}</p>
+                        </div>
+                      </div>
+                      <span
+                        className="px-2.5 py-1 rounded-md text-[11px] font-semibold text-white"
+                        style={{ backgroundColor: form.theme.accent }}
+                      >
+                        Active Nav State
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {step === 3 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {PLANS.map((p) => {
+                    const selected = form.plan === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            plan: p.id,
+                            seatsLimit: p.seats,
+                            storageLimitGb: p.storageGb,
+                          })
+                        }
+                        className={cn(
+                          'p-4 rounded-xl border text-left transition-all',
+                          selected
+                            ? 'border-accent bg-accent-soft/45 ring-1 ring-accent'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        )}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-bold text-slate-900">{p.id}</span>
+                          <StatusPill tone={selected ? 'accent' : 'neutral'} hideIcon>
+                            {p.seats} seats
+                          </StatusPill>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1.5">{p.summary}</p>
+                        <p className="text-[13px] text-slate-600 mt-2">
+                          Includes {p.storageGb} GB workspace storage
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {step === 4 && (
+                <div className="space-y-4">
+                  <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-900 flex items-start gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                    <span>
+                      The initial <strong>Company Super Admin</strong> receives owner-level authority inside {form.name} to configure branding, create Company Admins, and manage employees.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Full Name *
+                      </label>
+                      <input
+                        type="text"
+                        value={form.superAdminName}
+                        onChange={(e) => setForm({ ...form, superAdminName: e.target.value })}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Employee Code
+                      </label>
+                      <input
+                        type="text"
+                        value={form.superAdminCode}
+                        onChange={(e) => setForm({ ...form, superAdminCode: e.target.value })}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Work Email *
+                      </label>
+                      <input
+                        type="email"
+                        value={form.superAdminEmail}
+                        onChange={(e) => setForm({ ...form, superAdminEmail: e.target.value })}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Login Username *
+                      </label>
+                      <input
+                        type="text"
+                        value={form.superAdminUsername}
+                        onChange={(e) => setForm({ ...form, superAdminUsername: e.target.value })}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {step === 5 && (
+                <div className="space-y-4 text-sm">
+                  <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center gap-3.5">
+                    <TenantLogoMark
+                      tenant={{ name: form.name, logoVariant: form.logoVariant, theme: form.theme }}
+                      size={44}
+                    />
+                    <div>
+                      <p className="text-base font-bold text-slate-900">{form.name}</p>
+                      <p className="text-slate-500">
+                        {form.legalName} • {form.code}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div className="p-3 rounded-xl border border-slate-200">
+                      <p className="text-slate-500">Plan Tier</p>
+                      <p className="font-bold text-slate-900 mt-0.5">{form.plan}</p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-slate-200">
+                      <p className="text-slate-500">Seat / Storage</p>
+                      <p className="font-bold text-slate-900 mt-0.5">
+                        {form.seatsLimit} seats • {form.storageLimitGb} GB
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-slate-200">
+                      <p className="text-slate-500">Currency & HQ</p>
+                      <p className="font-bold text-slate-900 mt-0.5">
+                        {form.currency} • {form.hqBranchName}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-xl border border-slate-200 col-span-2 sm:col-span-3">
+                      <p className="text-slate-500">Initial Company Super Admin</p>
+                      <p className="font-bold text-slate-900 mt-0.5">
+                        {form.superAdminName} ({form.superAdminUsername} • {form.superAdminEmail})
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+                <Button
+                  variant="outline"
+                  disabled={step === 1}
+                  onClick={() => setStep((s) => Math.max(1, s - 1))}
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Previous
+                </Button>
+
+                {step < 5 ? (
+                  <Button onClick={handleNext}>
+                    Continue
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                ) : (
+                  <Button onClick={handleActivate}>
+                    <Rocket className="w-3.5 h-3.5" />
+                    Activate Tenant Workspace
+                  </Button>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+};

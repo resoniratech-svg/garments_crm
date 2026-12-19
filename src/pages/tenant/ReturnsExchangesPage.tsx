@@ -1,0 +1,482 @@
+import React, { useEffect, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Lock,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
+import { useAppStore } from '@/store/useAppStore';
+import { usePermissions } from '@/hooks/usePermissions';
+import { formatTenantCurrency } from '@/data/tenants';
+import { ReturnExchangeRecord, ReturnResolution } from '@/types/erp';
+import {
+  Button,
+  Card,
+  CardContent,
+  Drawer,
+  EmptyState,
+  ModalActions,
+  ModalCancelButton,
+  PageHeader,
+  StatusPill,
+} from '@/components/ui/primitives';
+import { cn } from '@/components/branding/Logos';
+
+export const ReturnsExchangesPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const returns = useAppStore((s) => s.tenantReturns[s.activeTenantId] ?? []);
+  const creditNotes = useAppStore((s) => s.tenantCreditNotes[s.activeTenantId] ?? []);
+  const storeCredits = useAppStore((s) => s.tenantStoreCredits[s.activeTenantId] ?? {});
+  const posSales = useAppStore((s) => s.tenantPosSales[s.activeTenantId] ?? []);
+  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
+  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
+
+  const createReturnRequest = useAppStore((s) => s.createReturnRequest);
+  const inspectReturn = useAppStore((s) => s.inspectReturn);
+  const approveReturnResolution = useAppStore((s) => s.approveReturnResolution);
+
+  const { user, tenant, can, hasCapability } = usePermissions();
+
+  const [tab, setTab] = useState<'returns' | 'credits'>('returns');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [selectedSaleId, setSelectedSaleId] = useState(posSales[0]?.id ?? '');
+  const [retQty, setRetQty] = useState(1);
+  const [retReason, setRetReason] = useState('Customer requested variant exchange');
+  const [resolution, setResolution] = useState<ReturnResolution>('Store Credit');
+  const [exchangeVarId, setExchangeVarId] = useState('');
+
+  const [inspectTarget, setInspectTarget] = useState<ReturnExchangeRecord | null>(null);
+  const [inspectOutcome, setInspectOutcome] = useState<'Accepted for Restock' | 'Damaged / Non-Sellable' | 'Rejected'>('Accepted for Restock');
+  const [inspectNotes, setInspectNotes] = useState('');
+
+  useEffect(() => {
+    const billParam = searchParams.get('bill');
+    if (billParam) {
+      const matched = posSales.find((s) => s.billNumber === billParam);
+      if (matched) {
+        setSelectedSaleId(matched.id);
+        setCreateOpen(true);
+        navigate('/returns-exchanges', { replace: true });
+      }
+    }
+  }, [searchParams, posSales, navigate]);
+
+  if (!tenant || !user) return null;
+
+  if (!can('returns_exchanges', 'view')) {
+    return (
+      <div className="space-y-6">
+        <PageHeader breadcrumbs={[{ label: tenant.name }, { label: 'Returns & Exchanges' }]} title="Returns & Exchanges" badge={<StatusPill tone="locked">Unauthorized</StatusPill>} />
+        <Card><CardContent className="p-6"><EmptyState icon={<Lock className="w-6 h-6 text-rose-500" />} title="Returns Restricted" description="Your role does not permit managing returns and exchanges." action={<Button size="sm" onClick={() => navigate('/dashboard')}>Back to Dashboard</Button>} /></CardContent></Card>
+      </div>
+    );
+  }
+
+  const fmt = (n: number) => formatTenantCurrency(tenant, n);
+  const canApprove =
+    can('returns_exchanges', 'approve') ||
+    hasCapability('approveTransactions') ||
+    user.roleCategory === 'company_super_admin' ||
+    user.roleCategory === 'store_manager' ||
+    user.roleCategory === 'inventory_manager';
+
+  const flatVariants = products.flatMap((p) => p.variants.map((v) => ({ product: p, variant: v })));
+  const selectedSale = posSales.find((s) => s.id === selectedSaleId) ?? posSales[0];
+  const saleLine = selectedSale?.lines[0];
+
+  const handleCreateReturn = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSale || !saleLine) return;
+    const qty = Math.min(saleLine.quantity, Math.max(1, Number(retQty)));
+    const refundAmt = Math.round(qty * saleLine.unitPrice * (1 + (saleLine.taxPct || 0) / 100));
+    createReturnRequest({
+      sourceBillNumber: selectedSale.billNumber,
+      sourceSaleId: selectedSale.id,
+      customerId: selectedSale.customerId,
+      customerName: selectedSale.customerName,
+      variantId: saleLine.variantId,
+      sku: saleLine.sku,
+      productName: saleLine.productName,
+      quantity: qty,
+      unitPrice: saleLine.unitPrice,
+      refundAmount: refundAmt,
+      reason: retReason,
+      resolution,
+      exchangeVariantId: resolution === 'Exchange' ? exchangeVarId || flatVariants[0]?.variant.id : undefined,
+    });
+    setCreateOpen(false);
+  };
+
+  const handleInspectSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectTarget) return;
+    inspectReturn({
+      returnId: inspectTarget.id,
+      outcome: inspectOutcome,
+      notes: inspectNotes || 'Physical condition verified at counter.',
+    });
+    setInspectTarget(null);
+    setInspectNotes('');
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[{ label: tenant.name, to: '/dashboard' }, { label: 'Store Operations' }, { label: 'Returns & Exchanges' }]}
+        title="Returns, Exchanges & Credit Notes"
+        description="Inspection-gated returns: returned items remain non-sellable until inspected and accepted."
+        badge={<StatusPill tone="accent">{returns.length} Return(s)</StatusPill>}
+        onNavigate={(to) => navigate(to)}
+        actions={
+          can('returns_exchanges', 'create') && (
+            <Button
+              size="sm"
+              onClick={() => {
+                setSelectedSaleId(posSales[0]?.id ?? '');
+                setRetQty(1);
+                setCreateOpen(true);
+              }}
+            >
+              <Plus className="w-3.5 h-3.5" /> Initiate Return / Exchange
+            </Button>
+          )
+        }
+      />
+
+      <div className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-950">
+        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+        <span>
+          <strong>Inventory Quarantine Rule:</strong> Returned stock stays non-sellable while Pending Inspection or Damaged. Only items marked <strong>Accepted for Restock</strong> and approved are restored to sellable available inventory.
+        </span>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-px">
+        <button
+          type="button"
+          onClick={() => setTab('returns')}
+          className={cn(
+            'px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors',
+            tab === 'returns' ? 'border-accent text-accent-fg' : 'border-transparent text-slate-500'
+          )}
+        >
+          Returns & Inspection Queue ({returns.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('credits')}
+          className={cn(
+            'px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors',
+            tab === 'credits' ? 'border-accent text-accent-fg' : 'border-transparent text-slate-500'
+          )}
+        >
+          Credit Notes & Store Credit ({creditNotes.length})
+        </button>
+      </div>
+
+      {tab === 'returns' ? (
+        <Card className="overflow-hidden">
+          {returns.length === 0 ? (
+            <CardContent className="p-6">
+              <EmptyState icon={<RefreshCw className="w-6 h-6" />} title="No return requests" description="Initiate a return from a POS bill or invoice." />
+            </CardContent>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                    <th className="py-3 px-4">Return # & Bill</th>
+                    <th className="py-3 px-4">Item & Qty</th>
+                    <th className="py-3 px-4">Resolution</th>
+                    <th className="py-3 px-4 text-right">Value</th>
+                    <th className="py-3 px-4">Inspection & Stock</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {returns.map((r) => (
+                    <tr key={r.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4">
+                        <p className="font-mono font-bold text-slate-900">{r.returnNumber}</p>
+                        <p className="text-[13px] text-slate-600">
+                          From <span className="font-mono">{r.sourceBillNumber}</span> • {r.customerName}
+                        </p>
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-semibold text-slate-900">{r.quantity}x {r.productName}</p>
+                        <p className="text-[13px] text-slate-600 font-mono">{r.sku} — {r.reason}</p>
+                      </td>
+                      <td className="py-3 px-4">
+                        <StatusPill tone="accent" hideIcon>{r.resolution}</StatusPill>
+                        {r.creditNoteNumber && (
+                          <p className="text-[11px] font-mono text-emerald-700 mt-1">{r.creditNoteNumber}</p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right tabular-nums font-bold text-slate-900">
+                        {fmt(r.refundAmount)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="space-y-1">
+                          <StatusPill
+                            tone={
+                              r.status === 'Approved & Settled'
+                                ? 'success'
+                                : r.status === 'Rejected'
+                                ? 'danger'
+                                : r.status === 'Inspected - Accepted'
+                                ? 'info'
+                                : 'warning'
+                            }
+                          >
+                            {r.status}
+                          </StatusPill>
+                          <p className="text-[13px] text-slate-600">
+                            {r.stockRestored ? 'Stock Restored (Sellable)' : 'Held Non-Sellable'}
+                          </p>
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          {r.status === 'Pending Inspection' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setInspectTarget(r);
+                                setInspectOutcome('Accepted for Restock');
+                              }}
+                            >
+                              <ClipboardCheck className="w-3.5 h-3.5" /> Inspect
+                            </Button>
+                          )}
+                          {(r.status === 'Inspected - Accepted' || r.status === 'Inspected - Damaged') &&
+                            canApprove && (
+                              <Button
+                                size="sm"
+                                onClick={() => approveReturnResolution(r.id)}
+                              >
+                                <Check className="w-3.5 h-3.5" /> Approve & Issue CN
+                              </Button>
+                            )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <Card className="lg:col-span-7 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">Issued Credit Notes</h3>
+            </div>
+            {creditNotes.length === 0 ? (
+              <CardContent className="p-6">
+                <EmptyState icon={<ShieldCheck className="w-5 h-5" />} title="No credit notes issued yet" description="Approve an inspected return to issue a credit note." />
+              </CardContent>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                      <th className="py-2.5 px-4">Credit Note #</th>
+                      <th className="py-2.5 px-4">Customer</th>
+                      <th className="py-2.5 px-4">Resolution</th>
+                      <th className="py-2.5 px-4 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {creditNotes.map((cn) => (
+                      <tr key={cn.id}>
+                        <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                          {cn.creditNoteNumber}
+                          <p className="text-[11px] font-normal text-slate-400">{cn.returnNumber}</p>
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-slate-800">{cn.customerName}</td>
+                        <td className="py-3 px-4"><StatusPill tone="success" hideIcon>{cn.resolution}</StatusPill></td>
+                        <td className="py-3 px-4 text-right tabular-nums font-bold text-emerald-700">{fmt(cn.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          <Card className="lg:col-span-5">
+            <div className="px-5 py-4 border-b border-slate-100">
+              <h3 className="text-sm font-bold text-slate-900">Customer Store Credit Wallets</h3>
+            </div>
+            <CardContent className="p-4 space-y-2.5 text-xs">
+              {customers.map((c) => {
+                const bal = storeCredits[c.id] ?? 0;
+                return (
+                  <div key={c.id} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between">
+                    <div>
+                      <p className="font-semibold text-slate-900">{c.businessName}</p>
+                      <p className="text-[13px] text-slate-600">{c.code}</p>
+                    </div>
+                    <span className={cn('font-bold tabular-nums', bal > 0 ? 'text-emerald-700' : 'text-slate-400')}>
+                      {fmt(bal)}
+                    </span>
+                  </div>
+                );
+              })}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Initiate Return Drawer */}
+      <Drawer open={createOpen} onClose={() => setCreateOpen(false)} title="Initiate Return or Exchange">
+        <form onSubmit={handleCreateReturn} className="space-y-4 text-sm">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Original Store Bill</label>
+            <select
+              value={selectedSale?.id ?? ''}
+              onChange={(e) => setSelectedSaleId(e.target.value)}
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+            >
+              {posSales.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.billNumber} — {s.customerName} ({fmt(s.grandTotal)})
+                </option>
+              ))}
+            </select>
+          </div>
+          {saleLine && (
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+              <p className="font-bold text-slate-900">{saleLine.productName} ({saleLine.sku})</p>
+              <p className="text-slate-500">Purchased Qty: {saleLine.quantity} • Unit Price: {fmt(saleLine.unitPrice)}</p>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Return Quantity</label>
+              <input
+                type="number"
+                min={1}
+                max={saleLine?.quantity ?? 1}
+                value={retQty}
+                onChange={(e) => setRetQty(Number(e.target.value))}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Resolution</label>
+              <select
+                value={resolution}
+                onChange={(e) => setResolution(e.target.value as ReturnResolution)}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+              >
+                <option value="Store Credit">Store Credit</option>
+                <option value="Refund">Refund</option>
+                <option value="Exchange">Exchange</option>
+              </select>
+            </div>
+          </div>
+
+          {resolution === 'Exchange' && (
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Replacement SKU</label>
+              <select
+                value={exchangeVarId}
+                onChange={(e) => setExchangeVarId(e.target.value)}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+              >
+                {flatVariants.map(({ product, variant }) => (
+                  <option key={variant.id} value={variant.id}>
+                    {variant.sku} — {product.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Return Reason *</label>
+            <textarea
+              rows={2}
+              required
+              value={retReason}
+              onChange={(e) => setRetReason(e.target.value)}
+              className="w-full p-2.5 rounded-lg border border-slate-200"
+            />
+          </div>
+
+          <ModalActions>
+            <ModalCancelButton />
+            <Button type="submit">Log Return (Pending Inspection)</Button>
+          </ModalActions>
+        </form>
+      </Drawer>
+
+      {/* Inspection Modal */}
+      <Drawer
+        open={Boolean(inspectTarget)}
+        onClose={() => setInspectTarget(null)}
+        title={`Inspect Return — ${inspectTarget?.returnNumber ?? ''}`}
+        subtitle={inspectTarget ? `${inspectTarget.quantity}x ${inspectTarget.sku} (${inspectTarget.productName})` : undefined}
+      >
+        <form onSubmit={handleInspectSubmit} className="space-y-4 text-sm">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1.5">Inspection Outcome</label>
+            <div className="space-y-2">
+              {(['Accepted for Restock', 'Damaged / Non-Sellable', 'Rejected'] as const).map((opt) => (
+                <label
+                  key={opt}
+                  className={cn(
+                    'p-3 rounded-xl border flex items-center justify-between cursor-pointer',
+                    inspectOutcome === opt ? 'border-accent bg-accent-soft/40' : 'border-slate-200'
+                  )}
+                >
+                  <div>
+                    <p className="font-semibold text-slate-900">{opt}</p>
+                    <p className="text-[13px] text-slate-600">
+                      {opt === 'Accepted for Restock'
+                        ? 'Eligible to restore to sellable stock upon final approval'
+                        : opt === 'Damaged / Non-Sellable'
+                        ? 'Quarantined in damaged stock; cannot be sold'
+                        : 'Return declined'}
+                    </p>
+                  </div>
+                  <input
+                    type="radio"
+                    name="inspectOutcome"
+                    checked={inspectOutcome === opt}
+                    onChange={() => setInspectOutcome(opt)}
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Inspection Notes</label>
+            <textarea
+              rows={2}
+              value={inspectNotes}
+              onChange={(e) => setInspectNotes(e.target.value)}
+              placeholder="Seal intact, functional check passed..."
+              className="w-full p-2.5 rounded-lg border border-slate-200"
+            />
+          </div>
+          <ModalActions>
+            <ModalCancelButton />
+            <Button type="submit">
+              <CheckCircle2 className="w-3.5 h-3.5" /> Record Inspection
+            </Button>
+          </ModalActions>
+        </form>
+      </Drawer>
+    </div>
+  );
+};

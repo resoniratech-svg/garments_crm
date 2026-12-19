@@ -1,0 +1,1437 @@
+import React, { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle,
+  BarChart3,
+  Check,
+  CheckCircle2,
+  Edit3,
+  History,
+  Info,
+  Lock,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Target,
+  TrendingUp,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { useAppStore } from '@/store/useAppStore';
+import { usePermissions } from '@/hooks/usePermissions';
+import { formatTenantCurrency } from '@/data/tenants';
+import {
+  computeNonOverlappingTargetSummary,
+  computeTargetAchieved,
+  DEFAULT_TARGET_SETTINGS,
+  filterScopedSalesTargets,
+  isTargetCurrentlyEffective,
+} from '@/data/catalogueTargetsData';
+import { getTenantTodayDate } from '@/utils/date';
+import { SalesTargetRecord, SalesTargetStatus, TargetBasis } from '@/types/erp';
+import {
+  Button,
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Drawer,
+  EmptyState,
+  ModalActions,
+  ModalCancelButton,
+  PageHeader,
+  SearchableSelect,
+  StatCard,
+  StatusPill,
+} from '@/components/ui/primitives';
+import { cn } from '@/components/branding/Logos';
+
+function targetStatusTone(status: SalesTargetStatus) {
+  if (status === 'Approved') return 'success';
+  if (status === 'Pending Approval') return 'warning';
+  if (status === 'Rejected') return 'danger';
+  return 'neutral';
+}
+
+export const SalesTargetsPage: React.FC = () => {
+  const navigate = useNavigate();
+  const activeTenantId = useAppStore((s) => s.activeTenantId);
+  const settings = useAppStore((s) => s.tenantTargetSettings[s.activeTenantId] ?? DEFAULT_TARGET_SETTINGS);
+  const allTargets = useAppStore((s) => s.tenantTargets[s.activeTenantId] ?? []);
+  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
+  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
+  const updateTargetSettings = useAppStore((s) => s.updateTargetSettings);
+  const upsertSalesTarget = useAppStore((s) => s.upsertSalesTarget);
+  const approveSalesTarget = useAppStore((s) => s.approveSalesTarget);
+
+  const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+
+  const [activeTab, setActiveTab] = useState<'targets' | 'comparison'>('targets');
+  const [entityFilter, setEntityFilter] = useState<'all' | 'employee' | 'direct_reports' | 'store'>('all');
+  const [periodFilter, setPeriodFilter] = useState<'Monthly' | 'Daily' | 'all'>('Monthly');
+  const [statusFilter, setStatusFilter] = useState<'all' | SalesTargetStatus>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [compEntityFilter, setCompEntityFilter] = useState<'all' | 'employee' | 'direct_reports' | 'store'>('all');
+  const [compPeriod, setCompPeriod] = useState<'Monthly' | 'Daily'>('Monthly');
+  const [compBasis, setCompBasis] = useState<TargetBasis>(settings.basis);
+  const [historyTarget, setHistoryTarget] = useState<SalesTargetRecord | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editingTarget, setEditingTarget] = useState<SalesTargetRecord | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [reassignTarget, setReassignTarget] = useState<SalesTargetRecord | null>(null);
+  const [reassignOwnerId, setReassignOwnerId] = useState('');
+  const [reassignReason, setReassignReason] = useState('');
+
+  const [form, setForm] = useState({
+    entityType: 'employee' as 'employee' | 'direct_reports' | 'store',
+    entityId: '',
+    periodType: 'Monthly' as 'Daily' | 'Monthly',
+    periodLabel: '2026-12',
+    effectiveFrom: '2026-12-01',
+    effectiveTo: '2026-12-31',
+    targetAmount: 500000,
+    saveAsDraft: false,
+    reason: '',
+  });
+
+  const targetScope = scopeOf('sales_targets');
+  const userEmp = useMemo(
+    () => employees.find((e) => e.id === user?.id),
+    [employees, user]
+  );
+
+  const scopedTargets = useMemo(
+    () =>
+      filterScopedSalesTargets({
+        targets: allTargets,
+        user,
+        scope: targetScope,
+        directReportIds,
+        userStoreId: userEmp?.storeId,
+      }),
+    [allTargets, user, targetScope, directReportIds, userEmp]
+  );
+
+  const tenantTodayForFilter = getTenantTodayDate(tenant?.timezone);
+  const filtered = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return scopedTargets.filter((t) => {
+      if (entityFilter !== 'all' && t.entityType !== entityFilter) return false;
+      if (periodFilter !== 'all' && t.periodType !== periodFilter) return false;
+      const closed = t.status === 'Closed' || Boolean(t.effectiveTo && t.effectiveTo < tenantTodayForFilter);
+      const effStatus: SalesTargetStatus = closed ? 'Closed' : (t.status ?? 'Approved');
+      if (statusFilter !== 'all' && effStatus !== statusFilter) return false;
+      if (
+        q &&
+        !t.entityName.toLowerCase().includes(q) &&
+        !t.periodLabel.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [scopedTargets, entityFilter, periodFilter, statusFilter, searchQuery, tenantTodayForFilter]);
+
+  const reportingMap = useMemo(() => {
+    const map: Record<string, string | undefined> = {};
+    employees.forEach((e) => {
+      map[e.id] = e.reportingManagerId;
+    });
+    return map;
+  }, [employees]);
+
+  const storeMap = useMemo(() => {
+    const map: Record<string, string | undefined> = {};
+    employees.forEach((e) => {
+      map[e.id] = e.storeId;
+    });
+    return map;
+  }, [employees]);
+
+  if (!tenant || !user) return null;
+
+  if (!can('sales_targets', 'view')) {
+    return (
+      <div className="space-y-6">
+        <PageHeader breadcrumbs={[{ label: tenant.name }, { label: 'Sales Targets' }]} title="Sales Targets" badge={<StatusPill tone="locked">Unauthorized</StatusPill>} />
+        <Card><CardContent className="p-6"><EmptyState icon={<Lock className="w-6 h-6 text-rose-500" />} title="Sales Targets Restricted" description="Your role does not allow viewing sales targets." action={<Button size="sm" onClick={() => navigate('/dashboard')}>Back to Dashboard</Button>} /></CardContent></Card>
+      </div>
+    );
+  }
+
+  const fmt = (n: number) => formatTenantCurrency(tenant, n);
+  const tenantToday = getTenantTodayDate(tenant.timezone);
+  const isAdminActor =
+    user.roleCategory === 'company_super_admin' ||
+    user.roleCategory === 'company_admin';
+  const canConfigure = can('sales_targets', 'manage') || isAdminActor;
+  const canCreate = can('sales_targets', 'create');
+  const canEdit = can('sales_targets', 'edit') || can('sales_targets', 'manage');
+  const canApprove =
+    user.roleCategory === 'company_super_admin' ||
+    (user.roleCategory === 'company_admin' && can('sales_targets', 'approve'));
+
+  const isClosedTarget = (t: SalesTargetRecord) =>
+    t.status === 'Closed' || Boolean(t.effectiveTo && t.effectiveTo < tenantToday);
+
+  // Never combine Daily + Monthly or Employee + Direct Reports + Store in summary KPIs
+  const kpiPeriod: 'Monthly' | 'Daily' = periodFilter === 'Daily' ? 'Daily' : 'Monthly';
+  const summary = useMemo(() => {
+    if (entityFilter === 'all') {
+      return computeNonOverlappingTargetSummary(
+        scopedTargets,
+        settings,
+        kpiPeriod,
+        reportingMap,
+        storeMap,
+        tenantToday
+      );
+    }
+    const matching = filtered.filter(
+      (t) =>
+        t.periodType === kpiPeriod &&
+        isTargetCurrentlyEffective(t, tenantToday)
+    );
+    return {
+      totalTarget: matching.reduce((acc, t) => acc + t.targetAmount, 0),
+      totalAchieved: matching.reduce((acc, t) => acc + computeTargetAchieved(t, settings), 0),
+      employeeTotalTarget: 0,
+      directReportsTotalTarget: 0,
+      storeTotalTarget: 0,
+    };
+  }, [entityFilter, scopedTargets, filtered, settings, kpiPeriod, reportingMap, storeMap, tenantToday]);
+
+  const totalTarget = summary.totalTarget;
+  const totalAchieved = summary.totalAchieved;
+  const overallPct = totalTarget > 0 ? Math.round((totalAchieved / totalTarget) * 100) : 0;
+
+  const eligibleEmployees = useMemo(() => {
+    const active = employees.filter((e) => e.status === 'active');
+    if (isAdminActor || targetScope === 'company') return active;
+    if (targetScope === 'direct_reports') {
+      return active.filter((e) => e.id === user.id || directReportIds.includes(e.id));
+    }
+    if (targetScope === 'store' && userEmp?.storeId) {
+      return active.filter((e) => e.storeId === userEmp.storeId);
+    }
+    return active.filter((e) => e.id === user.id);
+  }, [employees, isAdminActor, targetScope, user.id, directReportIds, userEmp]);
+
+  const eligibleStores = useMemo(() => {
+    if (isAdminActor || targetScope === 'company') return stores;
+    if (targetScope === 'store' && userEmp?.storeId) {
+      return stores.filter((s) => s.id === userEmp.storeId);
+    }
+    if (user.branchId) return stores.filter((s) => s.branchId === user.branchId);
+    return stores;
+  }, [stores, isAdminActor, targetScope, userEmp, user.branchId]);
+
+  const openCreate = () => {
+    setFormError(null);
+    const defaultEmp =
+      eligibleEmployees.find((e) => e.roleCategory === 'field_sales_executive') ??
+      eligibleEmployees[0];
+    const synced = syncPeriodDates('Monthly', tenantToday.slice(0, 7));
+    setEditingTarget(null);
+    setForm({
+      entityType: targetScope === 'store' ? 'store' : 'employee',
+      entityId:
+        targetScope === 'store'
+          ? (eligibleStores[0]?.id ?? '')
+          : (defaultEmp?.id ?? ''),
+      periodType: 'Monthly',
+      ...synced,
+      targetAmount: 500000,
+      saveAsDraft: false,
+      reason: '',
+    });
+    setCreateOpen(true);
+  };
+
+  const openEdit = (t: SalesTargetRecord) => {
+    if (isClosedTarget(t)) return;
+    setFormError(null);
+    setEditingTarget(t);
+    setForm({
+      entityType: t.entityType,
+      entityId: t.entityId,
+      periodType: t.periodType,
+      periodLabel: t.periodLabel,
+      effectiveFrom:
+        t.effectiveFrom ??
+        (t.periodType === 'Daily' ? t.periodLabel : `${t.periodLabel}-01`),
+      effectiveTo:
+        t.effectiveTo ??
+        (t.periodType === 'Daily' ? t.periodLabel : `${t.periodLabel}-31`),
+      targetAmount: t.targetAmount,
+      saveAsDraft: t.status === 'Draft',
+      reason: '',
+    });
+    setCreateOpen(true);
+  };
+
+  const resolveOwnerMeta = (
+    entityType: 'employee' | 'direct_reports' | 'store',
+    entityId: string
+  ) => {
+    let entityName = 'Target Entity';
+    let branchId = tenant.branches[0]?.id ?? '';
+    let reportingManagerId: string | undefined;
+    let storeId: string | undefined;
+
+    if (entityType === 'employee') {
+      const emp = employees.find((x) => x.id === entityId);
+      entityName = emp?.name ?? 'Employee';
+      branchId = emp?.branchId ?? branchId;
+      reportingManagerId = emp?.reportingManagerId;
+      storeId = emp?.storeId;
+    } else if (entityType === 'direct_reports') {
+      const mgr = employees.find((x) => x.id === entityId);
+      entityName = mgr ? `${mgr.name} — Direct Reports` : 'Direct Reports';
+      branchId = mgr?.branchId ?? branchId;
+    } else {
+      const st = stores.find((x) => x.id === entityId);
+      entityName = st?.name ?? 'Store';
+      branchId = st?.branchId ?? branchId;
+      storeId = st?.id;
+    }
+    return { entityName, branchId, reportingManagerId, storeId };
+  };
+
+  const syncPeriodDates = (pt: 'Daily' | 'Monthly', label: string) => {
+    if (pt === 'Daily') {
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(label) ? label : tenantToday;
+      return { periodLabel: day, effectiveFrom: day, effectiveTo: day };
+    }
+    const ym = /^\d{4}-\d{2}$/.test(label) ? label : tenantToday.slice(0, 7);
+    const [y, m] = ym.split('-').map(Number);
+    const lastDay = new Date(y, m, 0).getDate();
+    return {
+      periodLabel: ym,
+      effectiveFrom: `${ym}-01`,
+      effectiveTo: `${ym}-${String(lastDay).padStart(2, '0')}`,
+    };
+  };
+
+  const handleSaveTarget = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!form.entityId) {
+      setFormError('Please select a target owner.');
+      return;
+    }
+    if (!Number.isFinite(form.targetAmount) || form.targetAmount <= 0) {
+      setFormError('Target amount must be greater than zero.');
+      return;
+    }
+    if (form.effectiveTo < form.effectiveFrom) {
+      setFormError('Effective To date cannot be earlier than Effective From date.');
+      return;
+    }
+    const meta = resolveOwnerMeta(form.entityType, form.entityId);
+    const desiredStatus: SalesTargetStatus = form.saveAsDraft
+      ? 'Draft'
+      : isAdminActor
+        ? 'Approved'
+        : 'Pending Approval';
+
+    if (editingTarget) {
+      const updated: SalesTargetRecord = {
+        ...editingTarget,
+        entityType: form.entityType,
+        entityId: form.entityId,
+        entityName: meta.entityName,
+        branchId: meta.branchId,
+        reportingManagerId: meta.reportingManagerId,
+        storeId: meta.storeId,
+        periodType: form.periodType,
+        periodLabel: form.periodLabel,
+        effectiveFrom: form.effectiveFrom,
+        effectiveTo: form.effectiveTo,
+        targetAmount: Number(form.targetAmount) || 100000,
+        status: desiredStatus,
+      };
+      const res = upsertSalesTarget(updated, false, form.reason.trim() || 'Target revised');
+      if (res.ok) {
+        setCreateOpen(false);
+        setEditingTarget(null);
+      }
+      return;
+    }
+
+    const record: SalesTargetRecord = {
+      id: `${activeTenantId}-tgt-${Date.now().toString(36)}`,
+      entityType: form.entityType,
+      entityId: form.entityId,
+      entityName: meta.entityName,
+      periodType: form.periodType,
+      periodLabel: form.periodLabel,
+      effectiveFrom: form.effectiveFrom,
+      effectiveTo: form.effectiveTo,
+      branchId: meta.branchId,
+      reportingManagerId: meta.reportingManagerId,
+      storeId: meta.storeId,
+      status: desiredStatus,
+      targetAmount: Number(form.targetAmount) || 100000,
+      confirmedOrdersValue: 0,
+      invoicedValue: 0,
+      collectedPaymentsValue: 0,
+      quotationsValue: 0,
+      history: [{ date: tenantToday, note: 'Target assigned', deltaAmount: 0 }],
+    };
+    const res = upsertSalesTarget(record, true, form.reason.trim() || 'Initial allocation');
+    if (res.ok) setCreateOpen(false);
+  };
+
+  const handleConfirmReassign = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reassignTarget || !reassignOwnerId || isClosedTarget(reassignTarget)) return;
+    const meta = resolveOwnerMeta(reassignTarget.entityType, reassignOwnerId);
+    const nextStatus: SalesTargetStatus = isAdminActor ? 'Approved' : 'Pending Approval';
+    const res = upsertSalesTarget(
+      {
+        ...reassignTarget,
+        entityId: reassignOwnerId,
+        entityName: meta.entityName,
+        branchId: meta.branchId,
+        reportingManagerId: meta.reportingManagerId,
+        storeId: meta.storeId,
+        status: nextStatus,
+      },
+      false,
+      reassignReason.trim() || `Reassigned to ${meta.entityName}`
+    );
+    if (res.ok) {
+      setReassignTarget(null);
+      setReassignReason('');
+    }
+  };
+
+  const basisOptions: Array<{ key: TargetBasis; label: string; desc: string }> = [
+    { key: 'confirmed_orders', label: 'Confirmed Order Value', desc: 'Counts approved & confirmed sales orders' },
+    { key: 'invoiced_value', label: 'Invoiced Value', desc: 'Counts posted customer invoices' },
+    { key: 'collected_payments', label: 'Collected Payment Value', desc: 'Counts actual settled payments' },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[{ label: tenant.name, to: '/dashboard' }, { label: 'Sales Management' }, { label: 'Sales Targets' }]}
+        title="Sales Targets & Achievement Basis"
+        description="Track daily and monthly sales targets across employees, teams, and stores."
+        badge={<StatusPill tone="accent">{overallPct}% {kpiPeriod}</StatusPill>}
+        onNavigate={(to) => navigate(to)}
+        actions={
+          canCreate && (
+            <Button size="sm" onClick={openCreate}>
+              <Plus className="w-3.5 h-3.5" />
+              Set Target
+            </Button>
+          )
+        }
+      />
+
+      {/* Sales Targets Sub-Tabs */}
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('targets')}
+          className={cn(
+            'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors',
+            activeTab === 'targets'
+              ? 'bg-accent text-white'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          )}
+        >
+          <Target className="w-3.5 h-3.5" />
+          Targets & Allocation
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setCompBasis(settings.basis);
+            setActiveTab('comparison');
+          }}
+          className={cn(
+            'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors',
+            activeTab === 'comparison'
+              ? 'bg-accent text-white'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          )}
+        >
+          <BarChart3 className="w-3.5 h-3.5" />
+          Performance Comparison
+        </button>
+      </div>
+
+      {activeTab === 'targets' ? (
+        <>
+
+      {/* Configurable Target Basis Panel */}
+      <Card>
+        <CardHeader>
+          <div className="flex items-center gap-2.5">
+            <SlidersHorizontal className="w-4 h-4 text-accent" />
+            <div>
+              <CardTitle>Configurable Achievement Basis</CardTitle>
+              <CardDescription>
+                Choose which commercial milestone counts toward target achievement. Quotations are excluded by default.
+              </CardDescription>
+            </div>
+          </div>
+          {!canConfigure && <StatusPill tone="locked">Read-Only</StatusPill>}
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {basisOptions.map((opt) => {
+              const selected = settings.basis === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  disabled={!canConfigure}
+                  onClick={() => updateTargetSettings({ ...settings, basis: opt.key })}
+                  className={cn(
+                    'p-3.5 rounded-xl border text-left transition-all',
+                    selected
+                      ? 'bg-accent-soft/60 border-accent-border ring-1 ring-accent'
+                      : 'bg-white border-slate-200 hover:bg-slate-50',
+                    !canConfigure && 'opacity-75 cursor-not-allowed'
+                  )}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900">{opt.label}</span>
+                    {selected && <CheckCircle2 className="w-4 h-4 text-accent shrink-0" />}
+                  </div>
+                  <p className="text-[13px] text-slate-600 mt-1">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
+            <div className="flex items-center gap-2 text-slate-600">
+              <Info className="w-4 h-4 text-accent shrink-0" />
+              <span>
+                <strong>Business Rule:</strong> Quotations do not count as achieved sales by default.
+              </span>
+            </div>
+            <label className="inline-flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!canConfigure}
+                checked={settings.includeQuotations}
+                onChange={(e) =>
+                  updateTargetSettings({ ...settings, includeQuotations: e.target.checked })
+                }
+                className="rounded border-slate-300 text-accent"
+              />
+              Include accepted quotations in achievement
+            </label>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Non-Overlapping Summary KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatCard
+          label={`${kpiPeriod} Target Value`}
+          value={fmt(totalTarget)}
+          subtitle={
+            entityFilter === 'all'
+              ? `Non-overlapping approved ${kpiPeriod.toLowerCase()} rollup (sub-targets not double-counted)`
+              : `${filtered.filter((t) => t.periodType === kpiPeriod && (!t.status || t.status === 'Approved')).length} approved ${kpiPeriod.toLowerCase()} target(s)`
+          }
+          icon={<Target className="w-4 h-4" />}
+        />
+        <StatCard
+          label={`Achieved (${kpiPeriod})`}
+          value={fmt(totalAchieved)}
+          delta={`${overallPct}%`}
+          deltaTone={overallPct >= 80 ? 'positive' : 'neutral'}
+          subtitle={
+            settings.basis === 'confirmed_orders'
+              ? 'Confirmed Orders'
+              : settings.basis === 'invoiced_value'
+              ? 'Invoiced Value'
+              : 'Collected Payments'
+          }
+          icon={<TrendingUp className="w-4 h-4" />}
+        />
+        <StatCard
+          label="Remaining to Goal"
+          value={fmt(Math.max(0, totalTarget - totalAchieved))}
+          subtitle={settings.includeQuotations ? 'Includes quotations' : 'Quotations excluded'}
+          icon={<History className="w-4 h-4" />}
+        />
+      </div>
+
+      {/* Filters */}
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {(['all', 'employee', 'direct_reports', 'store'] as const).map((et) => (
+            <button
+              key={et}
+              type="button"
+              onClick={() => setEntityFilter(et)}
+              className={cn(
+                'px-3 py-1.5 rounded-lg text-xs font-medium border capitalize',
+                entityFilter === et
+                  ? 'bg-accent text-white border-accent'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              )}
+            >
+              {et === 'all' ? 'All Targets' : et === 'direct_reports' ? 'Direct Reports' : `${et}s`}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search owner or period..."
+              className="h-8 pl-8 pr-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 w-44 focus:outline-none focus:ring-1 focus:ring-accent"
+            />
+          </div>
+          <select
+            aria-label="Filter by Target Status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | SalesTargetStatus)}
+            className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700"
+          >
+            <option value="all">All Statuses</option>
+            <option value="Approved">Approved</option>
+            <option value="Pending Approval">Pending Approval</option>
+            <option value="Draft">Draft</option>
+            <option value="Rejected">Rejected</option>
+            <option value="Closed">Closed</option>
+          </select>
+          <div className="flex items-center gap-1.5">
+            {(['Monthly', 'Daily', 'all'] as const).map((pt) => (
+              <button
+                key={pt}
+                type="button"
+                onClick={() => setPeriodFilter(pt)}
+                className={cn(
+                  'px-3 py-1.5 rounded-lg text-xs font-medium border',
+                  periodFilter === pt
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                )}
+              >
+                {pt === 'all' ? 'All Periods' : pt}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Targets Table */}
+      <Card className="overflow-hidden">
+        {filtered.length === 0 ? (
+          <CardContent className="p-6">
+            <EmptyState icon={<Target className="w-6 h-6" />} title="No sales targets found" description="Adjust filters or create a new target." />
+          </CardContent>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                  <th className="py-3 px-4">Target Owner</th>
+                  <th className="py-3 px-4">Period & Status</th>
+                  <th className="py-3 px-4 text-right">Target</th>
+                  <th className="py-3 px-4 text-right">Achieved</th>
+                  <th className="py-3 px-4 text-right">Remaining</th>
+                  <th className="py-3 px-4 min-w-[150px]">Progress</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filtered.map((t) => {
+                  const achieved = computeTargetAchieved(t, settings);
+                  const remaining = Math.max(0, t.targetAmount - achieved);
+                  const pct = t.targetAmount > 0 ? Math.min(100, Math.round((achieved / t.targetAmount) * 100)) : 0;
+                  const closed = isClosedTarget(t);
+                  const effectiveStatus: SalesTargetStatus = closed
+                    ? 'Closed'
+                    : (t.status ?? 'Approved');
+                  const showApprove =
+                    canApprove &&
+                    effectiveStatus === 'Pending Approval' &&
+                    t.lastModifiedById !== user.id;
+
+                  return (
+                    <tr key={t.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4">
+                        <p className="font-semibold text-slate-900">{t.entityName}</p>
+                        <StatusPill tone="neutral" hideIcon className="mt-1">
+                          {t.entityType === 'direct_reports'
+                            ? 'Direct Reports'
+                            : t.entityType === 'store'
+                            ? 'Store'
+                            : 'Employee'}
+                        </StatusPill>
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-medium text-slate-800">{t.periodType}</p>
+                        <p className="text-[11px] font-mono text-slate-500">{t.periodLabel}</p>
+                        <StatusPill tone={targetStatusTone(effectiveStatus)} hideIcon className="mt-1">
+                          {effectiveStatus}
+                        </StatusPill>
+                      </td>
+                      <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900">
+                        {fmt(t.targetAmount)}
+                      </td>
+                      <td className="py-3 px-4 text-right tabular-nums font-bold text-accent-fg">
+                        {fmt(achieved)}
+                      </td>
+                      <td className="py-3 px-4 text-right tabular-nums text-slate-600">
+                        {fmt(remaining)}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="font-bold tabular-nums text-slate-800">{pct}%</span>
+                          <span className="text-[10px] text-slate-400">
+                            Quotes: {fmt(t.quotationsValue)}
+                          </span>
+                        </div>
+                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-accent transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <div className="inline-flex items-center justify-end gap-1 flex-wrap">
+                          {showApprove && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => approveSalesTarget(t.id, 'Approved', 'Approved by admin')}
+                              >
+                                <Check className="w-3 h-3 text-emerald-600" /> Approve
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => approveSalesTarget(t.id, 'Rejected', 'Rejected by admin')}
+                              >
+                                <X className="w-3 h-3 text-rose-600" /> Reject
+                              </Button>
+                            </>
+                          )}
+                          {canEdit && !closed && (
+                            <>
+                              <Button variant="ghost" size="sm" onClick={() => openEdit(t)}>
+                                <Edit3 className="w-3.5 h-3.5" /> Edit
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => {
+                                  setReassignTarget(t);
+                                  setReassignOwnerId(t.entityId);
+                                  setReassignReason('');
+                                }}
+                              >
+                                <UserCheck className="w-3.5 h-3.5" /> Reassign
+                              </Button>
+                            </>
+                          )}
+                          <Button variant="ghost" size="sm" onClick={() => setHistoryTarget(t)}>
+                            <History className="w-3.5 h-3.5" />
+                            Details
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+        </>
+      ) : (
+        (() => {
+          const compSettings = { ...settings, basis: compBasis };
+          const compMatching = scopedTargets.filter(
+            (t) =>
+              t.periodType === compPeriod &&
+              isTargetCurrentlyEffective(t, tenantToday) &&
+              (compEntityFilter === 'all' || t.entityType === compEntityFilter)
+          );
+          const compSummary =
+            compEntityFilter === 'all'
+              ? computeNonOverlappingTargetSummary(
+                  scopedTargets,
+                  compSettings,
+                  compPeriod,
+                  reportingMap,
+                  storeMap,
+                  tenantToday
+                )
+              : {
+                  totalTarget: compMatching.reduce((acc, t) => acc + t.targetAmount, 0),
+                  totalAchieved: compMatching.reduce(
+                    (acc, t) => acc + computeTargetAchieved(t, compSettings),
+                    0
+                  ),
+                  employeeTotalTarget: 0,
+                  directReportsTotalTarget: 0,
+                  storeTotalTarget: 0,
+                };
+          const compOverallPct =
+            compSummary.totalTarget > 0
+              ? Math.round((compSummary.totalAchieved / compSummary.totalTarget) * 100)
+              : 0;
+          const compRows = compMatching
+            .map((t) => {
+              const achieved = computeTargetAchieved(t, compSettings);
+              const remaining = Math.max(0, t.targetAmount - achieved);
+              const pct =
+                t.targetAmount > 0 ? Math.round((achieved / t.targetAmount) * 100) : 0;
+              return {
+                id: t.id,
+                owner: t.entityName,
+                shortName:
+                  t.entityName.length > 20
+                    ? `${t.entityName.slice(0, 18)}…`
+                    : t.entityName,
+                entityType: t.entityType,
+                periodLabel: t.periodLabel,
+                target: t.targetAmount,
+                achieved,
+                remaining,
+                pct,
+              };
+            })
+            .sort((a, b) => b.pct - a.pct || b.achieved - a.achieved);
+
+          return (
+            <div className="space-y-5">
+              {/* Comparison Filters */}
+              <Card>
+                <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(['all', 'employee', 'direct_reports', 'store'] as const).map((et) => (
+                      <button
+                        key={et}
+                        type="button"
+                        onClick={() => setCompEntityFilter(et)}
+                        className={cn(
+                          'px-3 py-1.5 rounded-lg text-xs font-medium border capitalize',
+                          compEntityFilter === et
+                            ? 'bg-accent text-white border-accent'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        )}
+                      >
+                        {et === 'all'
+                          ? 'All Scoped'
+                          : et === 'direct_reports'
+                          ? 'Direct Reports / Managers'
+                          : `${et}s`}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center gap-1">
+                      {(['Monthly', 'Daily'] as const).map((pt) => (
+                        <button
+                          key={pt}
+                          type="button"
+                          onClick={() => setCompPeriod(pt)}
+                          className={cn(
+                            'px-3 py-1.5 rounded-lg text-xs font-medium border',
+                            compPeriod === pt
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          )}
+                        >
+                          {pt}
+                        </button>
+                      ))}
+                    </div>
+
+                    <select
+                      aria-label="Comparison Achievement Basis"
+                      value={compBasis}
+                      onChange={(e) => setCompBasis(e.target.value as TargetBasis)}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                    >
+                      <option value="confirmed_orders">Confirmed Order Value</option>
+                      <option value="invoiced_value">Invoiced Value</option>
+                      <option value="collected_payments">Collected Payment Value</option>
+                    </select>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* Comparison Summary KPIs */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <StatCard
+                  label={`${compPeriod} Target`}
+                  value={fmt(compSummary.totalTarget)}
+                  subtitle={`${compRows.length} active approved target(s)`}
+                  icon={<Target className="w-4 h-4" />}
+                />
+                <StatCard
+                  label="Achieved"
+                  value={fmt(compSummary.totalAchieved)}
+                  delta={`${compOverallPct}%`}
+                  deltaTone={compOverallPct >= 80 ? 'positive' : 'neutral'}
+                  subtitle={
+                    compBasis === 'confirmed_orders'
+                      ? 'Confirmed Order Value'
+                      : compBasis === 'invoiced_value'
+                      ? 'Invoiced Value'
+                      : 'Collected Payment Value'
+                  }
+                  icon={<TrendingUp className="w-4 h-4" />}
+                />
+                <StatCard
+                  label="Remaining"
+                  value={fmt(Math.max(0, compSummary.totalTarget - compSummary.totalAchieved))}
+                  subtitle="Gap to active goal"
+                  icon={<History className="w-4 h-4" />}
+                />
+                <StatCard
+                  label="Achievement %"
+                  value={`${compOverallPct}%`}
+                  subtitle={compEntityFilter === 'all' ? 'Non-overlapping rollup' : `${compEntityFilter.replace('_', ' ')} scope`}
+                  icon={<BarChart3 className="w-4 h-4" />}
+                />
+              </div>
+
+              {/* Target vs Achieved Chart */}
+              {compRows.length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <div>
+                      <CardTitle>Target vs Achieved ({compPeriod})</CardTitle>
+                      <CardDescription>
+                        Active approved targets compared by{' '}
+                        {compBasis === 'confirmed_orders'
+                          ? 'Confirmed Order Value'
+                          : compBasis === 'invoiced_value'
+                          ? 'Invoiced Value'
+                          : 'Collected Payment Value'}
+                      </CardDescription>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="h-72">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={compRows} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                        <XAxis
+                          dataKey="shortName"
+                          tick={{ fontSize: 12, fill: '#64748B' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          tick={{ fontSize: 12, fill: '#64748B' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          formatter={(value) => fmt(Number(value ?? 0))}
+                          contentStyle={{
+                            borderRadius: '10px',
+                            border: '1px solid #E2E8F0',
+                            fontSize: '12px',
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '12px' }} />
+                        <Bar dataKey="target" name="Target" fill="#CBD5E1" radius={[6, 6, 0, 0]} />
+                        <Bar
+                          dataKey="achieved"
+                          name="Achieved"
+                          fill={tenant.theme.accent}
+                          radius={[6, 6, 0, 0]}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Comparison Leaderboard Table */}
+              <Card className="overflow-hidden">
+                {compRows.length === 0 ? (
+                  <CardContent className="p-6">
+                    <EmptyState
+                      icon={<BarChart3 className="w-6 h-6" />}
+                      title="No active approved targets in this view"
+                      description="Switch period or entity filter, or approve pending targets."
+                    />
+                  </CardContent>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                          <th className="py-3 px-4">Rank</th>
+                          <th className="py-3 px-4">Owner</th>
+                          <th className="py-3 px-4">Scope Type</th>
+                          <th className="py-3 px-4">Period</th>
+                          <th className="py-3 px-4 text-right">Target</th>
+                          <th className="py-3 px-4 text-right">Achieved</th>
+                          <th className="py-3 px-4 text-right">Remaining</th>
+                          <th className="py-3 px-4 min-w-[160px]">Achievement %</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {compRows.map((row, idx) => (
+                          <tr key={row.id} className="hover:bg-slate-50/70">
+                            <td className="py-3 px-4 font-mono text-xs font-bold text-slate-500">
+                              #{idx + 1}
+                            </td>
+                            <td className="py-3 px-4 font-semibold text-slate-900">{row.owner}</td>
+                            <td className="py-3 px-4">
+                              <StatusPill tone="neutral">
+                                {row.entityType === 'direct_reports'
+                                  ? 'Direct Reports'
+                                  : row.entityType === 'store'
+                                  ? 'Store'
+                                  : 'Employee'}
+                              </StatusPill>
+                            </td>
+                            <td className="py-3 px-4 text-xs text-slate-600">{row.periodLabel}</td>
+                            <td className="py-3 px-4 text-right tabular-nums text-slate-800">
+                              {fmt(row.target)}
+                            </td>
+                            <td className="py-3 px-4 text-right tabular-nums font-bold text-accent-fg">
+                              {fmt(row.achieved)}
+                            </td>
+                            <td className="py-3 px-4 text-right tabular-nums text-slate-600">
+                              {fmt(row.remaining)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-accent transition-all"
+                                    style={{ width: `${Math.min(100, row.pct)}%` }}
+                                  />
+                                </div>
+                                <span className="text-xs font-bold tabular-nums text-slate-900 w-10 text-right">
+                                  {row.pct}%
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            </div>
+          );
+        })()
+      )}
+
+      {/* Target Breakdown & Audit History Drawer */}
+      <Drawer
+        open={Boolean(historyTarget)}
+        onClose={() => setHistoryTarget(null)}
+        title={historyTarget?.entityName ?? ''}
+        subtitle={historyTarget ? `${historyTarget.periodType} Target (${historyTarget.periodLabel})` : undefined}
+      >
+        {historyTarget && (
+          <div className="space-y-4 text-sm">
+            <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-700">Approval Status</span>
+                <StatusPill tone={targetStatusTone(isClosedTarget(historyTarget) ? 'Closed' : (historyTarget.status ?? 'Approved'))}>
+                  {isClosedTarget(historyTarget) ? 'Closed' : (historyTarget.status ?? 'Approved')}
+                </StatusPill>
+              </div>
+              {historyTarget.effectiveFrom && historyTarget.effectiveTo && (
+                <p className="text-slate-600">
+                  <strong>Effective:</strong> {historyTarget.effectiveFrom} → {historyTarget.effectiveTo}
+                </p>
+              )}
+              {historyTarget.approvedBy && (
+                <p className="text-slate-600">
+                  <strong>Approved By:</strong> {historyTarget.approvedBy} ({historyTarget.approvedAt})
+                </p>
+              )}
+              {historyTarget.validationNote && (
+                <p className="text-amber-700 font-medium">{historyTarget.validationNote}</p>
+              )}
+            </div>
+
+            <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+              <p className="font-bold text-slate-900">Achievement Breakdown by Basis</p>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Confirmed Order Value</span>
+                <span className="font-semibold tabular-nums">{fmt(historyTarget.confirmedOrdersValue)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Invoiced Value</span>
+                <span className="font-semibold tabular-nums">{fmt(historyTarget.invoicedValue)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-600">Collected Payment Value</span>
+                <span className="font-semibold tabular-nums">{fmt(historyTarget.collectedPaymentsValue)}</span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-slate-200">
+                <span className="text-slate-500">Open Quotations (Excluded by default)</span>
+                <span className="font-medium tabular-nums text-slate-600">{fmt(historyTarget.quotationsValue)}</span>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="font-bold text-slate-900">Revision & Approval Audit History</p>
+              {(!historyTarget.auditHistory || historyTarget.auditHistory.length === 0) ? (
+                <p className="text-xs text-slate-500">No revisions recorded since initial allocation.</p>
+              ) : (
+                historyTarget.auditHistory.map((a, i) => (
+                  <div key={i} className="p-3 rounded-xl border border-slate-200 bg-white text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-900">{a.action}{a.status ? ` (${a.status})` : ''}</span>
+                      <span className="font-mono text-slate-500">{a.at}</span>
+                    </div>
+                    <p className="text-slate-600">Updated by: {a.by}</p>
+                    {a.previousAmount !== undefined && a.newAmount !== undefined && (
+                      <p className="text-slate-700 font-mono">
+                        Amount: {fmt(a.previousAmount)} → {fmt(a.newAmount)}
+                      </p>
+                    )}
+                    {a.effectiveFrom && a.effectiveTo && (
+                      <p className="text-slate-500">Effective: {a.effectiveFrom} → {a.effectiveTo}</p>
+                    )}
+                    {a.reason && <p className="text-slate-600">Reason: {a.reason}</p>}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <p className="font-bold text-slate-900">Contribution History</p>
+              {historyTarget.history.length === 0 ? (
+                <p className="text-slate-500">No historical adjustments recorded yet.</p>
+              ) : (
+                historyTarget.history.map((h, i) => (
+                  <div key={i} className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-slate-900">{h.note}</p>
+                      <p className="text-[13px] text-slate-600">{h.date}</p>
+                    </div>
+                    <span className={cn('font-bold tabular-nums', h.deltaAmount < 0 ? 'text-rose-700' : 'text-emerald-700')}>
+                      {h.deltaAmount >= 0 ? `+${fmt(h.deltaAmount)}` : fmt(h.deltaAmount)}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      {/* Set / Edit Sales Target Drawer */}
+      <Drawer
+        open={createOpen}
+        onClose={() => {
+          setCreateOpen(false);
+          setEditingTarget(null);
+          setFormError(null);
+        }}
+        title={editingTarget ? 'Edit Sales Target' : 'Set Sales Target'}
+      >
+        {(() => {
+          const branchNameOf = (branchId?: string) =>
+            tenant.branches.find((b) => b.id === branchId)?.name ?? '';
+          const ownerOptions =
+            form.entityType === 'store'
+              ? eligibleStores.map((s) => ({
+                  value: s.id,
+                  label: s.name,
+                  sublabel: branchNameOf(s.branchId) || 'Store Counter',
+                }))
+              : eligibleEmployees.map((e) => ({
+                  value: e.id,
+                  label: form.entityType === 'direct_reports' ? `${e.name} — Direct Reports` : e.name,
+                  sublabel: [e.designation, branchNameOf(e.branchId)].filter(Boolean).join(' • '),
+                }));
+          const duplicateTarget = !editingTarget
+            ? allTargets.find(
+                (t) =>
+                  t.entityType === form.entityType &&
+                  t.entityId === form.entityId &&
+                  t.periodType === form.periodType &&
+                  t.periodLabel === form.periodLabel &&
+                  !isClosedTarget(t) &&
+                  t.status !== 'Rejected'
+              )
+            : undefined;
+
+          return (
+            <form onSubmit={handleSaveTarget} className="space-y-4 text-sm">
+              {formError && (
+                <div className="p-3 rounded-lg border border-rose-200 bg-rose-50 text-xs text-rose-700 font-medium">
+                  {formError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Target Level</label>
+                <select
+                  disabled={Boolean(editingTarget)}
+                  value={form.entityType}
+                  onChange={(e) => {
+                    const et = e.target.value as 'employee' | 'direct_reports' | 'store';
+                    const nextId =
+                      et === 'store'
+                        ? eligibleStores[0]?.id ?? ''
+                        : eligibleEmployees[0]?.id ?? '';
+                    setForm({ ...form, entityType: et, entityId: nextId });
+                  }}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white disabled:bg-slate-50"
+                >
+                  {targetScope !== 'store' && <option value="employee">Employee</option>}
+                  {(isAdminActor || targetScope === 'direct_reports') && (
+                    <option value="direct_reports">Direct Reports</option>
+                  )}
+                  {(isAdminActor || targetScope === 'store') && (
+                    <option value="store">Store</option>
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Select Owner</label>
+                <SearchableSelect
+                  value={form.entityId}
+                  onChange={(val) => setForm({ ...form, entityId: val })}
+                  options={ownerOptions}
+                  allLabel="Select Owner"
+                  searchPlaceholder="Search name, role, or branch..."
+                  ariaLabel="Select Target Owner"
+                  fullWidth
+                />
+              </div>
+
+              {duplicateTarget && (
+                <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold">
+                        Active target already exists for {duplicateTarget.entityName} ({duplicateTarget.periodLabel})
+                      </p>
+                      <p className="text-amber-800 mt-0.5">
+                        Current target: {fmt(duplicateTarget.targetAmount)} ({duplicateTarget.status ?? 'Approved'}). Revise it instead of creating a duplicate.
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openEdit(duplicateTarget)}
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    Edit Existing Target
+                  </Button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Period Type</label>
+                  <select
+                    value={form.periodType}
+                    onChange={(e) => {
+                      const pt = e.target.value as 'Daily' | 'Monthly';
+                      const synced = syncPeriodDates(
+                        pt,
+                        pt === 'Daily' ? tenantToday : tenantToday.slice(0, 7)
+                      );
+                      setForm({
+                        ...form,
+                        periodType: pt,
+                        ...synced,
+                      });
+                    }}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                  >
+                    <option value="Monthly">Monthly</option>
+                    <option value="Daily">Daily</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {form.periodType === 'Daily' ? 'Target Date' : 'Target Month'}
+                  </label>
+                  <input
+                    type={form.periodType === 'Daily' ? 'date' : 'month'}
+                    required
+                    value={form.periodLabel}
+                    onChange={(e) => {
+                      const synced = syncPeriodDates(form.periodType, e.target.value);
+                      setForm({ ...form, ...synced });
+                    }}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Effective From</label>
+                  <input
+                    type="date"
+                    required
+                    value={form.effectiveFrom}
+                    onChange={(e) => setForm({ ...form, effectiveFrom: e.target.value })}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Effective To</label>
+                  <input
+                    type="date"
+                    required
+                    min={form.effectiveFrom}
+                    value={form.effectiveTo}
+                    onChange={(e) => setForm({ ...form, effectiveTo: e.target.value })}
+                    className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Target Amount ({tenant.currency})
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={form.targetAmount}
+                  onChange={(e) => setForm({ ...form, targetAmount: Number(e.target.value) })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Formatted: <span className="font-semibold text-slate-700">{fmt(Number(form.targetAmount) || 0)}</span>
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  {editingTarget ? 'Revision Reason *' : 'Notes / Instructions (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  required={Boolean(editingTarget)}
+                  value={form.reason}
+                  onChange={(e) => setForm({ ...form, reason: e.target.value })}
+                  placeholder={
+                    editingTarget
+                      ? 'Explain why target amount or dates changed...'
+                      : 'Optional quota context or instructions...'
+                  }
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                />
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.saveAsDraft}
+                  onChange={(e) => setForm({ ...form, saveAsDraft: e.target.checked })}
+                  className="rounded border-slate-300"
+                />
+                Save as Draft (do not activate yet)
+              </label>
+
+              <ModalActions>
+                <ModalCancelButton />
+                <Button type="submit">
+                  {form.saveAsDraft
+                    ? 'Save Draft'
+                    : isAdminActor
+                      ? 'Save & Approve'
+                      : 'Submit for Approval'}
+                </Button>
+              </ModalActions>
+            </form>
+          );
+        })()}
+      </Drawer>
+
+      {/* Reassign Target Drawer */}
+      <Drawer
+        open={Boolean(reassignTarget)}
+        onClose={() => setReassignTarget(null)}
+        title="Reassign Sales Target"
+        subtitle={reassignTarget?.entityName}
+      >
+        <form onSubmit={handleConfirmReassign} className="space-y-4 text-sm">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">New Target Owner</label>
+            <SearchableSelect
+              value={reassignOwnerId}
+              onChange={setReassignOwnerId}
+              options={
+                reassignTarget?.entityType === 'store'
+                  ? eligibleStores.map((s) => ({
+                      value: s.id,
+                      label: s.name,
+                      sublabel: tenant.branches.find((b) => b.id === s.branchId)?.name ?? 'Store Counter',
+                    }))
+                  : eligibleEmployees.map((e) => ({
+                      value: e.id,
+                      label: e.name,
+                      sublabel: [e.designation, tenant.branches.find((b) => b.id === e.branchId)?.name].filter(Boolean).join(' • '),
+                    }))
+              }
+              allLabel="Select New Owner"
+              searchPlaceholder="Search owner, role, or branch..."
+              ariaLabel="Select New Target Owner"
+              fullWidth
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Reassignment Reason *</label>
+            <input
+              type="text"
+              required
+              value={reassignReason}
+              onChange={(e) => setReassignReason(e.target.value)}
+              placeholder="e.g. Territory handover or store transfer..."
+              className="w-full h-9 px-3 rounded-lg border border-slate-200"
+            />
+          </div>
+          <ModalActions>
+            <ModalCancelButton />
+            <Button type="submit">
+              {isAdminActor ? 'Confirm Reassignment' : 'Submit Reassignment'}
+            </Button>
+          </ModalActions>
+        </form>
+      </Drawer>
+    </div>
+  );
+};
