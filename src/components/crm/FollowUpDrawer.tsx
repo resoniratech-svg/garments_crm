@@ -224,7 +224,6 @@ export const CompleteFollowUpDrawer: React.FC<CompleteFollowUpDrawerProps> = ({
             </label>
             <textarea
               rows={3}
-              required
               value={outcomeNotes}
               onChange={(e) => setOutcomeNotes(e.target.value)}
               placeholder="Record what happened, customer/lead response, and decision..."

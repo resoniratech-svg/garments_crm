@@ -2,10 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
-  ArrowRight,
   Calendar,
   CheckCircle2,
   Clock,
+  Eye,
   Lock,
   PhoneCall,
   Plus,
@@ -21,6 +21,7 @@ import { CrmActivityRecord, LeadRecord, LeadStatus } from '@/types/erp';
 import { CallLoggerDrawer } from '@/components/crm/CallLoggerDrawer';
 import { ConvertLeadDrawer } from '@/components/crm/ConvertLeadDrawer';
 import { LeadEditorDrawer } from '@/components/crm/LeadEditorDrawer';
+import { LeadViewModal } from '@/components/crm/LeadViewModal';
 import {
   CompleteFollowUpDrawer,
   ScheduleFollowUpDrawer,
@@ -63,12 +64,12 @@ export const LeadsPage: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<LeadTabKey>('all');
   const [search, setSearch] = useState('');
-  const [ownerFilter, setOwnerFilter] = useState('all');
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingLead, setEditingLead] = useState<LeadRecord | null>(null);
 
   const [callLeadId, setCallLeadId] = useState<string | null>(null);
+  const [viewingLeadId, setViewingLeadId] = useState<string | null>(null);
   const [scheduleLead, setScheduleLead] = useState<LeadRecord | null>(null);
   const [convertTarget, setConvertTarget] = useState<LeadRecord | null>(null);
   const [completingFollowUp, setCompletingFollowUp] = useState<CrmActivityRecord | null>(null);
@@ -78,25 +79,6 @@ export const LeadsPage: React.FC = () => {
     () => filterByDataScope(allLeads, user, leadScope, directReportIds),
     [allLeads, user, leadScope, directReportIds]
   );
-
-  // Map leadId -> next pending/overdue follow-up (earliest date)
-  const nextFollowUpByLead = useMemo(() => {
-    const map = new Map<
-      string,
-      CrmActivityRecord & { derivedStatus: 'Pending' | 'Overdue' | 'Completed' }
-    >();
-    activities
-      .filter((a) => a.type === 'follow_up' && a.leadId)
-      .forEach((a) => {
-        const derivedStatus = deriveFollowUpStatus(a, CRM_TODAY_DATE);
-        if (derivedStatus === 'Completed') return;
-        const existing = map.get(a.leadId!);
-        if (!existing || a.date < existing.date) {
-          map.set(a.leadId!, { ...a, derivedStatus });
-        }
-      });
-    return map;
-  }, [activities]);
 
   // All open (pending/overdue/upcoming) follow-ups linked to Leads (and also any open CRM follow-ups for Follow-ups Due view)
   const leadFollowUpsDue = useMemo(() => {
@@ -121,7 +103,6 @@ export const LeadsPage: React.FC = () => {
         return { ...a, derivedStatus, bucket, lead };
       })
       .filter((a) => {
-        if (ownerFilter !== 'all' && a.employeeId !== ownerFilter) return false;
         const q = search.trim().toLowerCase();
         if (!q) return true;
         return `${a.title} ${a.description} ${a.leadName ?? ''} ${a.employeeName}`
@@ -129,17 +110,7 @@ export const LeadsPage: React.FC = () => {
           .includes(q);
       })
       .sort((a, b) => a.date.localeCompare(b.date));
-  }, [activities, scopedLeads, ownerFilter, search]);
-
-  const ownerOptions = useMemo(() => {
-    const seen = new Map<string, string>();
-    scopedLeads.forEach((l) => {
-      if (!seen.has(l.assignedEmployeeId)) {
-        seen.set(l.assignedEmployeeId, l.assignedEmployeeName);
-      }
-    });
-    return Array.from(seen.entries()).map(([id, name]) => ({ id, name }));
-  }, [scopedLeads]);
+  }, [activities, scopedLeads, search]);
 
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -151,14 +122,13 @@ export const LeadsPage: React.FC = () => {
       ) {
         return false;
       }
-      if (ownerFilter !== 'all' && l.assignedEmployeeId !== ownerFilter) return false;
       if (q) {
         const hay = `${l.leadName} ${l.companyName ?? ''} ${l.mobileNumber} ${l.leadSource} ${l.code} ${l.assignedEmployeeName}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [scopedLeads, activeTab, ownerFilter, search]);
+  }, [scopedLeads, activeTab, search]);
 
   const tabCounts = useMemo(
     () => ({
@@ -248,41 +218,7 @@ export const LeadsPage: React.FC = () => {
         }
       />
 
-      {/* Pipeline & Follow-ups Due Tabs */}
-      <div className="flex items-center gap-1.5 flex-wrap">
-        {tabs.map((tab) => {
-          const active = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setActiveTab(tab.key)}
-              className={cn(
-                'inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors',
-                active
-                  ? 'bg-accent text-white border-accent shadow-xs'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              )}
-            >
-              <span>{tab.label}</span>
-              <span
-                className={cn(
-                  'px-1.5 py-0.5 rounded-full text-[11px] tabular-nums',
-                  active
-                    ? 'bg-white/20 text-white'
-                    : tab.highlightDanger
-                    ? 'bg-rose-100 text-rose-700'
-                    : 'bg-slate-100 text-slate-600'
-                )}
-              >
-                {tab.count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Search & Employee Filter */}
+      {/* Search, Status & Employee Filter */}
       <Card>
         <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="relative flex-1 max-w-md">
@@ -299,19 +235,20 @@ export const LeadsPage: React.FC = () => {
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm text-slate-900 bg-white"
             />
           </div>
-          <select
-            value={ownerFilter}
-            onChange={(e) => setOwnerFilter(e.target.value)}
-            aria-label="Filter by assigned employee"
-            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
-          >
-            <option value="all">All Assigned Employees</option>
-            {ownerOptions.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <select
+              value={activeTab}
+              onChange={(e) => setActiveTab(e.target.value as LeadTabKey)}
+              aria-label="Filter by lead status"
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              {tabs.map((tab) => (
+                <option key={tab.key} value={tab.key}>
+                  {tab.label} ({tab.count})
+                </option>
+              ))}
+            </select>
+          </div>
         </CardContent>
       </Card>
 
@@ -393,31 +330,27 @@ export const LeadsPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap shrink-0">
-                    {fu.leadId && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => navigate(`/leads/${fu.leadId}`)}
-                      >
-                        Open Lead
-                      </Button>
-                    )}
-                    {fu.leadId && can('calls', 'create') && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setCallLeadId(fu.leadId!)}
-                      >
-                        <PhoneCall className="w-3.5 h-3.5" />
-                        Call
-                      </Button>
-                    )}
+                    {fu.leadId &&
+                      fu.lead?.status !== 'Converted' &&
+                      fu.lead?.status !== 'Lost' &&
+                      can('calls', 'create') && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setCallLeadId(fu.leadId!)}
+                          className="h-7 px-2.5 text-[11.5px] font-semibold border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/80 hover:border-emerald-300"
+                        >
+                          <PhoneCall className="w-3 h-3" />
+                          Call
+                        </Button>
+                      )}
                     {can('leads', 'edit') && (
                       <Button
                         size="sm"
                         onClick={() => setCompletingFollowUp(fu)}
+                        className="h-7 px-2.5 text-[11.5px] font-semibold"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <CheckCircle2 className="w-3 h-3" />
                         Complete
                       </Button>
                     )}
@@ -448,76 +381,49 @@ export const LeadsPage: React.FC = () => {
                     <th className="py-3 px-4">Lead Source</th>
                     <th className="py-3 px-4">Assigned Employee</th>
                     <th className="py-3 px-4">Lead Status</th>
-                    <th className="py-3 px-4">Next Follow-up Date</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {filteredLeads.map((lead) => {
-                    const nextFu = nextFollowUpByLead.get(lead.id);
-                    const isOverdue = nextFu?.derivedStatus === 'Overdue';
                     return (
                       <tr key={lead.id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4">
                           <button
                             type="button"
-                            onClick={() => navigate(`/leads/${lead.id}`)}
+                            onClick={() => setViewingLeadId(lead.id)}
                             className="text-left group"
                           >
-                            <p className="font-semibold text-slate-900 group-hover:text-accent">
+                            <p className="font-semibold text-slate-900 group-hover:text-accent whitespace-nowrap">
                               {lead.leadName}
-                            </p>
-                            <p className="text-[12.5px] text-slate-500">
-                              {lead.companyName ? `${lead.companyName} • ` : ''}
-                              <span className="font-mono">{lead.code}</span>
                             </p>
                           </button>
                         </td>
-                        <td className="py-3 px-4 font-mono text-slate-700 text-xs">
+                        <td className="py-3 px-4 font-mono text-slate-700 text-xs whitespace-nowrap">
                           {lead.mobileNumber}
                         </td>
-                        <td className="py-3 px-4 text-slate-700 text-xs">
+                        <td className="py-3 px-4 text-slate-700 text-xs whitespace-nowrap">
                           {lead.leadSource}
                         </td>
-                        <td className="py-3 px-4 text-slate-700 text-xs font-medium">
+                        <td className="py-3 px-4 text-slate-700 text-xs font-medium whitespace-nowrap">
                           {lead.assignedEmployeeName}
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 whitespace-nowrap">
                           <StatusPill tone={LEAD_STATUS_TONE[lead.status]}>
                             {lead.status}
                           </StatusPill>
                         </td>
-                        <td className="py-3 px-4 text-xs">
-                          {nextFu ? (
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={cn(
-                                  'font-mono font-medium',
-                                  isOverdue ? 'text-rose-700' : 'text-slate-700'
-                                )}
-                              >
-                                {nextFu.date}
-                              </span>
-                              <StatusPill
-                                tone={isOverdue ? 'danger' : 'warning'}
-                                hideIcon
-                              >
-                                {isOverdue ? 'Overdue' : 'Pending'}
-                              </StatusPill>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5 justify-end">
                             <Button
                               size="sm"
-                              variant="ghost"
-                              onClick={() => navigate(`/leads/${lead.id}`)}
+                              variant="outline"
+                              title={`View ${lead.leadName}`}
+                              aria-label={`View ${lead.leadName}`}
+                              onClick={() => setViewingLeadId(lead.id)}
+                              className="h-7 w-7 p-0 border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5"
                             >
-                              View
-                              <ArrowRight className="w-3 h-3" />
+                              <Eye className="w-3.5 h-3.5" />
                             </Button>
                             {lead.status !== 'Converted' &&
                               lead.status !== 'Lost' &&
@@ -526,6 +432,7 @@ export const LeadsPage: React.FC = () => {
                                   size="sm"
                                   variant="outline"
                                   onClick={() => setCallLeadId(lead.id)}
+                                  className="h-7 px-2.5 text-[11.5px] font-semibold border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/80 hover:border-emerald-300"
                                 >
                                   <PhoneCall className="w-3 h-3" />
                                   Call
@@ -538,6 +445,7 @@ export const LeadsPage: React.FC = () => {
                                   size="sm"
                                   variant="outline"
                                   onClick={() => setScheduleLead(lead)}
+                                  className="h-7 px-2.5 text-[11.5px] font-semibold border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100/80 hover:border-indigo-300"
                                 >
                                   <Calendar className="w-3 h-3" />
                                   Follow-up
@@ -563,6 +471,16 @@ export const LeadsPage: React.FC = () => {
           )}
         </Card>
       )}
+
+      {/* View Lead Modal */}
+      <LeadViewModal
+        lead={scopedLeads.find((l) => l.id === viewingLeadId) ?? null}
+        onClose={() => setViewingLeadId(null)}
+        onEdit={(leadToEdit) => {
+          setEditingLead(leadToEdit);
+          setEditorOpen(true);
+        }}
+      />
 
       {/* Create / Edit Lead Drawer */}
       <LeadEditorDrawer

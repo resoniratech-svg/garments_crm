@@ -276,14 +276,6 @@ export const TenantDashboardPage: React.FC = () => {
     : hasTenantTargets
     ? 0
     : data.kpis.myAchievedAmount;
-  const liveDirectReportsTarget = hasTenantTargets
-    ? (directReportsTargetRec?.targetAmount ?? 0)
-    : data.kpis.directReportsTargetAmount;
-  const liveDirectReportsAchieved = directReportsTargetRec
-    ? computeTargetAchieved(directReportsTargetRec, targetSettings)
-    : hasTenantTargets
-    ? 0
-    : data.kpis.directReportsAchievedAmount;
 
   const canApproveAny =
     user?.roleCategory === 'company_super_admin' ||
@@ -319,6 +311,171 @@ export const TenantDashboardPage: React.FC = () => {
       : tenantOrders;
     return base.slice(0, 4);
   }, [can, tenantOrders, selectedBranch]);
+
+  // Production-level live metrics for Sales Manager Dashboard
+  const salesManagerMetrics = useMemo(() => {
+    const teamIds = new Set([user?.id, ...directReportIds].filter(Boolean) as string[]);
+    const quoteScope = scopeOf('quotations');
+    const orderScope = scopeOf('sales_orders');
+    const custScope = scopeOf('customers');
+
+    const scopedQuotes = tenantQuotations.filter((q) => {
+      if (selectedBranch && q.branchId !== selectedBranch.id) return false;
+      if (quoteScope === 'company') return true;
+      if (quoteScope === 'branch' && user?.branchId) return q.branchId === user.branchId;
+      if (quoteScope === 'direct_reports') {
+        return teamIds.has(q.ownerId) || (q.reportingManagerId ? q.reportingManagerId === user?.id : false);
+      }
+      return q.ownerId === user?.id;
+    });
+
+    const openQuotes = scopedQuotes.filter(
+      (q) => !q.convertedOrderId && q.status !== 'Rejected' && q.status !== 'Expired'
+    );
+    const wonQuotesCount = scopedQuotes.filter(
+      (q) => q.status === 'Accepted' || Boolean(q.convertedOrderId)
+    ).length;
+    const lostQuotesCount = scopedQuotes.filter(
+      (q) => q.status === 'Rejected' || q.status === 'Expired'
+    ).length;
+    const decidedQuotesCount = wonQuotesCount + lostQuotesCount;
+    const winRatePct =
+      decidedQuotesCount > 0
+        ? ((wonQuotesCount / decidedQuotesCount) * 100).toFixed(1)
+        : scopedQuotes.length > 0
+        ? ((wonQuotesCount / scopedQuotes.length) * 100).toFixed(1)
+        : '0.0';
+    const openPipelineValue = openQuotes.reduce((sum, q) => sum + q.grandTotal, 0);
+
+    const scopedMgrOrders = tenantOrders.filter((o) => {
+      if (selectedBranch && o.branchId !== selectedBranch.id) return false;
+      if (orderScope === 'company') return true;
+      if (orderScope === 'branch' && user?.branchId) return o.branchId === user.branchId;
+      if (orderScope === 'direct_reports') {
+        return teamIds.has(o.ownerId) || (o.reportingManagerId ? o.reportingManagerId === user?.id : false);
+      }
+      return o.ownerId === user?.id;
+    });
+
+    const pendingApprovalOrders = scopedMgrOrders.filter((o) => o.status === 'Pending Approval');
+    const pendingOrdersValue = pendingApprovalOrders.reduce((sum, o) => sum + o.grandTotal, 0);
+    const confirmedOrders = scopedMgrOrders.filter(
+      (o) => o.status !== 'Draft' && o.status !== 'Pending Approval' && o.status !== 'Cancelled'
+    );
+
+    const scopedMgrCustomers = tenantCustomers.filter((c) => {
+      if (selectedBranch && c.branchId !== selectedBranch.id) return false;
+      if (custScope === 'company') return true;
+      if (custScope === 'branch' && user?.branchId) return c.branchId === user.branchId;
+      if (custScope === 'direct_reports') return teamIds.has(c.assignedEmployeeId);
+      return c.assignedEmployeeId === user?.id;
+    });
+    const activeCustomers = scopedMgrCustomers.filter((c) => c.status === 'Active');
+
+    // Direct reports monthly target achievement (fallback to summing individual employee targets if no group target)
+    const directEmpTargets = scopedEffectiveTargets.filter(
+      (t) => t.entityType === 'employee' && directReportIds.includes(t.entityId) && t.periodType === 'Monthly'
+    );
+    const targetAmount = directReportsTargetRec
+      ? directReportsTargetRec.targetAmount
+      : directEmpTargets.reduce((sum, t) => sum + t.targetAmount, 0);
+    const achievedAmount = directReportsTargetRec
+      ? computeTargetAchieved(directReportsTargetRec, targetSettings)
+      : directEmpTargets.length > 0
+      ? directEmpTargets.reduce((sum, t) => sum + computeTargetAchieved(t, targetSettings), 0)
+      : confirmedOrders.reduce((sum, o) => sum + o.grandTotal, 0);
+
+    // 6-month pipeline trend ending at tenantToday's month
+    const resolveMonthKey = (rawDate?: string): string => {
+      const currentMonthKey = tenantToday.slice(0, 7);
+      if (!rawDate) return currentMonthKey;
+      const trimmed = rawDate.trim();
+      if (/^\d{4}-\d{2}/.test(trimmed)) return trimmed.slice(0, 7);
+      const lower = trimmed.toLowerCase();
+      if (lower.startsWith('today') || lower.startsWith('yesterday')) {
+        return currentMonthKey;
+      }
+      const parsed = new Date(trimmed);
+      if (!Number.isNaN(parsed.getTime())) {
+        return `${parsed.getUTCFullYear()}-${String(parsed.getUTCMonth() + 1).padStart(2, '0')}`;
+      }
+      return currentMonthKey;
+    };
+
+    const [yearStr, monthStr] = tenantToday.split('-');
+    const baseYear = Number(yearStr) || 2026;
+    const baseMonth = (Number(monthStr) || 12) - 1;
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const pipelineTrend = Array.from({ length: 6 }, (_, idx) => {
+      const d = new Date(Date.UTC(baseYear, baseMonth - (5 - idx), 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+      const label = monthNames[d.getUTCMonth()];
+      const quotationsCount = scopedQuotes.filter((q) => resolveMonthKey(q.createdAt) === key).length;
+      const ordersCount = confirmedOrders.filter(
+        (o) => resolveMonthKey(o.confirmedDate || o.createdAt) === key
+      ).length;
+      return {
+        period: label,
+        quotations: quotationsCount,
+        orders: ordersCount,
+      };
+    });
+
+    // Full direct reports leaderboard (includes all direct reports even without a target record)
+    const directReportEmployees = employees.filter(
+      (e) => e.status === 'active' && (e.reportingManagerId === user?.id || directReportIds.includes(e.id))
+    );
+    const leaderboard = directReportEmployees
+      .map((emp) => {
+        const empTarget = scopedEffectiveTargets.find(
+          (t) => t.entityType === 'employee' && t.entityId === emp.id && t.periodType === 'Monthly'
+        );
+        const empOrders = confirmedOrders.filter((o) => o.ownerId === emp.id);
+        const empAchieved = empTarget
+          ? computeTargetAchieved(empTarget, targetSettings)
+          : empOrders.reduce((sum, o) => sum + o.grandTotal, 0);
+        const empTargetAmt = empTarget?.targetAmount ?? 0;
+        const empOrdersCount = empTarget ? empTarget.history.length : empOrders.length;
+        return {
+          id: emp.id,
+          name: emp.name,
+          unitLabel: empTarget ? empTarget.periodLabel : emp.designation || 'Sales Executive',
+          achieved: empAchieved,
+          target: empTargetAmt,
+          ordersCount: empOrdersCount,
+        };
+      })
+      .sort((a, b) => b.achieved - a.achieved);
+
+    return {
+      targetAmount,
+      achievedAmount,
+      openQuotesCount: openQuotes.length,
+      openPipelineValue,
+      winRatePct,
+      totalQuotesCount: scopedQuotes.length,
+      confirmedOrdersCount: confirmedOrders.length,
+      pendingApprovalCount: pendingApprovalOrders.length,
+      pendingOrdersValue,
+      activeCustomersCount: activeCustomers.length,
+      totalCustomersCount: scopedMgrCustomers.length,
+      pipelineTrend,
+      leaderboard,
+    };
+  }, [
+    user,
+    directReportIds,
+    scopeOf,
+    tenantQuotations,
+    tenantOrders,
+    tenantCustomers,
+    selectedBranch,
+    scopedEffectiveTargets,
+    directReportsTargetRec,
+    targetSettings,
+    tenantToday,
+    employees,
+  ]);
 
   if (!user || !tenant) return null;
 
@@ -374,7 +531,7 @@ export const TenantDashboardPage: React.FC = () => {
                 Launch POS Counter
               </Button>
             )}
-            {can('quotations', 'create') && (role === 'field_sales_executive' || role === 'sales_manager') && (
+            {can('quotations', 'create') && role === 'field_sales_executive' && (
               <Button size="sm" onClick={() => navigate('/quotations')}>
                 <FileText className="w-3.5 h-3.5" />
                 New Quotation
@@ -889,39 +1046,55 @@ export const TenantDashboardPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <StatCard
               label="Direct Reports Target Achievement"
-              value={fmt(liveDirectReportsAchieved)}
-              delta={`${Math.round((liveDirectReportsAchieved / Math.max(1, liveDirectReportsTarget)) * 100)}% of Target`}
-              deltaTone="positive"
-              subtitle={`Target: ${fmt(liveDirectReportsTarget)}`}
+              value={fmt(salesManagerMetrics.achievedAmount)}
+              delta={
+                salesManagerMetrics.targetAmount > 0
+                  ? `${Math.round((salesManagerMetrics.achievedAmount / salesManagerMetrics.targetAmount) * 100)}% of Target`
+                  : 'No Target Set'
+              }
+              deltaTone={salesManagerMetrics.targetAmount > 0 ? 'positive' : 'neutral'}
+              subtitle={
+                salesManagerMetrics.targetAmount > 0
+                  ? `Target: ${fmt(salesManagerMetrics.targetAmount)}`
+                  : `${salesManagerMetrics.leaderboard.length} direct reports`
+              }
               icon={<Target className="w-4 h-4" />}
               onClick={() => navigate('/sales-targets')}
             />
             <StatCard
               label="Open Territory Quotations"
-              value={data.kpis.openQuotations}
-              delta={`${data.kpis.quotationConversionRate} Win Rate`}
+              value={salesManagerMetrics.openQuotesCount}
+              delta={`${salesManagerMetrics.winRatePct}% Win Rate`}
               deltaTone="positive"
-              subtitle="Quotations excluded from achieved sales"
+              subtitle={`Pipeline: ${fmt(salesManagerMetrics.openPipelineValue)}`}
               icon={<FileText className="w-4 h-4" />}
               onClick={() => navigate('/quotations')}
             />
             {can('sales_orders', 'approve') && (
               <StatCard
                 label="Pending Order Approvals"
-                value={pendingApprovals.length}
-                delta="Direct Reports Queue"
-                deltaTone="neutral"
-                subtitle="Requires manager sign-off"
+                value={salesManagerMetrics.pendingApprovalCount}
+                delta={
+                  salesManagerMetrics.pendingApprovalCount > 0
+                    ? `${fmt(salesManagerMetrics.pendingOrdersValue)} Value`
+                    : 'All Caught Up'
+                }
+                deltaTone={salesManagerMetrics.pendingApprovalCount > 0 ? 'warning' : 'positive'}
+                subtitle={
+                  salesManagerMetrics.pendingApprovalCount > 0
+                    ? 'Requires manager sign-off'
+                    : 'No orders awaiting approval'
+                }
                 icon={<ClipboardCheck className="w-4 h-4" />}
                 onClick={() => navigate('/sales-orders')}
               />
             )}
             <StatCard
               label="Active Accounts in Territory"
-              value={data.kpis.activeCustomers}
-              delta={`+${data.kpis.newCustomersThisMonth} New`}
+              value={salesManagerMetrics.activeCustomersCount}
+              delta={`${salesManagerMetrics.totalCustomersCount} Total Assigned`}
               deltaTone="positive"
-              subtitle="Assigned commercial customers"
+              subtitle="Active commercial accounts"
               icon={<Building2 className="w-4 h-4" />}
               onClick={() => navigate('/customers')}
             />
@@ -929,21 +1102,41 @@ export const TenantDashboardPage: React.FC = () => {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             <Card className="lg:col-span-7">
-              <CardHeader>
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <div>
                   <CardTitle>Direct Reports Orders vs Quotations Pipeline</CardTitle>
-                  <CardDescription>Confirmed sales orders compared against quotation volume</CardDescription>
+                  <CardDescription>
+                    Live 6-month volume ({salesManagerMetrics.totalQuotesCount} quotes • {salesManagerMetrics.confirmedOrdersCount} confirmed orders)
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-4 text-xs text-slate-600 shrink-0">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-sm bg-slate-300" />
+                    Quotations
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="w-2.5 h-2.5 rounded-sm"
+                      style={{ backgroundColor: tenant.theme.accent }}
+                    />
+                    Confirmed Orders
+                  </span>
                 </div>
               </CardHeader>
               <CardContent className="h-72">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={displayedTrend} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
+                  <BarChart
+                    data={salesManagerMetrics.pipelineTrend}
+                    margin={{ top: 10, right: 12, left: -12, bottom: 0 }}
+                  >
                     <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                     <XAxis dataKey="period" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                    <Tooltip contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '12px' }} />
-                    <Bar dataKey="quotations" name="Quotations" fill="#CBD5E1" radius={[6, 6, 0, 0]} />
-                    <Bar dataKey="orders" name="Confirmed Orders" fill={tenant.theme.accent} radius={[6, 6, 0, 0]} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '12px' }}
+                    />
+                    <Bar dataKey="quotations" name="Quotations" fill="#CBD5E1" radius={[6, 6, 0, 0]} maxBarSize={28} />
+                    <Bar dataKey="orders" name="Confirmed Orders" fill={tenant.theme.accent} radius={[6, 6, 0, 0]} maxBarSize={28} />
                   </BarChart>
                 </ResponsiveContainer>
               </CardContent>
@@ -957,40 +1150,46 @@ export const TenantDashboardPage: React.FC = () => {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                {(scopedEffectiveTargets.filter((t) => t.entityType === 'employee' && t.periodType === 'Monthly').length > 0
-                  ? scopedEffectiveTargets
-                      .filter((t) => t.entityType === 'employee' && t.periodType === 'Monthly')
-                      .map((t) => ({
-                        id: t.id,
-                        name: t.entityName,
-                        unitLabel: t.periodLabel,
-                        achieved: computeTargetAchieved(t, targetSettings),
-                        target: t.targetAmount,
-                        ordersCount: t.history.length,
-                      }))
-                  : data.topPerformers
-                ).map((rep) => {
-                  const pct = Math.min(100, Math.round((rep.achieved / Math.max(1, rep.target)) * 100));
-                  return (
-                    <div key={rep.id} className="space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <div>
-                          <span className="font-semibold text-slate-900">{rep.name}</span>
-                          <span className="text-slate-400 ml-1.5">• {rep.unitLabel}</span>
+                {salesManagerMetrics.leaderboard.length === 0 ? (
+                  <EmptyState
+                    icon={<Users className="w-5 h-5" />}
+                    title="No direct reports assigned"
+                    description="Direct reports assigned to you will appear here with their live target progress."
+                  />
+                ) : (
+                  salesManagerMetrics.leaderboard.map((rep) => {
+                    const pct =
+                      rep.target > 0
+                        ? Math.min(100, Math.round((rep.achieved / rep.target) * 100))
+                        : rep.achieved > 0
+                        ? 100
+                        : 0;
+                    return (
+                      <div key={rep.id} className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-900 truncate">{rep.name}</span>
+                          <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                            {canSeeSensitive('revenue')
+                              ? `${fmt(rep.achieved)} (${pct}%)`
+                              : `${pct}% (${rep.ordersCount} orders)`}
+                          </span>
                         </div>
-                        <span className="font-bold text-slate-900 tabular-nums">
-                          {canSeeSensitive('revenue') ? `${fmt(rep.achieved)} (${pct}%)` : `${pct}% (${rep.ordersCount} orders)`}
-                        </span>
+                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-accent transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>{rep.unitLabel} • {rep.ordersCount} orders</span>
+                          {canSeeSensitive('revenue') && rep.target > 0 && (
+                            <span className="tabular-nums">Target: {fmt(rep.target)}</span>
+                          )}
+                        </div>
                       </div>
-                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-accent transition-all"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </CardContent>
             </Card>
           </div>

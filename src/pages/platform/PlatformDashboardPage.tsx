@@ -2,25 +2,12 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
-  CreditCard,
+  CheckCircle2,
   Eye,
   KeyRound,
   ShieldAlert,
   ShieldCheck,
-  Users,
 } from 'lucide-react';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { PLATFORM_DASHBOARD_DATA } from '@/data/platformData';
 import { useAppStore } from '@/store/useAppStore';
 import {
@@ -42,6 +29,7 @@ export const PlatformDashboardPage: React.FC = () => {
   const addToast = useAppStore((s) => s.addToast);
   const platformCompanies = useAppStore((s) => s.platformCompanies);
   const platformAuditLog = useAppStore((s) => s.platformAuditLog);
+  const tenants = useAppStore((s) => s.tenants);
   const [selectedCompany, setSelectedCompany] = useState<PlatformCompanyRecord | null>(null);
 
   const data = PLATFORM_DASHBOARD_DATA;
@@ -50,20 +38,7 @@ export const PlatformDashboardPage: React.FC = () => {
   const trialCompaniesCount = platformCompanies.filter((c) => c.status === 'Trial').length;
   const suspendedCompaniesCount = platformCompanies.filter((c) => c.status === 'Suspended').length;
   const expiringSoonCount = platformCompanies.filter((c) => c.status === 'Expiring Soon').length;
-  const totalActiveUsers = platformCompanies.reduce((sum, c) => sum + c.activeUsers, 0);
-  const totalSeatLimit = platformCompanies.reduce((sum, c) => sum + c.seatLimit, 0);
-  const totalStorageGb = platformCompanies.reduce((sum, c) => sum + c.storageGb, 0);
   const pendingSupportCount = data.supportAccessRequests.filter((r) => r.status !== 'Active').length;
-
-  const livePlanDistribution = [
-    { plan: 'Enterprise', color: '#4F46E5' },
-    { plan: 'Scale', color: '#0EA5E9' },
-    { plan: 'Growth', color: '#10B981' },
-    { plan: 'Starter', color: '#F59E0B' },
-  ].map((tier) => ({
-    ...tier,
-    count: platformCompanies.filter((c) => c.plan === tier.plan).length,
-  }));
 
   const statusTone = (status: PlatformCompanyRecord['status']) => {
     switch (status) {
@@ -78,6 +53,8 @@ export const PlatformDashboardPage: React.FC = () => {
     }
   };
 
+  const selectedTenantConfig = selectedCompany ? tenants[selectedCompany.id] : undefined;
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -86,7 +63,7 @@ export const PlatformDashboardPage: React.FC = () => {
           { label: 'Dashboard' },
         ]}
         title="Platform Control Overview"
-        description="Monitor tenant subscriptions, seat consumption, and governance across Resonira ERP."
+        description="Monitor registered companies, onboarding, support access, and platform governance."
         badge={<StatusPill tone="accent">Tenant Data Isolated</StatusPill>}
       />
 
@@ -95,13 +72,13 @@ export const PlatformDashboardPage: React.FC = () => {
         <div className="flex items-start sm:items-center gap-2.5 text-xs text-indigo-950">
           <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5 sm:mt-0" />
           <span>
-            <strong>Zero-Visibility Boundary:</strong> Platform Super Admins manage companies, plans, and usage telemetry only. Tenant customers, employees, orders, and financials remain inaccessible unless a time-boxed Support Access request is approved.
+            <strong>Zero-Visibility Boundary:</strong> Platform Super Admins manage companies, module access, and governance only. Tenant customers, employees, orders, and financials remain inaccessible unless a time-boxed Support Access request is approved.
           </span>
         </div>
       </div>
 
       {/* Top KPI Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <StatCard
           label="Total Registered Companies"
           value={totalCompaniesCount}
@@ -112,22 +89,13 @@ export const PlatformDashboardPage: React.FC = () => {
           onClick={() => navigate('/platform/companies')}
         />
         <StatCard
-          label="Active Subscriptions"
+          label="Active Companies"
           value={activeCompaniesCount}
           delta={`${expiringSoonCount} Expiring Soon`}
           deltaTone={expiringSoonCount > 0 ? 'warning' : 'neutral'}
-          subtitle="Across 4 commercial tiers"
-          icon={<CreditCard className="w-4 h-4" />}
-          onClick={() => navigate('/platform/subscriptions')}
-        />
-        <StatCard
-          label="Provisioned User Seats"
-          value={`${totalActiveUsers.toLocaleString()} / ${totalSeatLimit.toLocaleString()}`}
-          delta={`${totalSeatLimit > 0 ? Math.round((totalActiveUsers / totalSeatLimit) * 100) : 0}% Utilized`}
-          deltaTone="positive"
-          subtitle={`${totalStorageGb} GB storage allocated`}
-          icon={<Users className="w-4 h-4" />}
-          onClick={() => navigate('/platform/usage')}
+          subtitle="Operational tenant workspaces"
+          icon={<CheckCircle2 className="w-4 h-4" />}
+          onClick={() => navigate('/platform/companies')}
         />
         <StatCard
           label="Support Access Queue"
@@ -140,88 +108,13 @@ export const PlatformDashboardPage: React.FC = () => {
         />
       </div>
 
-      {/* Charts Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <Card className="lg:col-span-7">
-          <CardHeader>
-            <div>
-              <CardTitle>Platform Growth & Seat Utilization</CardTitle>
-              <CardDescription>Active tenant user seats across the last 6 months</CardDescription>
-            </div>
-            <StatusPill tone="info" hideIcon>
-              Global Telemetry
-            </StatusPill>
-          </CardHeader>
-          <CardContent className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={data.usageTrend} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="platUsers" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#4F46E5" stopOpacity={0.22} />
-                    <stop offset="95%" stopColor="#4F46E5" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: '10px',
-                    border: '1px solid #E2E8F0',
-                    fontSize: '12px',
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="activeUsers"
-                  name="Active Seats"
-                  stroke="#4F46E5"
-                  strokeWidth={2.2}
-                  fill="url(#platUsers)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
-
-        <Card className="lg:col-span-5">
-          <CardHeader>
-            <div>
-              <CardTitle>Subscription Plan Distribution</CardTitle>
-              <CardDescription>Companies grouped by active commercial tier</CardDescription>
-            </div>
-          </CardHeader>
-          <CardContent className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={livePlanDistribution} margin={{ top: 10, right: 12, left: -18, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                <XAxis dataKey="plan" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: '10px',
-                    border: '1px solid #E2E8F0',
-                    fontSize: '12px',
-                  }}
-                />
-                <Bar dataKey="count" name="Companies" radius={[6, 6, 0, 0]} barSize={36}>
-                  {livePlanDistribution.map((entry) => (
-                    <Cell key={entry.plan} fill={entry.color} />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
-      </div>
-
       {/* Bottom Tables: Tenant Directory Preview & Platform Activity */}
       <div className="grid grid-cols-1 2xl:grid-cols-12 gap-5">
         <Card className="2xl:col-span-7 overflow-hidden">
           <CardHeader>
             <div>
               <CardTitle>Recent Registrations & Key Tenants</CardTitle>
-              <CardDescription>Click a row to inspect subscription metadata (business data stays hidden)</CardDescription>
+              <CardDescription>Click a row to inspect company metadata (business data stays hidden)</CardDescription>
             </div>
             <Button variant="ghost" size="sm" onClick={() => navigate('/platform/companies')}>
               View all
@@ -232,8 +125,7 @@ export const PlatformDashboardPage: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                   <th className="py-2.5 px-3">Company</th>
-                  <th className="py-2.5 px-3">Plan</th>
-                  <th className="py-2.5 px-3">Seats</th>
+                  <th className="py-2.5 px-3">Region</th>
                   <th className="py-2.5 px-3">Renewal</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Inspect</th>
@@ -244,14 +136,9 @@ export const PlatformDashboardPage: React.FC = () => {
                   <tr key={co.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-3 px-3">
                       <p className="font-semibold text-slate-900">{co.name}</p>
-                      <p className="text-[13px] text-slate-600">
-                        {co.code} • {co.region}
-                      </p>
+                      <p className="text-[13px] text-slate-600">{co.code}</p>
                     </td>
-                    <td className="py-3 px-3 font-medium text-slate-700 whitespace-nowrap">{co.plan}</td>
-                    <td className="py-3 px-3 tabular-nums text-slate-700 whitespace-nowrap">
-                      {co.activeUsers}/{co.seatLimit}
-                    </td>
+                    <td className="py-3 px-3 text-slate-700 whitespace-nowrap">{co.region}</td>
                     <td className="py-3 px-3 text-slate-600 whitespace-nowrap">{co.renewalDate}</td>
                     <td className="py-3 px-3">
                       <StatusPill tone={statusTone(co.status)}>{co.status}</StatusPill>
@@ -278,7 +165,7 @@ export const PlatformDashboardPage: React.FC = () => {
           <CardHeader>
             <div>
               <CardTitle>Recent Platform Governance Activity</CardTitle>
-              <CardDescription>Provisioning, subscription & support-access logs</CardDescription>
+              <CardDescription>Provisioning, company status & support-access logs</CardDescription>
             </div>
             <Button variant="ghost" size="sm" onClick={() => navigate('/platform/audit-log')}>
               Audit log
@@ -323,12 +210,8 @@ export const PlatformDashboardPage: React.FC = () => {
       <Drawer
         open={Boolean(selectedCompany)}
         onClose={() => setSelectedCompany(null)}
-        title={selectedCompany?.name ?? ''}
-        subtitle={
-          selectedCompany
-            ? `${selectedCompany.code} • Region ${selectedCompany.region}`
-            : undefined
-        }
+        title={selectedCompany ? `${selectedCompany.name} — Metadata` : ''}
+        subtitle={selectedCompany ? `${selectedCompany.code} • ${selectedCompany.region}` : ''}
         footer={
           selectedCompany && (
             <>
@@ -365,10 +248,6 @@ export const PlatformDashboardPage: React.FC = () => {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-slate-500">Subscription Plan</p>
-                <p className="text-sm font-bold text-slate-900 mt-0.5">{selectedCompany.plan}</p>
-              </div>
-              <div className="p-3 rounded-xl border border-slate-200">
                 <p className="text-slate-500">Status</p>
                 <div className="mt-1">
                   <StatusPill tone={statusTone(selectedCompany.status)}>
@@ -377,15 +256,21 @@ export const PlatformDashboardPage: React.FC = () => {
                 </div>
               </div>
               <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-slate-500">Active Seats</p>
+                <p className="text-slate-500">Active Users</p>
                 <p className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">
-                  {selectedCompany.activeUsers} / {selectedCompany.seatLimit}
+                  {selectedCompany.activeUsers}
                 </p>
               </div>
               <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-slate-500">Storage Used</p>
+                <p className="text-slate-500">Subscribed Modules</p>
                 <p className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">
-                  {selectedCompany.storageGb} GB
+                  {selectedTenantConfig ? selectedTenantConfig.enabledModules.length : 'All'}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl border border-slate-200">
+                <p className="text-slate-500">Region</p>
+                <p className="text-sm font-semibold text-slate-900 mt-0.5">
+                  {selectedCompany.region}
                 </p>
               </div>
               <div className="p-3 rounded-xl border border-slate-200">

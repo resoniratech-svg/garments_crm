@@ -20,6 +20,7 @@ import {
   YAxis,
 } from 'recharts';
 import { useAppStore } from '@/store/useAppStore';
+import { PERMISSION_MATRIX_MODULES } from '@/services/permissions';
 import { PLATFORM_DASHBOARD_DATA } from '@/data/platformData';
 import { PlatformCompanyRecord, PlatformPlanDef } from '@/types/erp';
 import {
@@ -54,6 +55,8 @@ const statusTone = (status: PlatformCompanyRecord['status']) => {
 export const PlatformCompaniesPage: React.FC = () => {
   const navigate = useNavigate();
   const companies = useAppStore((s) => s.platformCompanies);
+  const tenants = useAppStore((s) => s.tenants);
+  const tenantEmployees = useAppStore((s) => s.tenantEmployees);
   const togglePlatformCompanyStatus = useAppStore((s) => s.togglePlatformCompanyStatus);
 
   const [search, setSearch] = useState('');
@@ -108,40 +111,53 @@ export const PlatformCompaniesPage: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                 <th className="py-3 px-4">Company & Code</th>
-                <th className="py-3 px-4">Plan</th>
-                <th className="py-3 px-4">Seats</th>
+                <th className="py-3 px-4">Subscription</th>
+                <th className="py-3 px-4">Modules</th>
                 <th className="py-3 px-4">Region</th>
+                <th className="py-3 px-4">Renewal</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filtered.map((co) => (
-                <tr key={co.id} className="hover:bg-slate-50/70">
-                  <td className="py-3 px-4">
-                    <p className="font-semibold text-slate-900">{co.name}</p>
-                    <p className="text-[11px] font-mono text-slate-500">{co.code}</p>
-                  </td>
-                  <td className="py-3 px-4 font-medium text-slate-800">{co.plan}</td>
-                  <td className="py-3 px-4 tabular-nums">{co.activeUsers} / {co.seatLimit}</td>
-                  <td className="py-3 px-4 text-slate-600">{co.region}</td>
-                  <td className="py-3 px-4"><StatusPill tone={statusTone(co.status)}>{co.status}</StatusPill></td>
-                  <td className="py-3 px-4 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <Button variant="ghost" size="sm" onClick={() => setInspectCo(co)}>
-                        <Eye className="w-3.5 h-3.5" /> Metadata
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setConfirmToggle(co)}
-                      >
-                        {co.status === 'Suspended' ? 'Reactivate' : 'Suspend'}
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {filtered.map((co) => {
+                const tCfg = tenants[co.id];
+                const price = tCfg?.subscriptionPrice ?? co.mrr;
+                const sym = tCfg?.currencySymbol ?? '$';
+                const cycle = tCfg?.billingCycle ?? 'Monthly';
+                const modCount = tCfg?.enabledModules?.length ?? PERMISSION_MATRIX_MODULES.length;
+                return (
+                  <tr key={co.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4">
+                      <p className="font-semibold text-slate-900">{co.name}</p>
+                      <p className="text-[11px] font-mono text-slate-500">{co.code}</p>
+                    </td>
+                    <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap tabular-nums">
+                      {sym}{price.toLocaleString()} / {cycle}
+                    </td>
+                    <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
+                      {modCount} module{modCount === 1 ? '' : 's'}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{co.region}</td>
+                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{co.renewalDate}</td>
+                    <td className="py-3 px-4"><StatusPill tone={statusTone(co.status)}>{co.status}</StatusPill></td>
+                    <td className="py-3 px-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button variant="ghost" size="sm" onClick={() => setInspectCo(co)}>
+                          <Eye className="w-3.5 h-3.5" /> Metadata
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setConfirmToggle(co)}
+                        >
+                          {co.status === 'Suspended' ? 'Reactivate' : 'Suspend'}
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -153,32 +169,84 @@ export const PlatformCompaniesPage: React.FC = () => {
         title={inspectCo?.name ?? ''}
         subtitle={inspectCo ? `${inspectCo.code} • ${inspectCo.region}` : undefined}
       >
-        {inspectCo && (
-          <div className="space-y-4 text-sm">
-            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2">
-              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>Tenant customers, employees, sales, and inventory remain isolated. Request Support Access for diagnostic sessions.</span>
+        {inspectCo && (() => {
+          const tCfg = tenants[inspectCo.id];
+          const csa = (tenantEmployees[inspectCo.id] ?? []).find(
+            (e) => e.roleCategory === 'company_super_admin'
+          );
+          const price = tCfg?.subscriptionPrice ?? inspectCo.mrr;
+          const sym = tCfg?.currencySymbol ?? '$';
+          const cycle = tCfg?.billingCycle ?? 'Monthly';
+          const enabledMods = tCfg?.enabledModules ?? PERMISSION_MATRIX_MODULES.map((m) => m.key);
+
+          return (
+            <div className="space-y-4 text-sm">
+              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <span>Tenant customers, employees, sales, and inventory remain isolated. Request Support Access for diagnostic sessions.</span>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl border border-slate-200">
+                  <p className="text-slate-500 text-xs">Status</p>
+                  <div className="mt-1">
+                    <StatusPill tone={statusTone(inspectCo.status)}>{inspectCo.status}</StatusPill>
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200">
+                  <p className="text-slate-500 text-xs">Subscription</p>
+                  <p className="font-bold text-slate-900 mt-0.5 tabular-nums">
+                    {sym}{price.toLocaleString()} / {cycle}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200">
+                  <p className="text-slate-500 text-xs">Legal Entity</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {tCfg?.legalName ?? inspectCo.name}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200">
+                  <p className="text-slate-500 text-xs">Currency & Region</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {tCfg?.currency ?? 'USD'} ({sym}) • {inspectCo.region}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200">
+                  <p className="text-slate-500 text-xs">Registered On</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">{inspectCo.registeredAt}</p>
+                </div>
+                <div className="p-3 rounded-xl border border-slate-200">
+                  <p className="text-slate-500 text-xs">Next Renewal</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">{inspectCo.renewalDate}</p>
+                </div>
+                {csa && (
+                  <div className="col-span-2 p-3 rounded-xl border border-slate-200">
+                    <p className="text-slate-500 text-xs">Company Super Admin</p>
+                    <p className="font-semibold text-slate-900 mt-0.5">
+                      {csa.name} • <span className="font-mono text-xs text-slate-600">{csa.email}</span>
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-xl border border-slate-200 space-y-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  Subscribed Modules ({enabledMods.length})
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {enabledMods.map((modKey) => {
+                    const label =
+                      PERMISSION_MATRIX_MODULES.find((m) => m.key === modKey)?.label ?? modKey;
+                    return (
+                      <StatusPill key={modKey} tone="info" hideIcon>
+                        {label}
+                      </StatusPill>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-slate-500">Plan</p>
-                <p className="font-bold text-slate-900 mt-0.5">{inspectCo.plan}</p>
-              </div>
-              <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-slate-500">Seats</p>
-                <p className="font-bold text-slate-900 mt-0.5 tabular-nums">{inspectCo.activeUsers}/{inspectCo.seatLimit}</p>
-              </div>
-              <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-slate-500">Storage</p>
-                <p className="font-bold text-slate-900 mt-0.5 tabular-nums">{inspectCo.storageGb} GB</p>
-              </div>
-              <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-slate-500">Renewal</p>
-                <p className="font-bold text-slate-900 mt-0.5">{inspectCo.renewalDate}</p>
-              </div>
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </Drawer>
 
       <ConfirmDialog

@@ -1,38 +1,28 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  CheckCircle2,
+  ArrowRight,
   Lock,
   PhoneCall,
-  Plus,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   Search,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { filterByDataScope } from '@/services/permissions';
 import { CRM_TODAY_DATE, deriveFollowUpStatus } from '@/data/crmOpsData';
-import { CrmActivityRecord } from '@/types/erp';
-import { CALL_OUTCOMES, CallLoggerDrawer } from '@/components/crm/CallLoggerDrawer';
-import {
-  CompleteFollowUpDrawer,
-  ScheduleFollowUpDrawer,
-} from '@/components/crm/FollowUpDrawer';
+import { CALL_OUTCOMES } from '@/components/crm/CallLoggerDrawer';
 import {
   Button,
   Card,
   CardContent,
   EmptyState,
   PageHeader,
+  StatCard,
   StatusPill,
 } from '@/components/ui/primitives';
-
-interface CallDrawerState {
-  open: boolean;
-  targetType?: 'lead' | 'customer';
-  leadId?: string;
-  customerId?: string;
-  lockTarget?: boolean;
-}
 
 export const CallsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -45,16 +35,6 @@ export const CallsPage: React.FC = () => {
   const [employeeFilter, setEmployeeFilter] = useState<string>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
-
-  const [callDrawer, setCallDrawer] = useState<CallDrawerState>({ open: false });
-  const [completingFollowUp, setCompletingFollowUp] = useState<CrmActivityRecord | null>(null);
-  const [nextFollowUpTarget, setNextFollowUpTarget] = useState<{
-    targetType: 'lead' | 'customer';
-    leadId?: string;
-    customerId?: string;
-    entityName?: string;
-    employeeId?: string;
-  } | null>(null);
 
   const callScope = scopeOf('calls');
   const scopedCalls = useMemo(
@@ -107,6 +87,20 @@ export const CallsPage: React.FC = () => {
     setDateFilter('');
   };
 
+  const callMetrics = useMemo(() => {
+    const total = filtered.length;
+    const connected = filtered.filter((c) => c.outcome === 'Connected').length;
+    const missed = filtered.filter(
+      (c) =>
+        c.outcome === 'Not Connected' ||
+        c.outcome === 'Not Reachable' ||
+        c.outcome === 'Busy'
+    ).length;
+    const callback = filtered.filter((c) => c.outcome === 'Call Back Required').length;
+    const connectRate = total > 0 ? Math.round((connected / total) * 100) : 0;
+    return { total, connected, missed, callback, connectRate };
+  }, [filtered]);
+
   if (!tenant || !user) return null;
 
   if (!can('calls', 'view')) {
@@ -144,18 +138,46 @@ export const CallsPage: React.FC = () => {
           { label: 'Calls' },
         ]}
         title="Calls & Communication Log"
-        description={`Log and track outbound & inbound calls across leads and customers in ${tenant.name}.`}
+        description={`Audit outbound & inbound call activity logged from Leads and Customers in ${tenant.name}.`}
         badge={<StatusPill tone="accent">{filtered.length} Logs</StatusPill>}
         onNavigate={(to) => navigate(to)}
-        actions={
-          can('calls', 'create') && (
-            <Button size="sm" onClick={() => setCallDrawer({ open: true })}>
-              <Plus className="w-3.5 h-3.5" />
-              Log Call
-            </Button>
-          )
-        }
       />
+
+      {/* Live Call Analytics Summary */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <StatCard
+          label="Total Calls Logged"
+          value={callMetrics.total}
+          delta={dateFilter ? dateFilter : 'All Dates'}
+          deltaTone="neutral"
+          subtitle="Filtered communication logs"
+          icon={<PhoneCall className="w-4 h-4" />}
+        />
+        <StatCard
+          label="Connected Calls"
+          value={callMetrics.connected}
+          delta={`${callMetrics.connectRate}% Connect Rate`}
+          deltaTone={callMetrics.connectRate >= 50 ? 'positive' : 'neutral'}
+          subtitle="Successful prospect & client conversations"
+          icon={<PhoneIncoming className="w-4 h-4" />}
+        />
+        <StatCard
+          label="Not Connected / Missed"
+          value={callMetrics.missed}
+          delta="Retry via Leads or Customers"
+          deltaTone={callMetrics.missed > 0 ? 'warning' : 'neutral'}
+          subtitle="Not connected, unreachable, or busy"
+          icon={<PhoneMissed className="w-4 h-4" />}
+        />
+        <StatCard
+          label="Call Back Required"
+          value={callMetrics.callback}
+          delta={callMetrics.callback > 0 ? 'Action Needed' : 'Clear'}
+          deltaTone={callMetrics.callback > 0 ? 'warning' : 'positive'}
+          subtitle="Requested follow-up callback"
+          icon={<PhoneOutgoing className="w-4 h-4" />}
+        />
+      </div>
 
       {/* Search & Filters */}
       <Card>
@@ -237,7 +259,7 @@ export const CallsPage: React.FC = () => {
             <EmptyState
               icon={<PhoneCall className="w-6 h-6" />}
               title="No matching call logs"
-              description="Adjust your search or filters, or click Log Call to record a new call."
+              description="Adjust your search or filters. Calls are logged directly from the Leads and Customers screens."
             />
           </CardContent>
         ) : (
@@ -337,17 +359,6 @@ export const CallsPage: React.FC = () => {
                               Follow-up {fuDerived}: {c.followUpDate}
                               {c.followUpTime ? ` ${c.followUpTime}` : ''}
                             </StatusPill>
-                            {fuDerived !== 'Completed' &&
-                              linkedAct &&
-                              can('calls', 'edit') && (
-                                <button
-                                  type="button"
-                                  onClick={() => setCompletingFollowUp(linkedAct)}
-                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" /> Complete
-                                </button>
-                              )}
                           </div>
                         )}
                       </td>
@@ -358,22 +369,14 @@ export const CallsPage: React.FC = () => {
                         </p>
                       </td>
                       <td className="py-3 px-4 text-right">
-                        {can('calls', 'create') && (isLeadCall ? c.leadId : c.customerId) && (
+                        {targetPath && (
                           <Button
                             size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              setCallDrawer({
-                                open: true,
-                                targetType: isLeadCall ? 'lead' : 'customer',
-                                leadId: isLeadCall ? c.leadId : undefined,
-                                customerId: !isLeadCall ? c.customerId : undefined,
-                                lockTarget: true,
-                              })
-                            }
+                            variant="ghost"
+                            onClick={() => navigate(targetPath)}
                           >
-                            <PhoneCall className="w-3 h-3" />
-                            Call Again
+                            View
+                            <ArrowRight className="w-3 h-3" />
                           </Button>
                         )}
                       </td>
@@ -385,44 +388,6 @@ export const CallsPage: React.FC = () => {
           </div>
         )}
       </Card>
-
-      <CallLoggerDrawer
-        open={callDrawer.open}
-        onClose={() => setCallDrawer({ open: false })}
-        initialTargetType={callDrawer.targetType}
-        initialLeadId={callDrawer.leadId}
-        initialCustomerId={callDrawer.customerId}
-        lockTarget={callDrawer.lockTarget}
-      />
-
-      <CompleteFollowUpDrawer
-        activity={completingFollowUp}
-        onClose={() => setCompletingFollowUp(null)}
-        onScheduleNext={(completed) => {
-          const isLead =
-            completed.targetType === 'lead' ||
-            (Boolean(completed.leadId) && !completed.customerId);
-          setNextFollowUpTarget({
-            targetType: isLead ? 'lead' : 'customer',
-            leadId: isLead ? completed.leadId : undefined,
-            customerId: !isLead ? completed.customerId : undefined,
-            entityName: isLead
-              ? completed.leadName || completed.customerName
-              : completed.customerName,
-            employeeId: completed.employeeId,
-          });
-        }}
-      />
-
-      <ScheduleFollowUpDrawer
-        open={Boolean(nextFollowUpTarget)}
-        onClose={() => setNextFollowUpTarget(null)}
-        targetType={nextFollowUpTarget?.targetType ?? 'customer'}
-        leadId={nextFollowUpTarget?.leadId}
-        customerId={nextFollowUpTarget?.customerId}
-        entityName={nextFollowUpTarget?.entityName}
-        defaultEmployeeId={nextFollowUpTarget?.employeeId}
-      />
     </div>
   );
 };

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
+  CalendarPlus,
   Download,
   Lock,
   PhoneCall,
@@ -18,6 +19,7 @@ import { deriveFollowUpStatus } from '@/data/crmOpsData';
 import { CallLoggerDrawer } from '@/components/crm/CallLoggerDrawer';
 import { ContactImportModal } from '@/components/crm/ContactImportModal';
 import { CustomerEditorDrawer } from '@/components/crm/CustomerEditorDrawer';
+import { ScheduleFollowUpDrawer } from '@/components/crm/FollowUpDrawer';
 import {
   Button,
   Card,
@@ -33,6 +35,7 @@ import {
 export const CustomersPage: React.FC = () => {
   const navigate = useNavigate();
   const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
+  const allCalls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
   const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const reassignCustomerOwner = useAppStore((s) => s.reassignCustomerOwner);
@@ -44,7 +47,6 @@ export const CustomersPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [followUpFilter, setFollowUpFilter] = useState<'all' | 'due' | 'overdue'>('all');
   const [catFilter, setCatFilter] = useState('all');
-  const [ownerFilter, setOwnerFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
   const pageSize = 8;
@@ -54,6 +56,7 @@ export const CustomersPage: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
 
   const [callCustomerId, setCallCustomerId] = useState<string | null>(null);
+  const [scheduleCustomer, setScheduleCustomer] = useState<CustomerRecord | null>(null);
   const [reassignTarget, setReassignTarget] = useState<CustomerRecord | null>(null);
   const [nextOwnerId, setNextOwnerId] = useState('');
 
@@ -62,6 +65,16 @@ export const CustomersPage: React.FC = () => {
     () => filterByDataScope(allCustomers, user, custScope, directReportIds),
     [allCustomers, user, custScope, directReportIds]
   );
+
+  const latestCallByCustomer = useMemo(() => {
+    const map = new Map<string, (typeof allCalls)[number]>();
+    allCalls.forEach((c) => {
+      if (c.customerId && !map.has(c.customerId)) {
+        map.set(c.customerId, c);
+      }
+    });
+    return map;
+  }, [allCalls]);
 
   const followUpCountsByCustomer = useMemo(() => {
     const map: Record<string, { pending: number; overdue: number; nextDate?: string }> = {};
@@ -80,16 +93,6 @@ export const CustomersPage: React.FC = () => {
     return map;
   }, [activities]);
 
-  const ownerOptions = useMemo(() => {
-    const seen = new Map<string, string>();
-    scopedCustomers.forEach((c) => {
-      if (!seen.has(c.assignedEmployeeId)) {
-        seen.set(c.assignedEmployeeId, c.assignedEmployeeName);
-      }
-    });
-    return Array.from(seen.entries()).map(([id, name]) => ({ id, name }));
-  }, [scopedCustomers]);
-
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return scopedCustomers.filter((c) => {
@@ -98,7 +101,6 @@ export const CustomersPage: React.FC = () => {
         return false;
       }
       if (catFilter !== 'all' && c.category !== catFilter) return false;
-      if (ownerFilter !== 'all' && c.assignedEmployeeId !== ownerFilter) return false;
       if (statusFilter !== 'all' && c.status !== statusFilter) return false;
       if (q) {
         const hay = `${c.businessName} ${c.contactPerson} ${c.code} ${c.phone} ${c.email} ${c.city}`.toLowerCase();
@@ -106,7 +108,7 @@ export const CustomersPage: React.FC = () => {
       }
       return true;
     });
-  }, [scopedCustomers, followUpFilter, followUpCountsByCustomer, catFilter, ownerFilter, statusFilter, search]);
+  }, [scopedCustomers, followUpFilter, followUpCountsByCustomer, catFilter, statusFilter, search]);
 
   const followUpFilterCounts = useMemo(() => {
     let due = 0;
@@ -235,56 +237,6 @@ export const CustomersPage: React.FC = () => {
         }
       />
 
-      <div className="flex items-center gap-1.5 flex-wrap">
-        {(
-          [
-            { key: 'all', label: 'All', count: followUpFilterCounts.all },
-            { key: 'due', label: 'Follow-up Due', count: followUpFilterCounts.due },
-            {
-              key: 'overdue',
-              label: 'Overdue',
-              count: followUpFilterCounts.overdue,
-              danger: followUpFilterCounts.overdue > 0,
-            },
-          ] as Array<{
-            key: 'all' | 'due' | 'overdue';
-            label: string;
-            count: number;
-            danger?: boolean;
-          }>
-        ).map((tab) => {
-          const active = followUpFilter === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => {
-                setFollowUpFilter(tab.key);
-                setPage(1);
-              }}
-              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                active
-                  ? 'bg-accent text-white border-accent shadow-xs'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              <span>{tab.label}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[11px] tabular-nums ${
-                  active
-                    ? 'bg-white/20 text-white'
-                    : tab.danger
-                    ? 'bg-rose-100 text-rose-700'
-                    : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                {tab.count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
       <Card>
         <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="relative flex-1 max-w-md">
@@ -301,6 +253,19 @@ export const CustomersPage: React.FC = () => {
             />
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            <select
+              value={followUpFilter}
+              onChange={(e) => {
+                setFollowUpFilter(e.target.value as 'all' | 'due' | 'overdue');
+                setPage(1);
+              }}
+              aria-label="Filter by follow-up status"
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All ({followUpFilterCounts.all})</option>
+              <option value="due">Follow-up Due ({followUpFilterCounts.due})</option>
+              <option value="overdue">Overdue ({followUpFilterCounts.overdue})</option>
+            </select>
             <select
               value={catFilter}
               onChange={(e) => {
@@ -319,22 +284,6 @@ export const CustomersPage: React.FC = () => {
               ).map((c) => (
                 <option key={c} value={c}>
                   {c}
-                </option>
-              ))}
-            </select>
-            <select
-              value={ownerFilter}
-              onChange={(e) => {
-                setOwnerFilter(e.target.value);
-                setPage(1);
-              }}
-              aria-label="Filter by assigned employee"
-              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
-            >
-              <option value="all">All Assigned Employees</option>
-              {ownerOptions.map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
                 </option>
               ))}
             </select>
@@ -422,33 +371,51 @@ export const CustomersPage: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-3 px-4">
-                        {counts ? (
-                          <div className="space-y-1">
-                            {counts.nextDate && (
-                              <p
-                                className={`font-mono text-xs font-medium ${
-                                  counts.overdue > 0 ? 'text-rose-700' : 'text-slate-700'
-                                }`}
-                              >
-                                {counts.nextDate}
-                              </p>
-                            )}
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {counts.overdue > 0 && (
-                                <StatusPill tone="danger" hideIcon>
-                                  {counts.overdue} Overdue
-                                </StatusPill>
+                        <div className="space-y-1">
+                          {counts ? (
+                            <div className="space-y-1">
+                              {counts.nextDate && (
+                                <p
+                                  className={`font-mono text-xs font-medium ${
+                                    counts.overdue > 0 ? 'text-rose-700' : 'text-slate-700'
+                                  }`}
+                                >
+                                  {counts.nextDate}
+                                </p>
                               )}
-                              {counts.pending > 0 && (
-                                <StatusPill tone="warning" hideIcon>
-                                  {counts.pending} Pending
-                                </StatusPill>
-                              )}
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {counts.overdue > 0 && (
+                                  <StatusPill tone="danger" hideIcon>
+                                    {counts.overdue} Overdue
+                                  </StatusPill>
+                                )}
+                                {counts.pending > 0 && (
+                                  <StatusPill tone="warning" hideIcon>
+                                    {counts.pending} Pending
+                                  </StatusPill>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        ) : (
-                          <span className="text-[13px] text-slate-500">—</span>
-                        )}
+                          ) : (
+                            <span className="text-[13px] text-slate-500">—</span>
+                          )}
+                          {latestCallByCustomer.get(c.id) && (
+                            <div>
+                              <StatusPill
+                                tone={
+                                  latestCallByCustomer.get(c.id)!.outcome === 'Connected'
+                                    ? 'success'
+                                    : latestCallByCustomer.get(c.id)!.outcome === 'Call Back Required'
+                                    ? 'warning'
+                                    : 'neutral'
+                                }
+                                hideIcon
+                              >
+                                Last Call: {latestCallByCustomer.get(c.id)!.outcome}
+                              </StatusPill>
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4">
                         <StatusPill tone={c.status === 'Active' ? 'success' : 'danger'}>
@@ -473,6 +440,16 @@ export const CustomersPage: React.FC = () => {
                               onClick={() => setCallCustomerId(c.id)}
                             >
                               <PhoneCall className="w-3.5 h-3.5 text-emerald-600" /> Call
+                            </Button>
+                          )}
+                          {can('customers', 'edit') && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              title="Schedule follow-up"
+                              onClick={() => setScheduleCustomer(c)}
+                            >
+                              <CalendarPlus className="w-3.5 h-3.5" /> Follow-up
                             </Button>
                           )}
                         </div>
@@ -563,6 +540,15 @@ export const CustomersPage: React.FC = () => {
         onClose={() => setCallCustomerId(null)}
         initialCustomerId={callCustomerId ?? undefined}
         lockCustomer
+      />
+
+      <ScheduleFollowUpDrawer
+        open={Boolean(scheduleCustomer)}
+        onClose={() => setScheduleCustomer(null)}
+        targetType="customer"
+        customerId={scheduleCustomer?.id}
+        entityName={scheduleCustomer?.businessName}
+        defaultEmployeeId={scheduleCustomer?.assignedEmployeeId}
       />
     </div>
   );

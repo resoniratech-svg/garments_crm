@@ -1669,6 +1669,8 @@ export const useAppStore = create<AppState>()(
     const canManageTeams =
       actor?.roleCategory === 'company_super_admin' ||
       actor?.roleCategory === 'company_admin' ||
+      actor?.roleCategory === 'sales_manager' ||
+      actor?.roleCategory === 'field_sales_manager' ||
       Boolean(
         actor?.permissions.modules.employees?.actions.some((a) =>
           ['create', 'edit', 'manage'].includes(a)

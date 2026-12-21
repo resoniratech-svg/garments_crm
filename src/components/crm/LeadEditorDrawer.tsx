@@ -49,21 +49,41 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
   const [leadName, setLeadName] = useState('');
   const [companyName, setCompanyName] = useState('');
   const [mobileNumber, setMobileNumber] = useState('');
+  const [mobileError, setMobileError] = useState('');
   const [email, setEmail] = useState('');
   const [leadSource, setLeadSource] = useState('Walk-in');
+  const [customLeadSource, setCustomLeadSource] = useState('');
+  const [leadSourceError, setLeadSourceError] = useState('');
   const [assignedEmployeeId, setAssignedEmployeeId] = useState('');
   const [branchId, setBranchId] = useState('');
   const [status, setStatus] = useState<LeadStatus>('New');
   const [notes, setNotes] = useState('');
 
+  const extractTenDigits = (raw: string) => {
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length > 10 && digits.startsWith('91')) {
+      return digits.slice(2, 12);
+    }
+    return digits.slice(0, 10);
+  };
+
   useEffect(() => {
     if (!open) return;
+    setMobileError('');
+    setLeadSourceError('');
     if (lead) {
       setLeadName(lead.leadName);
       setCompanyName(lead.companyName ?? '');
-      setMobileNumber(lead.mobileNumber);
+      setMobileNumber(extractTenDigits(lead.mobileNumber));
       setEmail(lead.email ?? '');
-      setLeadSource(lead.leadSource || 'Walk-in');
+      const existingSource = lead.leadSource || 'Walk-in';
+      if (LEAD_SOURCES.includes(existingSource)) {
+        setLeadSource(existingSource);
+        setCustomLeadSource('');
+      } else {
+        setLeadSource('Other');
+        setCustomLeadSource(existingSource);
+      }
       setAssignedEmployeeId(lead.assignedEmployeeId);
       setBranchId(lead.branchId);
       setStatus(lead.status);
@@ -74,6 +94,7 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
       setMobileNumber('');
       setEmail('');
       setLeadSource('Walk-in');
+      setCustomLeadSource('');
       setAssignedEmployeeId(user?.id || activeEmployees[0]?.id || '');
       setBranchId(user?.branchId || tenant?.branches[0]?.id || `${activeTenantId}-b1`);
       setStatus('New');
@@ -83,7 +104,19 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!leadName.trim() || !mobileNumber.trim()) return;
+    if (!leadName.trim()) return;
+
+    if (!/^\d{10}$/.test(mobileNumber)) {
+      setMobileError('Enter a valid 10-digit mobile number');
+      return;
+    }
+
+    const resolvedLeadSource =
+      leadSource === 'Other' ? customLeadSource.trim() : leadSource;
+    if (!resolvedLeadSource) {
+      setLeadSourceError('Please enter a lead source');
+      return;
+    }
 
     const assignedEmp =
       activeEmployees.find((emp) => emp.id === assignedEmployeeId) ??
@@ -93,14 +126,16 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
       lead?.code ??
       `LD-${(tenant?.code ?? activeTenantId).slice(0, 3).toUpperCase()}-${101 + leads.length}`;
 
+    const formattedMobile = `+91 ${mobileNumber.slice(0, 5)} ${mobileNumber.slice(5)}`;
+
     const record: LeadRecord = {
       id: lead?.id ?? `${activeTenantId}-ld-${Date.now().toString(36)}`,
       code: nextCode,
       leadName: leadName.trim(),
       companyName: companyName.trim() || undefined,
-      mobileNumber: mobileNumber.trim(),
+      mobileNumber: formattedMobile,
       email: email.trim() || undefined,
-      leadSource,
+      leadSource: resolvedLeadSource,
       assignedEmployeeId: assignedEmp?.id ?? user?.id ?? '',
       assignedEmployeeName: assignedEmp?.name ?? user?.name ?? 'Assigned Rep',
       branchId: branchId || `${activeTenantId}-b1`,
@@ -156,14 +191,28 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Mobile Number *</label>
-            <input
-              type="text"
-              required
-              value={mobileNumber}
-              onChange={(e) => setMobileNumber(e.target.value)}
-              placeholder="+91 98450 00000"
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-            />
+            <div className="flex items-center">
+              <span className="inline-flex items-center h-9 px-2.5 rounded-l-lg border border-r-0 border-slate-200 bg-slate-50 text-slate-600 font-semibold text-xs shrink-0">
+                +91
+              </span>
+              <input
+                type="tel"
+                inputMode="numeric"
+                required
+                maxLength={10}
+                value={mobileNumber}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
+                  setMobileNumber(digits);
+                  if (mobileError && digits.length === 10) setMobileError('');
+                }}
+                placeholder="9845000000"
+                className="w-full h-9 px-3 rounded-r-lg border border-slate-200 bg-white"
+              />
+            </div>
+            {mobileError && (
+              <p className="text-xs text-rose-600 mt-1">{mobileError}</p>
+            )}
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Email</label>
@@ -182,7 +231,13 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
             <label className="block font-semibold text-slate-700 mb-1">Lead Source</label>
             <select
               value={leadSource}
-              onChange={(e) => setLeadSource(e.target.value)}
+              onChange={(e) => {
+                setLeadSource(e.target.value);
+                if (e.target.value !== 'Other') {
+                  setCustomLeadSource('');
+                  setLeadSourceError('');
+                }
+              }}
               className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
             >
               {LEAD_SOURCES.map((src) => (
@@ -190,7 +245,26 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
                   {src}
                 </option>
               ))}
+              <option value="Other">Other</option>
             </select>
+            {leadSource === 'Other' && (
+              <div className="mt-2">
+                <input
+                  type="text"
+                  required
+                  value={customLeadSource}
+                  onChange={(e) => {
+                    setCustomLeadSource(e.target.value);
+                    if (leadSourceError && e.target.value.trim()) setLeadSourceError('');
+                  }}
+                  placeholder="Enter lead source manually"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
+                {leadSourceError && (
+                  <p className="text-xs text-rose-600 mt-1">{leadSourceError}</p>
+                )}
+              </div>
+            )}
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Lead Status</label>

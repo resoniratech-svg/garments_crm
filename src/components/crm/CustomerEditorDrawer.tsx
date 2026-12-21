@@ -36,6 +36,7 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
   const [customCategoriesByTenant, setCustomCategoriesByTenant] = useState<Record<string, string[]>>({});
   const [addingCustomCategory, setAddingCustomCategory] = useState(false);
   const [customCategoryInput, setCustomCategoryInput] = useState('');
+  const [customSourceInput, setCustomSourceInput] = useState('');
 
   const isNew = !editingCustomer;
 
@@ -76,6 +77,7 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
     setFormError(null);
     setAddingCustomCategory(false);
     setCustomCategoryInput('');
+    setCustomSourceInput('');
     if (editingCustomer) {
       setShowAdditional(
         Boolean(
@@ -209,8 +211,12 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
     const finalCategory = addingCustomCategory
       ? registerCustomCategory(customCategoryInput)
       : draft.category.trim();
+    const finalSource =
+      draft.leadSource === 'Other'
+        ? customSourceInput.trim()
+        : (draft.leadSource ?? '').trim();
 
-    if (!cleanBiz || !cleanContact || !cleanPhone || !finalCategory || !draft.leadSource?.trim()) {
+    if (!cleanBiz || !cleanContact || !cleanPhone || !finalCategory || !finalSource) {
       setFormError('Please fill in all required fields (Business Name, Category, Customer Source, Contact Person, and Mobile / Phone).');
       return;
     }
@@ -247,7 +253,7 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
         businessName: cleanBiz,
         contactPerson: cleanContact,
         category: finalCategory,
-        leadSource: draft.leadSource.trim(),
+        leadSource: finalSource,
         phone: cleanPhone,
         email: cleanEmail,
         state: draft.state?.trim() || undefined,
@@ -484,7 +490,11 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">Customer Source *</label>
                 <select
                   value={draft.leadSource ?? 'Walk-in'}
-                  onChange={(e) => setDraft({ ...draft, leadSource: e.target.value })}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setDraft({ ...draft, leadSource: nextVal });
+                    if (nextVal !== 'Other') setCustomSourceInput('');
+                  }}
                   required
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
                 >
@@ -494,6 +504,16 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
                     </option>
                   ))}
                 </select>
+                {draft.leadSource === 'Other' && (
+                  <input
+                    type="text"
+                    required
+                    value={customSourceInput}
+                    onChange={(e) => setCustomSourceInput(e.target.value)}
+                    placeholder="Enter customer source manually"
+                    className="mt-2 w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                  />
+                )}
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Status *</label>

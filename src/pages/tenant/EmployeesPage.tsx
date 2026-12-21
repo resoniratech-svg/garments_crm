@@ -200,6 +200,8 @@ export const EmployeesPage: React.FC = () => {
   const canManageTeams =
     user.roleCategory === 'company_super_admin' ||
     user.roleCategory === 'company_admin' ||
+    user.roleCategory === 'sales_manager' ||
+    user.roleCategory === 'field_sales_manager' ||
     can('employees', 'create') ||
     can('employees', 'edit');
   const canDeactivateEmp = hasCapability('deactivateEmployees');
@@ -669,11 +671,8 @@ export const EmployeesPage: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openViewModal(emp.id)}
-                            className="flex items-center gap-2.5 text-left group"
+                            className="flex items-center text-left group"
                           >
-                            <div className="w-8 h-8 rounded-lg bg-accent-soft text-accent-fg border border-accent-border font-bold text-[12.5px] flex items-center justify-center shrink-0">
-                              {emp.avatarInitials}
-                            </div>
                             <span className="text-[14px] font-semibold text-slate-900 group-hover:text-accent transition-colors leading-snug">
                               {emp.name}
                             </span>
