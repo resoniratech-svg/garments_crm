@@ -18,6 +18,10 @@ import {
   InvoiceRecord,
   LeadRecord,
   LeadStatus,
+  LeaveBalanceRecord,
+  LeaveDayMode,
+  LeaveRecord,
+  LeaveType,
   NotificationItem,
   NotificationPreferences,
   OrgStore,
@@ -59,6 +63,7 @@ import {
   TenantBranch,
   TenantConfig,
   TenantDashboardData,
+  TenantModuleKey,
   TenantExtendedSettings,
   TenantId,
   TenantTargetSettings,
@@ -164,6 +169,10 @@ export interface OnboardTenantPayload {
   superAdminEmail: string;
   superAdminUsername: string;
   superAdminCode: string;
+  superAdminPassword?: string;
+  enabledModules?: TenantModuleKey[];
+  subscriptionPrice?: number;
+  billingCycle?: 'Monthly' | 'Annual';
 }
 
 interface AppState {
@@ -195,6 +204,8 @@ interface AppState {
   tenantCalls: Record<string, CallLogRecord[]>;
   activities: Record<string, CrmActivityRecord[]>;
   tenantAttendance: Record<string, AttendanceRecord[]>;
+  tenantLeaves: Record<string, LeaveRecord[]>;
+  tenantLeaveBalances: Record<string, Record<string, LeaveBalanceRecord>>;
   tenantVisits: Record<string, FieldVisitRecord[]>;
   tenantTasks: Record<string, TaskRecord[]>;
   tenantMeetings: Record<string, CalendarMeetingRecord[]>;
@@ -359,6 +370,26 @@ interface AppState {
   ) => void;
   requestAttendanceCorrection: (attendanceId: string, requestedCheckOut: string, reason: string) => void;
   reviewAttendanceCorrection: (attendanceId: string, decision: 'Approved' | 'Rejected') => void;
+  requestLeave: (params: {
+    leaveType: LeaveType;
+    dayMode: LeaveDayMode;
+    fromDate: string;
+    toDate: string;
+    reason: string;
+    handoverNote?: string;
+  }) => LeaveRecord | null;
+  reviewLeave: (params: {
+    leaveId: string;
+    decision: 'Approved' | 'Rejected';
+    remarks?: string;
+    taskAdjustments?: Array<{
+      taskId: string;
+      action: 'reschedule' | 'reassign' | 'keep';
+      newDueDate?: string;
+      newAssigneeId?: string;
+    }>;
+  }) => boolean;
+  cancelLeave: (leaveId: string) => void;
   upsertFieldVisit: (visit: FieldVisitRecord, isNew: boolean) => void;
   createTask: (task: Omit<TaskRecord, 'id' | 'updatedAt' | 'reviewStatus'>) => TaskRecord;
   updateTaskProgress: (params: {
@@ -631,6 +662,57 @@ export const useAppStore = create<AppState>()(
   tenantCalls: { ...INITIAL_CALLS },
   activities: { ...INITIAL_ACTIVITIES },
   tenantAttendance: { ...INITIAL_ATTENDANCE },
+  tenantLeaves: {
+    alpha: [
+      {
+        id: 'LV-ALPHA-101',
+        tenantId: 'alpha',
+        employeeId: 'alpha-u-se',
+        employeeName: 'Siddharth Nair',
+        reportingManagerId: 'alpha-u-sm',
+        branchId: 'alpha-b1',
+        leaveType: 'Casual',
+        dayMode: 'Full Day',
+        fromDate: '2026-12-11',
+        toDate: '2026-12-11',
+        daysCount: 1,
+        reason: 'Family function in Mysuru',
+        handoverNote: 'Vikram Deshmukh will cover urgent order confirmations.',
+        status: 'Pending',
+        appliedAt: '2026-12-10 09:30',
+      },
+      {
+        id: 'LV-ALPHA-102',
+        tenantId: 'alpha',
+        employeeId: 'alpha-u-bs',
+        employeeName: 'Divya Sharma',
+        reportingManagerId: 'alpha-u-ca',
+        branchId: 'alpha-b1',
+        leaveType: 'Sick',
+        dayMode: 'Full Day',
+        fromDate: '2026-12-08',
+        toDate: '2026-12-08',
+        daysCount: 1,
+        reason: 'Seasonal fever and doctor consultation',
+        status: 'Approved',
+        appliedAt: '2026-12-08 08:15',
+        reviewedById: 'alpha-u-ca',
+        reviewedByName: 'Ananya Iyer',
+        reviewedAt: '2026-12-08 09:00',
+        reviewRemarks: 'Approved. Take rest.',
+      },
+    ],
+    beta: [],
+    gamma: [],
+  },
+  tenantLeaveBalances: {
+    alpha: {
+      'alpha-u-se': { casualTotal: 12, casualUsed: 1, sickTotal: 8, sickUsed: 0, earnedTotal: 15, earnedUsed: 2 },
+      'alpha-u-bs': { casualTotal: 12, casualUsed: 0, sickTotal: 8, sickUsed: 1, earnedTotal: 15, earnedUsed: 1 },
+    },
+    beta: {},
+    gamma: {},
+  },
   tenantVisits: { ...INITIAL_VISITS },
   tenantTasks: { ...INITIAL_TASKS },
   tenantMeetings: { ...INITIAL_MEETINGS },
@@ -747,56 +829,83 @@ export const useAppStore = create<AppState>()(
     const cleanId = identifier.trim().toLowerCase();
     const cleanCode = tenantCodeOrId.trim().toLowerCase();
 
-    if (!cleanId || !password.trim()) {
-      return { ok: false, error: 'Please enter your username/email/employee ID and password.' };
-    }
-    if (password.trim().length < 4) {
-      return { ok: false, error: 'Invalid credentials. Password must be at least 4 characters.' };
+    if (!cleanId || !password) {
+      return { ok: false, error: 'Please enter your email/username and password.' };
     }
 
-    if (
-      cleanCode === 'resonira' ||
-      cleanCode === 'platform' ||
+    const isPlatformMatch =
       cleanId === PLATFORM_SUPER_ADMIN.email.toLowerCase() ||
       cleanId === PLATFORM_SUPER_ADMIN.username.toLowerCase() ||
-      cleanId === PLATFORM_SUPER_ADMIN.employeeCode.toLowerCase()
-    ) {
+      cleanId === PLATFORM_SUPER_ADMIN.employeeCode.toLowerCase();
+
+    if (isPlatformMatch) {
+      if (password !== 'Admin@123' && password !== 'demo-password') {
+        return { ok: false, error: 'Invalid credentials. Please check your email and password.' };
+      }
       get().loginAsDemoRole('platform_super_admin');
       return { ok: true };
     }
 
-    const matchedTenant = Object.values(get().tenants).find(
-      (t) =>
-        t.id.toLowerCase() === cleanCode ||
-        t.code.toLowerCase() === cleanCode ||
-        t.name.toLowerCase() === cleanCode
-    );
+    let matchedTenant = cleanCode
+      ? Object.values(get().tenants).find(
+          (t) =>
+            t.id.toLowerCase() === cleanCode ||
+            t.code.toLowerCase() === cleanCode ||
+            t.name.toLowerCase() === cleanCode
+        )
+      : undefined;
 
-    if (!matchedTenant) {
+    if (cleanCode && !matchedTenant) {
       return {
         ok: false,
-        error: 'Workspace code not found. Use ALPHA-ENT, BETA-RET, GAMMA-GRP, or select a demo tenant.',
+        error: 'Workspace code not found. Leave blank to auto-detect from your email.',
       };
     }
 
-    const tenantUsers = get().tenantEmployees[matchedTenant.id] ?? [];
-    const foundUser = tenantUsers.find(
-      (u) =>
-        u.email.toLowerCase() === cleanId ||
-        u.username.toLowerCase() === cleanId ||
-        u.employeeCode.toLowerCase() === cleanId
-    );
+    let foundUser: EmployeeRecord | undefined;
+    if (matchedTenant) {
+      const tenantUsers = get().tenantEmployees[matchedTenant.id] ?? [];
+      foundUser = tenantUsers.find(
+        (u) =>
+          u.email.toLowerCase() === cleanId ||
+          u.username.toLowerCase() === cleanId ||
+          u.employeeCode.toLowerCase() === cleanId
+      );
+    } else {
+      for (const t of Object.values(get().tenants)) {
+        const match = (get().tenantEmployees[t.id] ?? []).find(
+          (u) =>
+            u.email.toLowerCase() === cleanId ||
+            u.username.toLowerCase() === cleanId ||
+            u.employeeCode.toLowerCase() === cleanId
+        );
+        if (match) {
+          matchedTenant = t;
+          foundUser = match;
+          break;
+        }
+      }
+    }
 
-    if (!foundUser) {
+    if (!matchedTenant || !foundUser) {
       return {
         ok: false,
-        error: `No account matching "${identifier}" in ${matchedTenant.name}. Try the Demo Access Panel.`,
+        error: 'Invalid credentials. No active account found for that email or username.',
       };
     }
     if (foundUser.status !== 'active') {
       return {
         ok: false,
         error: `Account "${foundUser.name}" is deactivated. Contact your administrator.`,
+      };
+    }
+    const isPasswordValid = foundUser.password
+      ? password === foundUser.password
+      : password === 'Admin@123' || password === 'demo-password';
+    if (!isPasswordValid) {
+      return {
+        ok: false,
+        error: 'Invalid credentials. Please check your email and password.',
       };
     }
 
@@ -931,6 +1040,11 @@ export const useAppStore = create<AppState>()(
 
     const mappedPlan: TenantConfig['plan'] =
       payload.plan === 'Starter' ? 'Growth' : payload.plan;
+    const selectedModules: TenantModuleKey[] =
+      payload.enabledModules && payload.enabledModules.length > 0
+        ? payload.enabledModules
+        : ALL_TENANT_MODULES;
+    const allowedSet = new Set<TenantModuleKey>(selectedModules);
 
     const newTenant: TenantConfig = {
       id: tenantId,
@@ -945,6 +1059,8 @@ export const useAppStore = create<AppState>()(
       timezone: payload.timezone,
       dateFormat: payload.dateFormat,
       plan: mappedPlan,
+      subscriptionPrice: payload.subscriptionPrice,
+      billingCycle: payload.billingCycle ?? 'Monthly',
       subscriptionStatus: 'Active',
       renewalDate: '10 Dec 2027',
       seatsUsed: 1,
@@ -964,8 +1080,15 @@ export const useAppStore = create<AppState>()(
           status: 'active',
         },
       ],
-      enabledModules: ALL_TENANT_MODULES,
+      enabledModules: selectedModules,
     };
+
+    const fullSuperProfile = buildCompanySuperAdminProfile();
+    const filteredSuperModules = Object.fromEntries(
+      Object.entries(fullSuperProfile.modules).filter(([key]) =>
+        allowedSet.has(key as TenantModuleKey)
+      )
+    ) as typeof fullSuperProfile.modules;
 
     const initials = payload.superAdminName
       .split(' ')
@@ -989,9 +1112,13 @@ export const useAppStore = create<AppState>()(
       roleCategory: 'company_super_admin',
       roleLabel: 'Company Super Admin',
       assignedRoles: ['Company Super Admin'],
-      permissions: buildCompanySuperAdminProfile(),
+      permissions: {
+        ...fullSuperProfile,
+        modules: filteredSuperModules,
+      },
       status: 'active',
       phone: '+1 (555) 010-0001',
+      password: payload.superAdminPassword || undefined,
       address: newTenant.branches[0].city,
       joiningDate: '2026-12-10',
       employmentStatus: 'Permanent',
@@ -1087,7 +1214,18 @@ export const useAppStore = create<AppState>()(
       activeUsers: 1,
       seatLimit: payload.seatsLimit,
       storageGb: 0.2,
-      mrr: payload.plan === 'Enterprise' ? 1450 : payload.plan === 'Scale' ? 780 : payload.plan === 'Growth' ? 420 : 190,
+      mrr:
+        typeof payload.subscriptionPrice === 'number'
+          ? payload.billingCycle === 'Annual'
+            ? Math.round(payload.subscriptionPrice / 12)
+            : payload.subscriptionPrice
+          : payload.plan === 'Enterprise'
+          ? 1450
+          : payload.plan === 'Scale'
+          ? 780
+          : payload.plan === 'Growth'
+          ? 420
+          : 190,
       renewalDate: newTenant.renewalDate,
       region: payload.region,
       registeredAt: '10 Dec 2026',
@@ -1116,7 +1254,17 @@ export const useAppStore = create<AppState>()(
       tenantEmployees: { ...s.tenantEmployees, [tenantId]: [superAdmin] },
       tenantRoleTemplates: {
         ...s.tenantRoleTemplates,
-        [tenantId]: buildStandardRoleTemplates(),
+        [tenantId]: buildStandardRoleTemplates().map((tpl) => ({
+          ...tpl,
+          profile: {
+            ...tpl.profile,
+            modules: Object.fromEntries(
+              Object.entries(tpl.profile.modules).filter(([key]) =>
+                allowedSet.has(key as TenantModuleKey)
+              )
+            ) as typeof tpl.profile.modules,
+          },
+        })),
       },
       tenantPermissionHistory: {
         ...s.tenantPermissionHistory,
@@ -1145,6 +1293,8 @@ export const useAppStore = create<AppState>()(
       tenantCalls: { ...s.tenantCalls, [tenantId]: defaultCrmOps.calls },
       activities: { ...s.activities, [tenantId]: defaultCrmOps.activities },
       tenantAttendance: { ...s.tenantAttendance, [tenantId]: defaultCrmOps.attendance },
+      tenantLeaves: { ...s.tenantLeaves, [tenantId]: [] },
+      tenantLeaveBalances: { ...s.tenantLeaveBalances, [tenantId]: {} },
       tenantVisits: { ...s.tenantVisits, [tenantId]: defaultCrmOps.visits },
       tenantTasks: { ...s.tenantTasks, [tenantId]: defaultCrmOps.tasks },
       tenantMeetings: { ...s.tenantMeetings, [tenantId]: defaultCrmOps.meetings },
@@ -2520,6 +2670,298 @@ export const useAppStore = create<AppState>()(
     get().addToast({
       title: `Attendance correction ${decision.toLowerCase()}`,
       tone: decision === 'Approved' ? 'success' : 'warning',
+    });
+  },
+
+  requestLeave: ({ leaveType, dayMode, fromDate, toDate, reason, handoverNote }) => {
+    const user = get().currentUser;
+    const tid = get().activeTenantId;
+    if (!user) return null;
+    if (!fromDate || !toDate || toDate < fromDate) {
+      get().addToast({
+        title: 'Invalid leave dates',
+        description: 'To Date cannot be earlier than From Date.',
+        tone: 'error',
+      });
+      return null;
+    }
+    if (!reason.trim()) {
+      get().addToast({
+        title: 'Reason required',
+        description: 'Please enter a reason for your leave request.',
+        tone: 'error',
+      });
+      return null;
+    }
+    const existing = get().tenantLeaves[tid] ?? [];
+    const hasOverlap = existing.some(
+      (lv) =>
+        lv.employeeId === user.id &&
+        (lv.status === 'Pending' || lv.status === 'Approved') &&
+        lv.fromDate <= toDate &&
+        lv.toDate >= fromDate
+    );
+    if (hasOverlap) {
+      get().addToast({
+        title: 'Overlapping leave exists',
+        description: 'You already have a Pending or Approved leave covering those dates.',
+        tone: 'error',
+      });
+      return null;
+    }
+
+    const startMs = new Date(`${fromDate}T00:00:00`).getTime();
+    const endMs = new Date(`${toDate}T00:00:00`).getTime();
+    const diffDays = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
+    const daysCount = dayMode === 'Full Day' ? diffDays : 0.5;
+
+    const empRecord = (get().tenantEmployees[tid] ?? []).find((e) => e.id === user.id);
+    const reportingManagerId = empRecord?.reportingManagerId;
+    const now = new Date();
+    const appliedAt = `${now.toISOString().slice(0, 10)} ${now.toTimeString().slice(0, 5)}`;
+
+    const record: LeaveRecord = {
+      id: `LV-${tid.toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`,
+      tenantId: tid,
+      employeeId: user.id,
+      employeeName: user.name,
+      reportingManagerId,
+      branchId: user.branchId,
+      leaveType,
+      dayMode,
+      fromDate,
+      toDate: dayMode === 'Full Day' ? toDate : fromDate,
+      daysCount,
+      reason: reason.trim(),
+      handoverNote: handoverNote?.trim() || undefined,
+      status: 'Pending',
+      appliedAt,
+    };
+
+    const notifTargetId =
+      reportingManagerId ||
+      (get().tenantEmployees[tid] ?? []).find(
+        (e) => e.id !== user.id && (e.roleCategory === 'company_super_admin' || e.roleCategory === 'company_admin')
+      )?.id;
+
+    set((s) => {
+      const notif: NotificationItem | null = notifTargetId
+        ? {
+            id: `NOTIF-LV-${Date.now()}`,
+            title: `Leave request from ${user.name}`,
+            message: `${leaveType} (${daysCount}d) from ${record.fromDate}${record.toDate !== record.fromDate ? ` to ${record.toDate}` : ''}`,
+            timestamp: 'Just now',
+            read: false,
+            targetRoute: '/leaves',
+            requiredModule: 'leaves',
+            category: 'approval',
+          }
+        : null;
+      return {
+        tenantLeaves: {
+          ...s.tenantLeaves,
+          [tid]: [record, ...(s.tenantLeaves[tid] ?? [])],
+        },
+        tenantNotifications: notif
+          ? {
+              ...s.tenantNotifications,
+              [tid]: [notif, ...(s.tenantNotifications[tid] ?? [])],
+            }
+          : s.tenantNotifications,
+      };
+    });
+
+    get().addToast({
+      title: 'Leave request submitted',
+      description: `${leaveType} leave (${daysCount} day${daysCount === 1 ? '' : 's'}) sent for manager approval.`,
+      tone: 'success',
+    });
+    return record;
+  },
+
+  reviewLeave: ({ leaveId, decision, remarks, taskAdjustments }) => {
+    const user = get().currentUser;
+    const tid = get().activeTenantId;
+    if (!user) return false;
+    const existing = (get().tenantLeaves[tid] ?? []).find((l) => l.id === leaveId);
+    if (!existing) return false;
+    if (existing.employeeId === user.id) {
+      get().addToast({
+        title: 'Self-approval not allowed',
+        description: 'A reporting manager or administrator must review your leave request.',
+        tone: 'error',
+      });
+      return false;
+    }
+    if (existing.status !== 'Pending') {
+      get().addToast({
+        title: 'Already reviewed',
+        description: `This leave request is already ${existing.status}.`,
+        tone: 'warning',
+      });
+      return false;
+    }
+    if (decision === 'Rejected' && !remarks?.trim()) {
+      get().addToast({
+        title: 'Rejection reason required',
+        description: 'Please enter remarks explaining why the leave was rejected.',
+        tone: 'error',
+      });
+      return false;
+    }
+
+    const rescheduledTaskIds: string[] = [];
+    const empList = get().tenantEmployees[tid] ?? [];
+    const revNow = new Date();
+    const reviewedAt = `${revNow.toISOString().slice(0, 10)} ${revNow.toTimeString().slice(0, 5)}`;
+
+    set((s) => {
+      let nextTasks = s.tenantTasks[tid] ?? [];
+      if (decision === 'Approved' && taskAdjustments && taskAdjustments.length > 0) {
+        nextTasks = nextTasks.map((t) => {
+          const adj = taskAdjustments.find((a) => a.taskId === t.id);
+          if (!adj || adj.action === 'keep') return t;
+          if (adj.action === 'reschedule' && adj.newDueDate) {
+            rescheduledTaskIds.push(t.id);
+            return {
+              ...t,
+              dueDate: adj.newDueDate,
+              updatedAt: reviewedAt,
+            };
+          }
+          if (adj.action === 'reassign' && adj.newAssigneeId) {
+            const targetEmp = empList.find((e) => e.id === adj.newAssigneeId);
+            if (targetEmp) {
+              rescheduledTaskIds.push(t.id);
+              return {
+                ...t,
+                assigneeId: targetEmp.id,
+                assigneeName: targetEmp.name,
+                updatedAt: reviewedAt,
+              };
+            }
+          }
+          return t;
+        });
+      }
+
+      const prevBalances = s.tenantLeaveBalances[tid] ?? {};
+      const curBal: LeaveBalanceRecord = prevBalances[existing.employeeId] ?? {
+        casualTotal: 12,
+        casualUsed: 0,
+        sickTotal: 8,
+        sickUsed: 0,
+        earnedTotal: 15,
+        earnedUsed: 0,
+      };
+      let nextBal = curBal;
+      if (decision === 'Approved') {
+        if (existing.leaveType === 'Casual') {
+          nextBal = { ...curBal, casualUsed: curBal.casualUsed + existing.daysCount };
+        } else if (existing.leaveType === 'Sick') {
+          nextBal = { ...curBal, sickUsed: curBal.sickUsed + existing.daysCount };
+        } else if (existing.leaveType === 'Earned') {
+          nextBal = { ...curBal, earnedUsed: curBal.earnedUsed + existing.daysCount };
+        }
+      }
+
+      const empNotif: NotificationItem = {
+        id: `NOTIF-LV-REV-${Date.now()}`,
+        title: `Leave ${decision}`,
+        message:
+          decision === 'Approved'
+            ? `Your ${existing.leaveType} leave (${existing.fromDate}) was approved by ${user.name}.${rescheduledTaskIds.length > 0 ? ` ${rescheduledTaskIds.length} task(s) updated.` : ''}`
+            : `Your ${existing.leaveType} leave (${existing.fromDate}) was rejected: ${remarks?.trim()}`,
+        timestamp: 'Just now',
+        read: false,
+        targetRoute: '/leaves',
+        requiredModule: 'leaves',
+        category: 'approval',
+      };
+
+      return {
+        tenantTasks: {
+          ...s.tenantTasks,
+          [tid]: nextTasks,
+        },
+        tenantLeaveBalances: {
+          ...s.tenantLeaveBalances,
+          [tid]: {
+            ...prevBalances,
+            [existing.employeeId]: nextBal,
+          },
+        },
+        tenantLeaves: {
+          ...s.tenantLeaves,
+          [tid]: (s.tenantLeaves[tid] ?? []).map((lv) =>
+            lv.id === leaveId
+              ? {
+                  ...lv,
+                  status: decision,
+                  reviewedById: user.id,
+                  reviewedByName: user.name,
+                  reviewedAt,
+                  reviewRemarks: remarks?.trim() || undefined,
+                  rescheduledTaskIds:
+                    rescheduledTaskIds.length > 0 ? rescheduledTaskIds : lv.rescheduledTaskIds,
+                }
+              : lv
+          ),
+        },
+        tenantNotifications: {
+          ...s.tenantNotifications,
+          [tid]: [empNotif, ...(s.tenantNotifications[tid] ?? [])],
+        },
+      };
+    });
+
+    get().addToast({
+      title: `Leave ${decision.toLowerCase()}`,
+      description:
+        decision === 'Approved' && rescheduledTaskIds.length > 0
+          ? `Approved leave and updated ${rescheduledTaskIds.length} conflicting task(s).`
+          : `${existing.employeeName}'s leave request marked ${decision}.`,
+      tone: decision === 'Approved' ? 'success' : 'warning',
+    });
+    return true;
+  },
+
+  cancelLeave: (leaveId) => {
+    const tid = get().activeTenantId;
+    const existing = (get().tenantLeaves[tid] ?? []).find((l) => l.id === leaveId);
+    if (!existing || existing.status === 'Cancelled' || existing.status === 'Rejected') return;
+
+    set((s) => {
+      const prevBalances = s.tenantLeaveBalances[tid] ?? {};
+      const curBal = prevBalances[existing.employeeId];
+      let nextBal = curBal;
+      if (existing.status === 'Approved' && curBal) {
+        if (existing.leaveType === 'Casual') {
+          nextBal = { ...curBal, casualUsed: Math.max(0, curBal.casualUsed - existing.daysCount) };
+        } else if (existing.leaveType === 'Sick') {
+          nextBal = { ...curBal, sickUsed: Math.max(0, curBal.sickUsed - existing.daysCount) };
+        } else if (existing.leaveType === 'Earned') {
+          nextBal = { ...curBal, earnedUsed: Math.max(0, curBal.earnedUsed - existing.daysCount) };
+        }
+      }
+      return {
+        tenantLeaveBalances: nextBal
+          ? {
+              ...s.tenantLeaveBalances,
+              [tid]: { ...prevBalances, [existing.employeeId]: nextBal },
+            }
+          : s.tenantLeaveBalances,
+        tenantLeaves: {
+          ...s.tenantLeaves,
+          [tid]: (s.tenantLeaves[tid] ?? []).map((lv) =>
+            lv.id === leaveId ? { ...lv, status: 'Cancelled' } : lv
+          ),
+        },
+      };
+    });
+    get().addToast({
+      title: 'Leave cancelled',
+      tone: 'info',
     });
   },
 
@@ -6241,6 +6683,73 @@ export const useAppStore = create<AppState>()(
         }
         if (!merged.tenantTeams) {
           merged.tenantTeams = { alpha: [], beta: [], gamma: [] };
+        }
+        if (!merged.tenantLeaves) {
+          merged.tenantLeaves = currentState.tenantLeaves;
+        }
+        if (!merged.tenantLeaveBalances) {
+          merged.tenantLeaveBalances = currentState.tenantLeaveBalances;
+        }
+        // Ensure persisted tenants and roles include 'leaves' permission
+        if (merged.tenants) {
+          const nextTenants = { ...merged.tenants };
+          for (const [tid, cfg] of Object.entries(nextTenants)) {
+            if (cfg && !cfg.enabledModules.includes('leaves')) {
+              nextTenants[tid] = {
+                ...cfg,
+                enabledModules: [...cfg.enabledModules, 'leaves'],
+              };
+            }
+          }
+          merged.tenants = nextTenants;
+        }
+        if (merged.tenantRoleTemplates) {
+          const nextTpl: Record<string, RoleTemplate[]> = {};
+          for (const [tid, list] of Object.entries(merged.tenantRoleTemplates)) {
+            nextTpl[tid] = (list ?? []).map((t) => {
+              if (t.profile.modules.leaves || !t.profile.modules.attendance) return t;
+              const att = t.profile.modules.attendance;
+              const actions = Array.from(new Set([...att.actions, 'create'])) as typeof att.actions;
+              return {
+                ...t,
+                profile: {
+                  ...t.profile,
+                  modules: {
+                    ...t.profile.modules,
+                    leaves: { actions, scope: att.scope },
+                  },
+                },
+              };
+            });
+          }
+          merged.tenantRoleTemplates = nextTpl;
+        }
+        if (merged.tenantEmployees) {
+          const nextEmps: Record<string, EmployeeRecord[]> = {};
+          for (const [tid, list] of Object.entries(merged.tenantEmployees)) {
+            nextEmps[tid] = (list ?? []).map((u) => {
+              if (u.permissions.modules.leaves || !u.permissions.modules.attendance) return u;
+              const att = u.permissions.modules.attendance;
+              const actions = Array.from(new Set([...att.actions, 'create'])) as typeof att.actions;
+              return {
+                ...u,
+                permissions: {
+                  ...u.permissions,
+                  modules: {
+                    ...u.permissions.modules,
+                    leaves: { actions, scope: att.scope },
+                  },
+                },
+              };
+            });
+          }
+          merged.tenantEmployees = nextEmps;
+          if (merged.currentUser && merged.currentUser.environment === 'tenant') {
+            const refreshed = (nextEmps[merged.activeTenantId] ?? []).find(
+              (u) => u.id === merged.currentUser?.id
+            );
+            if (refreshed) merged.currentUser = refreshed;
+          }
         }
         // Backward-compatible Sales Targets migration (preserve existing records, flag invalid legacy rows)
         if (merged.tenantTargets) {

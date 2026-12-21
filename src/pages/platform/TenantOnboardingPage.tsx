@@ -7,13 +7,17 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  Eye,
+  EyeOff,
   Palette,
   Rocket,
   ShieldCheck,
   UserPlus,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
-import { TenantConfig, TenantTheme } from '@/types/erp';
+import { TenantConfig, TenantModuleKey, TenantTheme } from '@/types/erp';
+import { ALL_TENANT_MODULES } from '@/data/tenants';
+import { PERMISSION_MATRIX_MODULES } from '@/services/permissions';
 import { TenantLogoMark, cn } from '@/components/branding/Logos';
 import {
   Button,
@@ -56,18 +60,6 @@ const CURRENCY_OPTIONS = [
   { code: 'GBP', symbol: '£', label: 'GBP (£) — British Pound' },
 ];
 
-const PLANS: Array<{
-  id: 'Enterprise' | 'Scale' | 'Growth' | 'Starter';
-  seats: number;
-  storageGb: number;
-  summary: string;
-}> = [
-  { id: 'Starter', seats: 25, storageGb: 15, summary: 'Core CRM, Catalogue, Inventory & Billing' },
-  { id: 'Growth', seats: 50, storageGb: 35, summary: 'Adds Field Visits, Sales Targets & Multi-Store POS' },
-  { id: 'Scale', seats: 100, storageGb: 75, summary: 'Adds Multi-Branch Delegation & Advanced Analytics' },
-  { id: 'Enterprise', seats: 250, storageGb: 200, summary: 'Unlimited workflows, full audit trail & priority SLA' },
-];
-
 const STEPS = [
   { num: 1, label: 'Company Details', icon: Building2 },
   { num: 2, label: 'White-Label Branding', icon: Palette },
@@ -79,7 +71,6 @@ const STEPS = [
 export const TenantOnboardingPage: React.FC = () => {
   const navigate = useNavigate();
   const onboardNewTenant = useAppStore((s) => s.onboardNewTenant);
-  const loginAsDemoRole = useAppStore((s) => s.loginAsDemoRole);
   const addToast = useAppStore((s) => s.addToast);
 
   const [step, setStep] = useState(1);
@@ -105,20 +96,62 @@ export const TenantOnboardingPage: React.FC = () => {
     plan: 'Scale' as 'Enterprise' | 'Scale' | 'Growth' | 'Starter',
     seatsLimit: 100,
     storageLimitGb: 75,
+    subscriptionPrice: 780,
+    billingCycle: 'Monthly' as 'Monthly' | 'Annual',
+    enabledModules: [...ALL_TENANT_MODULES] as TenantModuleKey[],
     superAdminName: 'Morgan Reid',
     superAdminEmail: 'morgan.reid@companydelta.com',
     superAdminUsername: 'morgan.r',
     superAdminCode: 'DLT-001',
+    superAdminPassword: '',
   });
+  const [confirmSuperAdminPassword, setConfirmSuperAdminPassword] = useState('');
+  const [showAdminPass, setShowAdminPass] = useState(false);
+  const [showAdminConfirmPass, setShowAdminConfirmPass] = useState(false);
+  const [customCurrencyMode, setCustomCurrencyMode] = useState(false);
 
   const validateStep = (s: number): boolean => {
     if (s === 1 && (!form.name.trim() || !form.code.trim())) {
       addToast({ title: 'Company name and workspace code are required', tone: 'error' });
       return false;
     }
-    if (s === 4 && (!form.superAdminName.trim() || !form.superAdminEmail.trim() || !form.superAdminUsername.trim())) {
-      addToast({ title: 'Complete initial Company Super Admin details', tone: 'error' });
+    if (s === 1 && (!form.currency.trim() || !form.currencySymbol.trim())) {
+      addToast({ title: 'Currency code and symbol are required', tone: 'error' });
       return false;
+    }
+    if (s === 3) {
+      if (form.enabledModules.length === 0) {
+        addToast({ title: 'Select at least one module for the company', tone: 'error' });
+        return false;
+      }
+      if (!Number.isFinite(form.subscriptionPrice) || form.subscriptionPrice < 0) {
+        addToast({ title: 'Enter a valid subscription price', tone: 'error' });
+        return false;
+      }
+    }
+    if (s === 4) {
+      if (!form.superAdminName.trim() || !form.superAdminEmail.trim()) {
+        addToast({ title: 'Complete initial Company Super Admin details', tone: 'error' });
+        return false;
+      }
+      const pw = form.superAdminPassword ?? '';
+      if (
+        pw.length < 8 ||
+        !/[A-Z]/.test(pw) ||
+        !/[a-z]/.test(pw) ||
+        !/[0-9]/.test(pw) ||
+        !/[^A-Za-z0-9]/.test(pw)
+      ) {
+        addToast({
+          title: 'Password must be 8+ chars with upper, lower, number, and special character',
+          tone: 'error',
+        });
+        return false;
+      }
+      if (pw !== confirmSuperAdminPassword) {
+        addToast({ title: 'Company Super Admin passwords do not match', tone: 'error' });
+        return false;
+      }
     }
     return true;
   };
@@ -143,12 +176,6 @@ export const TenantOnboardingPage: React.FC = () => {
         title="Guided Tenant Onboarding"
         description="Provision an isolated white-label company workspace, assign its subscription tier, and create its initial Company Super Admin."
         onNavigate={(to) => navigate(to)}
-        actions={
-          <Button variant="outline" size="sm" onClick={() => navigate('/platform/dashboard')}>
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Platform Dashboard
-          </Button>
-        }
       />
 
       {activatedResult ? (
@@ -175,22 +202,22 @@ export const TenantOnboardingPage: React.FC = () => {
                 <p className="font-semibold text-slate-900">{form.plan} ({form.seatsLimit} seats)</p>
               </div>
               <div>
-                <p className="text-slate-500">Super Admin Login</p>
-                <p className="font-mono font-semibold text-slate-900">{activatedResult.adminUsername}</p>
+                <p className="text-slate-500">Super Admin Email</p>
+                <p className="font-mono font-semibold text-slate-900 truncate">{form.superAdminEmail}</p>
               </div>
               <div>
-                <p className="text-slate-500">Currency / Region</p>
-                <p className="font-semibold text-slate-900">{form.currency} • {form.region}</p>
+                <p className="text-slate-500">Subscription & Modules</p>
+                <p className="font-semibold text-slate-900">
+                  {form.currencySymbol}{form.subscriptionPrice.toLocaleString()} / {form.billingCycle} • {form.enabledModules.length} modules
+                </p>
               </div>
             </div>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              The Company Super Admin can now sign in on the login page using their Work Email and Password to access their subscribed modules.
+            </p>
             <div className="pt-2 flex items-center justify-center gap-3 flex-wrap">
-              <Button
-                onClick={() => {
-                  loginAsDemoRole('company_super_admin', activatedResult.tenantId);
-                  navigate('/dashboard');
-                }}
-              >
-                Launch {form.name} as Super Admin
+              <Button onClick={() => navigate('/platform/companies')}>
+                View Companies
                 <ArrowRight className="w-4 h-4" />
               </Button>
               <Button variant="outline" onClick={() => navigate('/platform/dashboard')}>
@@ -304,8 +331,14 @@ export const TenantOnboardingPage: React.FC = () => {
                       Primary Currency
                     </label>
                     <select
-                      value={form.currency}
+                      value={customCurrencyMode ? '__custom__' : form.currency}
                       onChange={(e) => {
+                        if (e.target.value === '__custom__') {
+                          setCustomCurrencyMode(true);
+                          setForm({ ...form, currency: '', currencySymbol: '' });
+                          return;
+                        }
+                        setCustomCurrencyMode(false);
                         const c = CURRENCY_OPTIONS.find((x) => x.code === e.target.value);
                         setForm({
                           ...form,
@@ -320,7 +353,32 @@ export const TenantOnboardingPage: React.FC = () => {
                           {c.label}
                         </option>
                       ))}
+                      <option value="__custom__">Other (Enter manually)</option>
                     </select>
+                    {customCurrencyMode && (
+                      <div className="grid grid-cols-2 gap-2 mt-2">
+                        <input
+                          type="text"
+                          value={form.currency}
+                          maxLength={6}
+                          onChange={(e) =>
+                            setForm({ ...form, currency: e.target.value.toUpperCase() })
+                          }
+                          placeholder="Code (e.g. AED)"
+                          className="h-9 px-3 rounded-xl border border-slate-200 text-xs font-mono uppercase"
+                        />
+                        <input
+                          type="text"
+                          value={form.currencySymbol}
+                          maxLength={5}
+                          onChange={(e) =>
+                            setForm({ ...form, currencySymbol: e.target.value })
+                          }
+                          placeholder="Symbol (e.g. د.إ)"
+                          className="h-9 px-3 rounded-xl border border-slate-200 text-xs"
+                        />
+                      </div>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -418,41 +476,118 @@ export const TenantOnboardingPage: React.FC = () => {
               )}
 
               {step === 3 && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {PLANS.map((p) => {
-                    const selected = form.plan === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() =>
+                <div className="space-y-5">
+                  {/* Manual Price & Billing Cycle */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Subscription Price ({form.currencySymbol}) *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={form.subscriptionPrice}
+                        onChange={(e) =>
                           setForm({
                             ...form,
-                            plan: p.id,
-                            seatsLimit: p.seats,
-                            storageLimitGb: p.storageGb,
+                            subscriptionPrice: Math.max(0, Number(e.target.value) || 0),
                           })
                         }
-                        className={cn(
-                          'p-4 rounded-xl border text-left transition-all',
-                          selected
-                            ? 'border-accent bg-accent-soft/45 ring-1 ring-accent'
-                            : 'border-slate-200 hover:bg-slate-50'
-                        )}
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Billing Cycle
+                      </label>
+                      <select
+                        value={form.billingCycle}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            billingCycle: e.target.value as 'Monthly' | 'Annual',
+                          })
+                        }
+                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm bg-white"
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="text-sm font-bold text-slate-900">{p.id}</span>
-                          <StatusPill tone={selected ? 'accent' : 'neutral'} hideIcon>
-                            {p.seats} seats
-                          </StatusPill>
-                        </div>
-                        <p className="text-xs text-slate-600 mt-1.5">{p.summary}</p>
-                        <p className="text-[13px] text-slate-600 mt-2">
-                          Includes {p.storageGb} GB workspace storage
+                        <option value="Monthly">Monthly</option>
+                        <option value="Annual">Annual</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Module Selection */}
+                  <div className="space-y-3 pt-2 border-t border-slate-100">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800">
+                          Subscribed Modules ({form.enabledModules.length} of {PERMISSION_MATRIX_MODULES.length} selected)
                         </p>
-                      </button>
-                    );
-                  })}
+                        <p className="text-[11.5px] text-slate-500">
+                          Only selected modules will be available to the Company Super Admin and their team.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm({ ...form, enabledModules: [...ALL_TENANT_MODULES] })
+                          }
+                          className="text-xs font-semibold text-accent hover:underline"
+                        >
+                          Select All
+                        </button>
+                        <span className="text-slate-300">|</span>
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, enabledModules: ['dashboard'] })}
+                          className="text-xs font-semibold text-slate-600 hover:underline"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="max-h-[250px] overflow-y-auto pr-1 space-y-3">
+                      {Array.from(new Set(PERMISSION_MATRIX_MODULES.map((m) => m.group))).map((group) => {
+                        const groupMods = PERMISSION_MATRIX_MODULES.filter((m) => m.group === group);
+                        return (
+                          <div
+                            key={group}
+                            className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2"
+                          >
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                              {group}
+                            </p>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {groupMods.map((mod) => {
+                                const checked = form.enabledModules.includes(mod.key);
+                                return (
+                                  <label
+                                    key={mod.key}
+                                    className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        const next = e.target.checked
+                                          ? Array.from(new Set([...form.enabledModules, mod.key]))
+                                          : form.enabledModules.filter((k) => k !== mod.key);
+                                        setForm({ ...form, enabledModules: next });
+                                      }}
+                                      className="rounded border-slate-300 text-accent"
+                                    />
+                                    <span className="truncate">{mod.label}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -487,28 +622,94 @@ export const TenantOnboardingPage: React.FC = () => {
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-mono"
                       />
                     </div>
-                    <div>
+                    <div className="sm:col-span-2">
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                         Work Email *
                       </label>
                       <input
                         type="email"
                         value={form.superAdminEmail}
-                        onChange={(e) => setForm({ ...form, superAdminEmail: e.target.value })}
+                        onChange={(e) => {
+                          const email = e.target.value;
+                          const derived = email.split('@')[0]?.toLowerCase() || 'admin';
+                          setForm({ ...form, superAdminEmail: email, superAdminUsername: derived });
+                        }}
                         className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Login Username *
+                        Password *
                       </label>
-                      <input
-                        type="text"
-                        value={form.superAdminUsername}
-                        onChange={(e) => setForm({ ...form, superAdminUsername: e.target.value })}
-                        className="w-full h-10 px-3 rounded-xl border border-slate-200 text-sm font-mono"
-                      />
+                      <div className="relative">
+                        <input
+                          type={showAdminPass ? 'text' : 'password'}
+                          value={form.superAdminPassword}
+                          onChange={(e) => setForm({ ...form, superAdminPassword: e.target.value })}
+                          placeholder="Create Super Admin password"
+                          className="w-full h-10 pl-3 pr-9 rounded-xl border border-slate-200 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminPass((v) => !v)}
+                          aria-label={showAdminPass ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        >
+                          {showAdminPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
                     </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Confirm Password *
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showAdminConfirmPass ? 'text' : 'password'}
+                          value={confirmSuperAdminPassword}
+                          onChange={(e) => setConfirmSuperAdminPassword(e.target.value)}
+                          placeholder="Re-enter password"
+                          className="w-full h-10 pl-3 pr-9 rounded-xl border border-slate-200 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowAdminConfirmPass((v) => !v)}
+                          aria-label={showAdminConfirmPass ? 'Hide confirm password' : 'Show confirm password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                        >
+                          {showAdminConfirmPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/80 grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                    {[
+                      { ok: form.superAdminPassword.length >= 8, label: 'At least 8 characters' },
+                      { ok: /[A-Z]/.test(form.superAdminPassword), label: '1 uppercase letter' },
+                      { ok: /[a-z]/.test(form.superAdminPassword), label: '1 lowercase letter' },
+                      { ok: /[0-9]/.test(form.superAdminPassword), label: '1 number' },
+                      { ok: /[^A-Za-z0-9]/.test(form.superAdminPassword), label: '1 special character' },
+                      {
+                        ok:
+                          form.superAdminPassword.length > 0 &&
+                          form.superAdminPassword === confirmSuperAdminPassword,
+                        label: 'Passwords match',
+                      },
+                    ].map((rule) => (
+                      <span
+                        key={rule.label}
+                        className={`inline-flex items-center gap-1.5 ${
+                          rule.ok ? 'text-emerald-700 font-medium' : 'text-slate-500'
+                        }`}
+                      >
+                        <Check
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            rule.ok ? 'text-emerald-600' : 'text-slate-300'
+                          }`}
+                        />
+                        {rule.label}
+                      </span>
+                    ))}
                   </div>
                 </div>
               )}

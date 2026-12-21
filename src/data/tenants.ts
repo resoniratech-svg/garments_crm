@@ -11,6 +11,7 @@ export const ALL_TENANT_MODULES: TenantModuleKey[] = [
   'customers',
   'calls',
   'attendance',
+  'leaves',
   'visits',
   'tasks',
   'calendar',

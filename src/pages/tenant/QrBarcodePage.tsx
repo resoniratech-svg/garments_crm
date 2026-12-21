@@ -352,6 +352,8 @@ export const QrBarcodePage: React.FC = () => {
   const qrSvgRef = useRef<SVGSVGElement | null>(null);
 
   // Scan / Lookup state
+  const [autoSyncLookup, setAutoSyncLookup] = useState(true);
+  const [showScanSuggestions, setShowScanSuggestions] = useState(false);
   const [scanInput, setScanInput] = useState(
     urlCode || initialSelected?.variant.qrCodeValue || ''
   );
@@ -443,6 +445,37 @@ export const QrBarcodePage: React.FC = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlSku, urlCode, urlCopies, activeTenantId]);
+
+  // Auto-sync right panel lookup when left Product / Variant selection changes
+  useEffect(() => {
+    if (!autoSyncLookup || urlCode) return;
+    const prod =
+      products.find((p) => p.id === selectedProductId) ??
+      filteredProducts[0] ??
+      products[0];
+    if (!prod) return;
+    const variant = prod.variants.find((v) => v.sku === selectedSku) ?? prod.variants[0];
+    if (!variant) return;
+    setScanInput(variant.sku);
+    setScanResult({ kind: 'valid', product: prod, variant });
+    setShowScanSuggestions(false);
+  }, [autoSyncLookup, urlCode, selectedProductId, selectedSku, products, filteredProducts]);
+
+  const scanSuggestions = useMemo(() => {
+    const q = scanInput.trim().toLowerCase();
+    if (!q) return flatVariants.slice(0, 8);
+    return flatVariants
+      .filter(
+        ({ product, variant }) =>
+          product.name.toLowerCase().includes(q) ||
+          product.code.toLowerCase().includes(q) ||
+          variant.sku.toLowerCase().includes(q) ||
+          variant.barcodeValue.toLowerCase().includes(q) ||
+          (variant.colour ?? '').toLowerCase().includes(q) ||
+          (variant.size ?? '').toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+  }, [flatVariants, scanInput]);
 
   if (!tenant) return null;
 
@@ -1280,38 +1313,94 @@ export const QrBarcodePage: React.FC = () => {
           </CardHeader>
           <CardContent className="space-y-4 text-sm">
             {/* Scan Controls */}
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="relative flex-1 min-w-[200px]">
-                <input
-                  type="text"
-                  value={scanInput}
-                  onChange={(e) => setScanInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      runScan(scanInput);
-                    }
-                  }}
-                  placeholder="Enter QR payload, URL, SKU, or barcode..."
-                  className="w-full h-9 pl-3 pr-8 rounded-lg border border-slate-200 font-mono text-xs"
-                />
-                {scanInput && (
-                  <button
-                    type="button"
-                    aria-label="Clear scan input"
-                    onClick={() => {
-                      setScanInput('');
-                      setScanResult({ kind: 'idle' });
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="relative flex-1 min-w-[200px]">
+                  <input
+                    type="text"
+                    value={scanInput}
+                    onFocus={() => setShowScanSuggestions(true)}
+                    onBlur={() => setTimeout(() => setShowScanSuggestions(false), 150)}
+                    onChange={(e) => {
+                      setScanInput(e.target.value);
+                      setShowScanSuggestions(true);
                     }}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        setShowScanSuggestions(false);
+                        runScan(scanInput);
+                      }
+                    }}
+                    placeholder="Search product, SKU, barcode, or scan QR..."
+                    className="w-full h-9 pl-3 pr-8 rounded-lg border border-slate-200 font-mono text-xs"
+                  />
+                  {scanInput && (
+                    <button
+                      type="button"
+                      aria-label="Clear scan input"
+                      onClick={() => {
+                        setScanInput('');
+                        setScanResult({ kind: 'idle' });
+                        setShowScanSuggestions(true);
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  {showScanSuggestions && scanSuggestions.length > 0 && (
+                    <div className="absolute z-20 left-0 right-0 mt-1 max-h-60 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg divide-y divide-slate-100">
+                      {scanSuggestions.map(({ product, variant }) => (
+                        <button
+                          key={variant.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setShowScanSuggestions(false);
+                            runScan(variant.sku);
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-800 truncate">
+                              {product.name}{' '}
+                              <span className="font-normal text-slate-500">
+                                ({variant.colour ?? 'Std'} / {variant.size ?? 'Std'})
+                              </span>
+                            </p>
+                            <p className="text-[11px] font-mono text-slate-500 truncate">
+                              SKU: {variant.sku} • Barcode: {variant.barcodeValue}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setShowScanSuggestions(false);
+                    runScan(scanInput);
+                  }}
+                >
+                  <ScanLine className="w-3.5 h-3.5" /> Lookup
+                </Button>
               </div>
-              <Button type="button" size="sm" onClick={() => runScan(scanInput)}>
-                <ScanLine className="w-3.5 h-3.5" /> Lookup
-              </Button>
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={autoSyncLookup}
+                    onChange={(e) => setAutoSyncLookup(e.target.checked)}
+                    className="rounded border-slate-300 text-accent"
+                  />
+                  Auto-sync with selected product & variant on the left
+                </label>
+              </div>
             </div>
 
             {scanResult.kind === 'idle' && (
@@ -1365,6 +1454,10 @@ export const QrBarcodePage: React.FC = () => {
                       Variant SKU:{' '}
                       <span className="font-mono font-semibold text-slate-900">
                         {scanResult.variant.sku}
+                      </span>{' '}
+                      • Barcode:{' '}
+                      <span className="font-mono font-semibold text-slate-900">
+                        {scanResult.variant.barcodeValue}
                       </span>
                     </p>
                     <p className="text-xs font-medium text-slate-700">

@@ -4,8 +4,8 @@ import {
   Check,
   Edit3,
   Eye,
+  EyeOff,
   Lock,
-  Mail,
   Plus,
   Search,
   Trash2,
@@ -127,7 +127,10 @@ export const EmployeesPage: React.FC = () => {
   const [returnToViewAfterSave, setReturnToViewAfterSave] = useState(false);
   const [draft, setDraft] = useState<EmployeeRecord | null>(null);
   const [selectedRoleId, setSelectedRoleId] = useState<string>('');
-  const [sendInvite, setSendInvite] = useState(true);
+  const [empPassword, setEmpPassword] = useState('');
+  const [empConfirmPassword, setEmpConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [statusTarget, setStatusTarget] = useState<EmployeeRecord | null>(null);
   const [resendTarget, setResendTarget] = useState<EmployeeRecord | null>(null);
@@ -302,7 +305,10 @@ export const EmployeesPage: React.FC = () => {
     setFormMode('create');
     setReturnToViewAfterSave(false);
     setSelectedRoleId('');
-    setSendInvite(true);
+    setEmpPassword('');
+    setEmpConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
     setFormError(null);
     setDraft({
       id: `${activeTenantId}-emp-${Date.now().toString(36)}`,
@@ -336,7 +342,7 @@ export const EmployeesPage: React.FC = () => {
     setFormOpen(true);
   };
 
-  const openEditFromView = (emp: EmployeeRecord) => {
+  const openEditFromView = (emp: EmployeeRecord, returnToView = true) => {
     const matchedTpl =
       roleTemplates.find(
         (t) => t.category === emp.roleCategory && t.name === emp.roleLabel
@@ -344,9 +350,12 @@ export const EmployeesPage: React.FC = () => {
 
     setViewEmpId(null);
     setFormMode('edit');
-    setReturnToViewAfterSave(true);
+    setReturnToViewAfterSave(returnToView);
     setSelectedRoleId(matchedTpl?.id ?? '');
-    setSendInvite(emp.invitationStatus !== 'Not Sent');
+    setEmpPassword('');
+    setEmpConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
     setFormError(null);
     setDraft({ ...emp });
     setFormOpen(true);
@@ -402,13 +411,41 @@ export const EmployeesPage: React.FC = () => {
       setFormError('Mobile Number is required.');
       return;
     }
-    if (sendInvite && !trimmedEmail) {
-      setFormError('Work Email is required when sending a login invitation.');
+    if (!trimmedEmail) {
+      setFormError('Work Email is required for employee login.');
       return;
     }
-    if (trimmedEmail && !/\S+@\S+\.\S+/.test(trimmedEmail)) {
+    if (!/\S+@\S+\.\S+/.test(trimmedEmail)) {
       setFormError('Enter a valid Work Email address.');
       return;
+    }
+    const mustValidatePassword =
+      formMode === 'create' || empPassword.length > 0 || empConfirmPassword.length > 0;
+    if (mustValidatePassword) {
+      if (empPassword.length < 8) {
+        setFormError('Password must be at least 8 characters.');
+        return;
+      }
+      if (!/[A-Z]/.test(empPassword)) {
+        setFormError('Password must include at least one uppercase letter.');
+        return;
+      }
+      if (!/[a-z]/.test(empPassword)) {
+        setFormError('Password must include at least one lowercase letter.');
+        return;
+      }
+      if (!/[0-9]/.test(empPassword)) {
+        setFormError('Password must include at least one number.');
+        return;
+      }
+      if (!/[^A-Za-z0-9]/.test(empPassword)) {
+        setFormError('Password must include at least one special character.');
+        return;
+      }
+      if (empPassword !== empConfirmPassword) {
+        setFormError('Passwords do not match.');
+        return;
+      }
     }
     if (!draft.roleLabel) {
       setFormError('Access Role is required.');
@@ -456,14 +493,8 @@ export const EmployeesPage: React.FC = () => {
         storeName: storeObj?.name,
         reportingManagerId: mgrObj?.id,
         reportingManagerName: mgrObj?.name,
-        invitationStatus:
-          draft.invitationStatus === 'Accepted'
-            ? 'Accepted'
-            : sendInvite
-            ? draft.invitationStatus === 'Expired'
-              ? 'Expired'
-              : 'Pending Invite'
-            : 'Not Sent',
+        password: empPassword ? empPassword : draft.password,
+        invitationStatus: 'Accepted',
       },
       formMode === 'create'
     );
@@ -616,29 +647,25 @@ export const EmployeesPage: React.FC = () => {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                    <th className="py-3 pl-4 pr-2.5">Employee</th>
-                    <th className="py-3 px-2.5">Designation / Reporting Manager</th>
+                    <th className="py-3 pl-4 pr-2.5">Emp Code</th>
+                    <th className="py-3 px-2.5">Employee Name</th>
+                    <th className="py-3 px-2.5">Reporting Manager</th>
                     <th className="py-3 px-2.5">Branch / Store</th>
                     <th className="py-3 px-2.5">Assigned Role</th>
                     <th className="py-3 px-2.5">Status</th>
-                    <th className="py-3 pl-2.5 pr-4 text-right min-w-[220px]">Actions</th>
+                    <th className="py-3 pl-2.5 pr-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {paged.map((emp) => {
-                    const modifiable = canModifyTargetUser(emp);
-                    const showResend =
-                      canEditEmp &&
-                      modifiable &&
-                      emp.status === 'active' &&
-                      (emp.invitationStatus === 'Pending Invite' ||
-                        emp.invitationStatus === 'Expired');
-                    const showToggleStatus =
-                      canDeactivateEmp && modifiable && emp.id !== user.id;
-
                     return (
                       <tr key={emp.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 pl-4 pr-2.5">
+                        <td className="py-3 pl-4 pr-2.5 whitespace-nowrap">
+                          <span className="font-mono text-[13px] font-semibold text-slate-700">
+                            {emp.employeeCode}
+                          </span>
+                        </td>
+                        <td className="py-3 px-2.5">
                           <button
                             type="button"
                             onClick={() => openViewModal(emp.id)}
@@ -647,50 +674,26 @@ export const EmployeesPage: React.FC = () => {
                             <div className="w-8 h-8 rounded-lg bg-accent-soft text-accent-fg border border-accent-border font-bold text-[12.5px] flex items-center justify-center shrink-0">
                               {emp.avatarInitials}
                             </div>
-                            <div className="min-w-0">
-                              <p className="text-[14.5px] font-semibold text-slate-900 group-hover:text-accent transition-colors leading-snug">
-                                {emp.name}
-                              </p>
-                              <p className="text-[13px] text-slate-600 mt-0.5 leading-snug">
-                                <span className="font-mono font-medium text-slate-700">{emp.employeeCode}</span> • {emp.email || 'No email'}
-                              </p>
-                            </div>
+                            <span className="text-[14px] font-semibold text-slate-900 group-hover:text-accent transition-colors leading-snug">
+                              {emp.name}
+                            </span>
                           </button>
                         </td>
                         <td className="py-3 px-2.5">
-                          <p className="text-[14px] font-medium text-slate-800 leading-snug">{emp.designation}</p>
-                          <p className="text-[13px] text-slate-600 mt-0.5 leading-snug">
-                            Reports to: <span className="text-slate-700">{emp.reportingManagerName ?? 'Company Owner'}</span>
-                          </p>
+                          <span className="text-[13.5px] text-slate-700">
+                            {emp.reportingManagerName ?? 'Company Owner'}
+                          </span>
                         </td>
                         <td className="py-3 px-2.5">
-                          <p className="text-[14px] font-medium text-slate-800 leading-snug">{emp.branchName ?? 'HQ'}</p>
+                          <p className="text-[13.5px] font-medium text-slate-800 leading-snug">{emp.branchName ?? 'HQ'}</p>
                           {emp.storeName && (
-                            <p className="text-[13px] text-slate-600 mt-0.5 leading-snug">{emp.storeName}</p>
+                            <p className="text-[12.5px] text-slate-500 mt-0.5 leading-snug">{emp.storeName}</p>
                           )}
                         </td>
                         <td className="py-3 px-2.5">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <StatusPill
-                              tone={
-                                emp.roleCategory === 'company_super_admin'
-                                  ? 'accent'
-                                  : emp.roleCategory === 'company_admin'
-                                  ? 'info'
-                                  : 'neutral'
-                              }
-                              hideIcon
-                            >
-                              {emp.roleLabel}
-                            </StatusPill>
-                            {teams
-                              .filter((tm) => tm.status === 'Active' && tm.memberIds.includes(emp.id))
-                              .map((tm) => (
-                                <StatusPill key={tm.id} tone="success" hideIcon>
-                                  Team: {tm.name}
-                                </StatusPill>
-                              ))}
-                          </div>
+                          <span className="text-[13.5px] font-medium text-slate-800">
+                            {emp.roleLabel}
+                          </span>
                         </td>
                         <td className="py-3 px-2.5">
                           <StatusPill tone={emp.status === 'active' ? 'success' : 'danger'}>
@@ -698,44 +701,16 @@ export const EmployeesPage: React.FC = () => {
                           </StatusPill>
                         </td>
                         <td className="py-3 pl-2.5 pr-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-2">
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => openViewModal(emp.id)}
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              View
-                            </Button>
-                            {showResend && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                disabled={resendingId === emp.id}
-                                onClick={() => setResendTarget(emp)}
-                                className="text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900 hover:border-slate-300"
-                              >
-                                {resendingId === emp.id ? 'Resending...' : 'Resend Invite'}
-                              </Button>
-                            )}
-                            {showToggleStatus && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() => setStatusTarget(emp)}
-                                className={
-                                  emp.status === 'active'
-                                    ? 'text-rose-700 border-rose-200 hover:bg-rose-50 hover:border-rose-300'
-                                    : 'text-emerald-700 border-emerald-200 hover:bg-emerald-50 hover:border-emerald-300'
-                                }
-                              >
-                                {emp.status === 'active' ? 'Deactivate' : 'Activate'}
-                              </Button>
-                            )}
-                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            aria-label={`View ${emp.name}`}
+                            title="View Employee"
+                            onClick={() => openViewModal(emp.id)}
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </Button>
                         </td>
                       </tr>
                     );
@@ -998,17 +973,45 @@ export const EmployeesPage: React.FC = () => {
         size="md"
         warnOnUnsavedChanges={false}
         footer={(requestClose) => (
-          <>
-            <Button type="button" variant="outline" onClick={requestClose}>
-              Close
-            </Button>
-            {viewEmp && canEditEmp && canModifyTargetUser(viewEmp) && (
-              <Button type="button" onClick={() => openEditFromView(viewEmp)}>
-                <Edit3 className="w-3.5 h-3.5" />
-                Edit Employee
+          <div className="w-full flex items-center justify-between gap-2">
+            <div>
+              {viewEmp && canDeactivateEmp && canModifyTargetUser(viewEmp) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={viewEmp.id === user.id}
+                  title={
+                    viewEmp.id === user.id
+                      ? 'You cannot deactivate your own active account'
+                      : undefined
+                  }
+                  onClick={() => {
+                    const target = viewEmp;
+                    setViewEmpId(null);
+                    setStatusTarget(target);
+                  }}
+                  className={
+                    viewEmp.status === 'active'
+                      ? 'text-rose-700 border-rose-200 hover:bg-rose-50 hover:border-rose-300'
+                      : 'text-emerald-700 border-emerald-200 hover:bg-emerald-50 hover:border-emerald-300'
+                  }
+                >
+                  {viewEmp.status === 'active' ? 'Deactivate' : 'Activate'}
+                </Button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" onClick={requestClose}>
+                Close
               </Button>
-            )}
-          </>
+              {viewEmp && canEditEmp && canModifyTargetUser(viewEmp) && (
+                <Button type="button" onClick={() => openEditFromView(viewEmp, true)}>
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Edit Employee
+                </Button>
+              )}
+            </div>
+          </div>
         )}
       >
         {viewEmp && (
@@ -1212,7 +1215,7 @@ export const EmployeesPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Work Email {sendInvite && <span className="text-rose-600">*</span>}
+                    Work Email <span className="text-rose-600">*</span>
                   </label>
                   <input
                     type="email"
@@ -1348,47 +1351,106 @@ export const EmployeesPage: React.FC = () => {
               <h3 className="text-[13px] font-semibold uppercase tracking-wider text-slate-500 pt-2">
                 Account Setup
               </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-end">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Account Status</label>
-                  <select
-                    value={draft.status}
-                    onChange={(e) =>
-                      setDraft({ ...draft, status: e.target.value as 'active' | 'inactive' })
-                    }
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                  >
-                    <option value="active">Active</option>
-                    <option value="inactive">Inactive</option>
-                  </select>
-                </div>
-                <label
-                  className={`h-9 px-3 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 ${
-                    formMode === 'edit' && draft.invitationStatus === 'Accepted'
-                      ? 'opacity-80 cursor-default'
-                      : 'cursor-pointer'
-                  }`}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Account Status</label>
+                <select
+                  value={draft.status}
+                  onChange={(e) =>
+                    setDraft({ ...draft, status: e.target.value as 'active' | 'inactive' })
+                  }
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
                 >
-                  <span className="flex items-center gap-2 font-medium text-slate-800 truncate">
-                    <Mail className="w-3.5 h-3.5 text-accent shrink-0" />
-                    {formMode === 'edit' && draft.invitationStatus === 'Accepted'
-                      ? 'Invitation Accepted'
-                      : 'Send login invitation'}
-                  </span>
-                  <input
-                    type="checkbox"
-                    disabled={formMode === 'edit' && draft.invitationStatus === 'Accepted'}
-                    checked={sendInvite}
-                    onChange={(e) => {
-                      setSendInvite(e.target.checked);
-                      if (formError) setFormError(null);
-                    }}
-                    className="rounded border-slate-300 text-accent"
-                  />
-                </label>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </select>
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Password {formMode === 'create' && <span className="text-rose-600">*</span>}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={empPassword}
+                      onChange={(e) => {
+                        setEmpPassword(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      placeholder={
+                        formMode === 'edit'
+                          ? 'Leave blank to keep current password'
+                          : 'Create login password'
+                      }
+                      className="w-full h-9 pl-3 pr-9 rounded-lg border border-slate-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Confirm Password {formMode === 'create' && <span className="text-rose-600">*</span>}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      value={empConfirmPassword}
+                      onChange={(e) => {
+                        setEmpConfirmPassword(e.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                      placeholder="Re-enter password"
+                      className="w-full h-9 pl-3 pr-9 rounded-lg border border-slate-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((v) => !v)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {(formMode === 'create' || empPassword.length > 0 || empConfirmPassword.length > 0) && (
+                <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/80 grid grid-cols-2 gap-1.5 text-[11.5px]">
+                  {[
+                    { ok: empPassword.length >= 8, label: 'At least 8 characters' },
+                    { ok: /[A-Z]/.test(empPassword), label: '1 uppercase letter' },
+                    { ok: /[a-z]/.test(empPassword), label: '1 lowercase letter' },
+                    { ok: /[0-9]/.test(empPassword), label: '1 number' },
+                    { ok: /[^A-Za-z0-9]/.test(empPassword), label: '1 special character' },
+                    {
+                      ok: empPassword.length > 0 && empPassword === empConfirmPassword,
+                      label: 'Passwords match',
+                    },
+                  ].map((rule) => (
+                    <span
+                      key={rule.label}
+                      className={`inline-flex items-center gap-1.5 ${
+                        rule.ok ? 'text-emerald-700 font-medium' : 'text-slate-500'
+                      }`}
+                    >
+                      <Check
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          rule.ok ? 'text-emerald-600' : 'text-slate-300'
+                        }`}
+                      />
+                      {rule.label}
+                    </span>
+                  ))}
+                </div>
+              )}
               <p className="text-[12.5px] text-slate-500">
-                Login username is derived automatically from Work Email; password setup is completed via the invitation link.
+                Employee can sign in immediately using their Work Email and this password.
               </p>
             </div>
           </form>

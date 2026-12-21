@@ -256,6 +256,7 @@ export const PERMISSION_MATRIX_MODULES: Array<{
   { key: 'customers', label: 'Customers', group: 'CRM & Activities' },
   { key: 'calls', label: 'Calls', group: 'CRM & Activities' },
   { key: 'attendance', label: 'Attendance', group: 'CRM & Activities' },
+  { key: 'leaves', label: 'Leave Management', group: 'CRM & Activities' },
   { key: 'visits', label: 'Visits', group: 'CRM & Activities' },
   { key: 'tasks', label: 'Tasks', group: 'CRM & Activities' },
   { key: 'calendar', label: 'Calendar', group: 'CRM & Activities' },

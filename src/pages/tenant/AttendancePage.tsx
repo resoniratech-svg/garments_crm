@@ -44,6 +44,7 @@ import {
 export const AttendancePage: React.FC = () => {
   const navigate = useNavigate();
   const allAttendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
+  const allLeaves = useAppStore((s) => s.tenantLeaves[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const checkInAttendance = useAppStore((s) => s.checkInAttendance);
   const checkOutAttendance = useAppStore((s) => s.checkOutAttendance);
@@ -110,6 +111,14 @@ export const AttendancePage: React.FC = () => {
 
   const todayMyRecord = allAttendance.find(
     (a) => a.employeeId === user.id && a.date === CRM_TODAY_DATE
+  );
+  const todayApprovedLeave = allLeaves.find(
+    (l) =>
+      l.employeeId === user.id &&
+      l.status === 'Approved' &&
+      l.dayMode === 'Full Day' &&
+      l.fromDate <= CRM_TODAY_DATE &&
+      l.toDate >= CRM_TODAY_DATE
   );
   const canApprove = can('attendance', 'approve') || hasCapability('viewAttendanceVisits');
 
@@ -219,10 +228,14 @@ export const AttendancePage: React.FC = () => {
             )}
             {showPersonalShiftControls && (
               !todayMyRecord ? (
-                <Button size="sm" onClick={handleCheckIn} disabled={checkingGps}>
-                  <LogIn className="w-3.5 h-3.5" />
-                  {checkingGps ? 'Capturing GPS...' : 'Check In'}
-                </Button>
+                todayApprovedLeave ? (
+                  <StatusPill tone="info">On Approved Leave ({todayApprovedLeave.leaveType})</StatusPill>
+                ) : (
+                  <Button size="sm" onClick={handleCheckIn} disabled={checkingGps}>
+                    <LogIn className="w-3.5 h-3.5" />
+                    {checkingGps ? 'Capturing GPS...' : 'Check In'}
+                  </Button>
+                )
               ) : !todayMyRecord.checkOutTime ? (
                 <Button
                   size="sm"
@@ -250,9 +263,15 @@ export const AttendancePage: React.FC = () => {
                 My Shift Today • {CRM_TODAY_DATE}
               </p>
               {!todayMyRecord ? (
-                <p className="text-sm text-slate-700">
-                  You have not checked in yet today ({user.branchName ?? 'HQ'}). Check in with GPS to start field work.
-                </p>
+                todayApprovedLeave ? (
+                  <p className="text-sm text-indigo-800 font-medium">
+                    You are on approved {todayApprovedLeave.leaveType} leave today ({todayApprovedLeave.fromDate}). Shift check-in is disabled.
+                  </p>
+                ) : (
+                  <p className="text-sm text-slate-700">
+                    You have not checked in yet today ({user.branchName ?? 'HQ'}). Check in with GPS to start field work.
+                  </p>
+                )
               ) : (
                 <div className="flex flex-wrap items-center gap-3 text-sm text-slate-800">
                   <span className="font-mono font-semibold">
@@ -260,6 +279,11 @@ export const AttendancePage: React.FC = () => {
                     {todayMyRecord.checkOutTime ? ` → Out: ${todayMyRecord.checkOutTime}` : ''}
                   </span>
                   <StatusPill tone={statusTone(todayMyRecord.status)}>{todayMyRecord.status}</StatusPill>
+                  {todayApprovedLeave && (
+                    <StatusPill tone="info">
+                      On Approved Leave ({todayApprovedLeave.leaveType})
+                    </StatusPill>
+                  )}
                   <StatusPill
                     tone={
                       todayMyRecord.locationStatus === 'Permission Denied' ||

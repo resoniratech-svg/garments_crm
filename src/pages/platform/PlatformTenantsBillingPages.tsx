@@ -7,7 +7,6 @@ import {
   CreditCard,
   Edit3,
   Eye,
-  Plus,
   Search,
   ShieldAlert,
 } from 'lucide-react';
@@ -79,11 +78,6 @@ export const PlatformCompaniesPage: React.FC = () => {
         description="Provision, inspect metadata, and activate or suspend workspaces without exposing tenant business records."
         badge={<StatusPill tone="accent">{companies.length} Workspaces</StatusPill>}
         onNavigate={(to) => navigate(to)}
-        actions={
-          <Button size="sm" onClick={() => navigate('/platform/onboarding')}>
-            <Plus className="w-3.5 h-3.5" /> Onboard Company
-          </Button>
-        }
       />
 
       <Card>

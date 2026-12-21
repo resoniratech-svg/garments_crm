@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, useNavigate } from 'react-router-dom';
 import {
   Bell,
   ChevronDown,
@@ -51,7 +51,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [shiftBannerDismissed, setShiftBannerDismissed] = useState(false);
   const [checkingShiftGps, setCheckingShiftGps] = useState(false);
   const navigate = useNavigate();
-  const location = useLocation();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const notifWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -111,19 +110,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       }),
     }))
     .filter((section) => section.items.length > 0);
-
-  const activeNavContext = (() => {
-    for (const sec of navSections) {
-      const found = sec.items.find(
-        (it) => location.pathname === it.path || location.pathname.startsWith(`${it.path}/`)
-      );
-      if (found) return { section: sec.title, label: found.label };
-    }
-    return {
-      section: environment === 'platform' ? 'Platform Console' : 'Workspace',
-      label: environment === 'platform' ? 'Control Plane' : 'Overview',
-    };
-  })();
 
   const unreadCount =
     environment === 'platform'
@@ -318,15 +304,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             >
               <Menu className="w-5 h-5" />
             </button>
-
-            {environment === 'platform' && (
-              <div className="flex items-center gap-2.5 min-w-0">
-                <StatusPill tone="accent" className="shrink-0">Platform Console</StatusPill>
-                <span className="hidden sm:inline text-[13.5px] font-medium text-slate-600 truncate">
-                  {activeNavContext.section} / <strong className="text-slate-900 font-semibold">{activeNavContext.label}</strong>
-                </span>
-              </div>
-            )}
           </div>
 
           {/* Right Controls: Field Check-In, Global Search, Notifications, Profile Menu */}

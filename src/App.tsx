@@ -38,6 +38,7 @@ import {
   SalesHistoryReturnsHubPage,
   SalesOrdersHubPage,
 } from '@/pages/tenant/TabbedModules';
+import { LeavesPage } from '@/pages/tenant/LeavesPage';
 import {
   PlatformCompaniesPage,
   PlatformPlansPage,
@@ -86,6 +87,7 @@ const ProtectedRoutes: React.FC = () => {
     'customers',
     'calls',
     'attendance',
+    'leaves',
     'visits',
     'tasks',
     'calendar',
@@ -358,6 +360,12 @@ const ProtectedRoutes: React.FC = () => {
           path="/attendance-visits"
           element={
             environment === 'tenant' ? <AttendanceVisitsHubPage /> : <Navigate to="/platform/dashboard" replace />
+          }
+        />
+        <Route
+          path="/leaves"
+          element={
+            environment === 'tenant' ? <LeavesPage /> : <Navigate to="/platform/dashboard" replace />
           }
         />
         <Route

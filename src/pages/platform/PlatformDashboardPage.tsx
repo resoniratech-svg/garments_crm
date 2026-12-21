@@ -1,12 +1,10 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Activity,
   Building2,
   CreditCard,
   Eye,
   KeyRound,
-  Plus,
   ShieldAlert,
   ShieldCheck,
   Users,
@@ -45,11 +43,27 @@ export const PlatformDashboardPage: React.FC = () => {
   const platformCompanies = useAppStore((s) => s.platformCompanies);
   const platformAuditLog = useAppStore((s) => s.platformAuditLog);
   const [selectedCompany, setSelectedCompany] = useState<PlatformCompanyRecord | null>(null);
-  const [supportDrawerOpen, setSupportDrawerOpen] = useState(false);
 
   const data = PLATFORM_DASHBOARD_DATA;
-  const totalCompaniesCount = data.summary.totalCompanies + Math.max(0, platformCompanies.length - data.companies.length);
-  const activeCompaniesCount = data.summary.activeCompanies + Math.max(0, platformCompanies.filter((c) => c.status === 'Active').length - data.companies.filter((c) => c.status === 'Active').length);
+  const totalCompaniesCount = platformCompanies.length;
+  const activeCompaniesCount = platformCompanies.filter((c) => c.status === 'Active').length;
+  const trialCompaniesCount = platformCompanies.filter((c) => c.status === 'Trial').length;
+  const suspendedCompaniesCount = platformCompanies.filter((c) => c.status === 'Suspended').length;
+  const expiringSoonCount = platformCompanies.filter((c) => c.status === 'Expiring Soon').length;
+  const totalActiveUsers = platformCompanies.reduce((sum, c) => sum + c.activeUsers, 0);
+  const totalSeatLimit = platformCompanies.reduce((sum, c) => sum + c.seatLimit, 0);
+  const totalStorageGb = platformCompanies.reduce((sum, c) => sum + c.storageGb, 0);
+  const pendingSupportCount = data.supportAccessRequests.filter((r) => r.status !== 'Active').length;
+
+  const livePlanDistribution = [
+    { plan: 'Enterprise', color: '#4F46E5' },
+    { plan: 'Scale', color: '#0EA5E9' },
+    { plan: 'Growth', color: '#10B981' },
+    { plan: 'Starter', color: '#F59E0B' },
+  ].map((tier) => ({
+    ...tier,
+    count: platformCompanies.filter((c) => c.plan === tier.plan).length,
+  }));
 
   const statusTone = (status: PlatformCompanyRecord['status']) => {
     switch (status) {
@@ -74,32 +88,6 @@ export const PlatformDashboardPage: React.FC = () => {
         title="Platform Control Overview"
         description="Monitor tenant subscriptions, seat consumption, and governance across Resonira ERP."
         badge={<StatusPill tone="accent">Tenant Data Isolated</StatusPill>}
-        actions={
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setSupportDrawerOpen(true)}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              Support Access Queue ({data.supportAccessRequests.length})
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                navigate('/platform/onboarding');
-                addToast({
-                  title: 'Tenant Onboarding',
-                  description: 'Full guided provisioning wizard opens in Phase 2.',
-                  tone: 'info',
-                });
-              }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Onboard Company
-            </Button>
-          </>
-        }
       />
 
       {/* Isolation Policy Banner */}
@@ -119,36 +107,36 @@ export const PlatformDashboardPage: React.FC = () => {
           value={totalCompaniesCount}
           delta={`${activeCompaniesCount} Active`}
           deltaTone="positive"
-          subtitle={`${data.summary.trialCompanies} Trial • ${data.summary.suspendedCompanies} Suspended`}
+          subtitle={`${trialCompaniesCount} Trial • ${suspendedCompaniesCount} Suspended`}
           icon={<Building2 className="w-4 h-4" />}
           onClick={() => navigate('/platform/companies')}
         />
         <StatCard
           label="Active Subscriptions"
           value={activeCompaniesCount}
-          delta={`${data.summary.expiringSoonSubscriptions} Expiring Soon`}
-          deltaTone="neutral"
+          delta={`${expiringSoonCount} Expiring Soon`}
+          deltaTone={expiringSoonCount > 0 ? 'warning' : 'neutral'}
           subtitle="Across 4 commercial tiers"
           icon={<CreditCard className="w-4 h-4" />}
           onClick={() => navigate('/platform/subscriptions')}
         />
         <StatCard
           label="Provisioned User Seats"
-          value={data.summary.totalPlatformSeats.toLocaleString()}
-          delta="+6.4% MoM"
+          value={`${totalActiveUsers.toLocaleString()} / ${totalSeatLimit.toLocaleString()}`}
+          delta={`${totalSeatLimit > 0 ? Math.round((totalActiveUsers / totalSeatLimit) * 100) : 0}% Utilized`}
           deltaTone="positive"
-          subtitle={`${data.summary.storageAllocatedTb} TB allocated`}
+          subtitle={`${totalStorageGb} GB storage allocated`}
           icon={<Users className="w-4 h-4" />}
           onClick={() => navigate('/platform/usage')}
         />
         <StatCard
-          label="24h API Throughput"
-          value={data.summary.apiRequests24h}
-          delta="99.98% Uptime"
-          deltaTone="positive"
-          subtitle="Multi-region SaaS gateway"
-          icon={<Activity className="w-4 h-4" />}
-          onClick={() => navigate('/platform/usage')}
+          label="Support Access Queue"
+          value={data.supportAccessRequests.length}
+          delta={`${pendingSupportCount} Pending`}
+          deltaTone={pendingSupportCount > 0 ? 'warning' : 'positive'}
+          subtitle="Time-boxed diagnostic sessions"
+          icon={<KeyRound className="w-4 h-4" />}
+          onClick={() => navigate('/platform/support-access')}
         />
       </div>
 
@@ -205,10 +193,10 @@ export const PlatformDashboardPage: React.FC = () => {
           </CardHeader>
           <CardContent className="h-72">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={data.planDistribution} margin={{ top: 10, right: 12, left: -18, bottom: 0 }}>
+              <BarChart data={livePlanDistribution} margin={{ top: 10, right: 12, left: -18, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                 <XAxis dataKey="plan" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
                 <Tooltip
                   contentStyle={{
                     borderRadius: '10px',
@@ -217,7 +205,7 @@ export const PlatformDashboardPage: React.FC = () => {
                   }}
                 />
                 <Bar dataKey="count" name="Companies" radius={[6, 6, 0, 0]} barSize={36}>
-                  {data.planDistribution.map((entry) => (
+                  {livePlanDistribution.map((entry) => (
                     <Cell key={entry.plan} fill={entry.color} />
                   ))}
                 </Bar>
@@ -252,7 +240,7 @@ export const PlatformDashboardPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {platformCompanies.map((co) => (
+                {platformCompanies.slice(0, 5).map((co) => (
                   <tr key={co.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-3 px-3">
                       <p className="font-semibold text-slate-900">{co.name}</p>
@@ -297,7 +285,7 @@ export const PlatformDashboardPage: React.FC = () => {
             </Button>
           </CardHeader>
           <CardContent className="space-y-3">
-            {platformAuditLog.map((act) => (
+            {platformAuditLog.slice(0, 5).map((act) => (
               <div
                 key={act.id}
                 className="p-3 rounded-xl border border-slate-100 bg-slate-50/50 flex items-start justify-between gap-3"
@@ -354,7 +342,7 @@ export const PlatformDashboardPage: React.FC = () => {
                     tone: 'warning',
                   });
                   setSelectedCompany(null);
-                  setSupportDrawerOpen(true);
+                  navigate('/platform/support-access');
                 }}
               >
                 <KeyRound className="w-3.5 h-3.5" />
@@ -415,33 +403,6 @@ export const PlatformDashboardPage: React.FC = () => {
             </div>
           </div>
         )}
-      </Drawer>
-
-      {/* Support Access Drawer */}
-      <Drawer
-        open={supportDrawerOpen}
-        onClose={() => setSupportDrawerOpen(false)}
-        title="Audited Support Access Requests"
-        subtitle="Time-boxed, tenant-approved support access sessions"
-      >
-        <div className="space-y-3">
-          {data.supportAccessRequests.map((req) => (
-            <div key={req.id} className="p-3.5 rounded-xl border border-slate-200 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-900">{req.tenantName}</span>
-                <StatusPill tone={req.status === 'Active' ? 'success' : 'warning'}>
-                  {req.status}
-                </StatusPill>
-              </div>
-              <p className="text-slate-600">{req.reason}</p>
-              <div className="pt-2 border-t border-slate-100 text-[13px] text-slate-600 space-y-0.5">
-                <p>Requested by: {req.requestedBy}</p>
-                <p>Approver: {req.approver}</p>
-                <p>Time limit: {req.durationMinutes} mins • {req.expiresAt}</p>
-              </div>
-            </div>
-          ))}
-        </div>
       </Drawer>
     </div>
   );

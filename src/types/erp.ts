@@ -28,6 +28,7 @@ export type TenantModuleKey =
   | 'customers'
   | 'calls'
   | 'attendance'
+  | 'leaves'
   | 'visits'
   | 'tasks'
   | 'calendar'
@@ -171,6 +172,8 @@ export interface TenantConfig {
   timezone: string;
   dateFormat: string;
   plan: 'Enterprise' | 'Growth' | 'Scale';
+  subscriptionPrice?: number;
+  billingCycle?: 'Monthly' | 'Annual';
   subscriptionStatus: 'Active' | 'Trial' | 'Expiring Soon';
   renewalDate: string;
   seatsUsed: number;
@@ -396,6 +399,7 @@ export interface PlatformDashboardData {
 
 export interface EmployeeRecord extends UserAccount {
   phone: string;
+  password?: string;
   address: string;
   notes?: string;
   reportingManagerId?: string;
@@ -1343,6 +1347,47 @@ export interface PlatformAdminUser {
   status: 'Active' | 'Inactive';
   lastLogin: string;
 }
+
+/* -------------------------------------------------------------------------- */
+/*                     Leave Management                                       */
+/* -------------------------------------------------------------------------- */
+
+export type LeaveType = 'Casual' | 'Sick' | 'Earned' | 'Unpaid' | 'Other' | (string & {});
+export type LeaveStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+export type LeaveDayMode = 'Full Day' | 'First Half' | 'Second Half';
+
+export interface LeaveRecord {
+  id: string;
+  tenantId: string;
+  employeeId: string;
+  employeeName: string;
+  reportingManagerId?: string;
+  branchId?: string;
+  leaveType: LeaveType;
+  dayMode: LeaveDayMode;
+  fromDate: string; // YYYY-MM-DD
+  toDate: string;   // YYYY-MM-DD
+  daysCount: number;
+  reason: string;
+  handoverNote?: string;
+  status: LeaveStatus;
+  appliedAt: string;
+  reviewedById?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewRemarks?: string;
+  rescheduledTaskIds?: string[];
+}
+
+export interface LeaveBalanceRecord {
+  casualTotal: number;
+  casualUsed: number;
+  sickTotal: number;
+  sickUsed: number;
+  earnedTotal: number;
+  earnedUsed: number;
+}
+
 
 
 

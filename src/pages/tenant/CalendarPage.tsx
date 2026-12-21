@@ -53,7 +53,8 @@ type ScheduleScopeFilter = 'my' | 'direct_reports' | 'company';
 interface UnifiedCalendarEvent {
   id: string;
   source: 'activity' | 'task';
-  eventType: ScheduleEventType;
+  isLeave?: boolean;
+  eventType: ScheduleEventType | 'On Leave';
   title: string;
   description: string;
   date: string;
@@ -80,7 +81,7 @@ interface UnifiedCalendarEvent {
 }
 
 const EVENT_TYPE_STYLES: Record<
-  ScheduleEventType,
+  ScheduleEventType | 'On Leave',
   {
     chipClass: string;
     cardClass: string;
@@ -124,6 +125,12 @@ const EVENT_TYPE_STYLES: Record<
     pillTone: 'success',
     icon: <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />,
   },
+  'On Leave': {
+    chipClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    cardClass: 'bg-rose-50/70 border-rose-200 hover:border-rose-300',
+    pillTone: 'warning',
+    icon: <Clock className="w-3.5 h-3.5 text-rose-600 shrink-0" />,
+  },
 };
 
 const ALL_EVENT_TYPES: ScheduleEventType[] = [
@@ -148,6 +155,7 @@ export const CalendarPage: React.FC = () => {
   const navigate = useNavigate();
   const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
   const allTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
+  const allLeaves = useAppStore((s) => s.tenantLeaves[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const updateScheduleEventStatus = useAppStore((s) => s.updateScheduleEventStatus);
 
@@ -321,6 +329,37 @@ export const CalendarPage: React.FC = () => {
       });
     }
 
+    // Approved Leave blocks
+    if (can('leaves', 'view')) {
+      const leaveScope = scopeOf('leaves') ?? scopeOf('attendance');
+      const visibleLeaves = filterByDataScope(allLeaves, user, leaveScope, directReportIds).filter(
+        (lv) => lv.status === 'Approved'
+      );
+      visibleLeaves.forEach((lv) => {
+        let cur = lv.fromDate;
+        for (let step = 0; step < 31 && cur <= lv.toDate; step += 1) {
+          events.push({
+            id: `${lv.id}-${cur}`,
+            source: 'activity',
+            isLeave: true,
+            eventType: 'On Leave' as ScheduleEventType,
+            title: `${lv.employeeName} — ${lv.leaveType} Leave (${lv.dayMode})`,
+            description: lv.reason,
+            date: cur,
+            startTime: lv.dayMode === 'Second Half' ? '14:00' : '09:00',
+            endTime: lv.dayMode === 'First Half' ? '13:00' : '18:00',
+            durationMinutes: lv.dayMode === 'Full Day' ? 540 : 240,
+            employeeId: lv.employeeId,
+            employeeName: lv.employeeName,
+            branchId: lv.branchId,
+            status: 'Scheduled',
+            reminderSet: false,
+          });
+          cur = shiftIsoDate(cur, 1);
+        }
+      });
+    }
+
     // Conflict detection across non-cancelled events per employee + date
     const activeByEmpDate = new Map<string, UnifiedCalendarEvent[]>();
     events.forEach((ev) => {
@@ -353,7 +392,7 @@ export const CalendarPage: React.FC = () => {
     return events.sort((a, b) =>
       a.date !== b.date ? a.date.localeCompare(b.date) : a.startTime.localeCompare(b.startTime)
     );
-  }, [activities, allTasks, can, directReportIds, scopeOf, user]);
+  }, [activities, allTasks, allLeaves, can, directReportIds, scopeOf, user]);
 
   // Apply authorized Scope filter (My schedule / My direct reports / Company)
   const scopeAuthorizedEvents = useMemo(() => {
@@ -505,6 +544,10 @@ export const CalendarPage: React.FC = () => {
   };
 
   const openEventDetails = (ev: UnifiedCalendarEvent) => {
+    if (ev.isLeave) {
+      navigate('/leaves');
+      return;
+    }
     setSelectedEventId(ev.id);
     setDetailMode('overview');
     setOutcomeInput(ev.outcome || 'Completed Successfully');
@@ -529,7 +572,7 @@ export const CalendarPage: React.FC = () => {
   };
 
   const renderEventChip = (ev: UnifiedCalendarEvent, compact = false) => {
-    const st = EVENT_TYPE_STYLES[ev.eventType];
+    const st = EVENT_TYPE_STYLES[ev.eventType] ?? EVENT_TYPE_STYLES['Task deadline'];
     const isMuted = ev.status === 'Cancelled' || ev.status === 'Completed';
     return (
       <button
