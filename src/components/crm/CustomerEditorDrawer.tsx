@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -10,6 +9,8 @@ import {
 } from '@/types/erp';
 import { CRM_TODAY_DATE } from '@/data/crmOpsData';
 import { Button, Drawer, ModalActions, ModalCancelButton } from '@/components/ui/primitives';
+import { CustomerViewModal } from '@/components/crm/CustomerViewModal';
+import { LeadViewModal } from '@/components/crm/LeadViewModal';
 
 interface CustomerEditorDrawerProps {
   open: boolean;
@@ -22,13 +23,15 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
   onClose,
   editingCustomer = null,
 }) => {
-  const navigate = useNavigate();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
   const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
   const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const upsertCustomer = useAppStore((s) => s.upsertCustomer);
   const { user, tenant } = usePermissions();
+
+  const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
+  const [viewingLeadId, setViewingLeadId] = useState<string | null>(null);
 
   const [draft, setDraft] = useState<CustomerRecord | null>(null);
   const [showAdditional, setShowAdditional] = useState(false);
@@ -265,7 +268,8 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
   };
 
   return (
-    <Drawer
+    <>
+      <Drawer
       open={open && Boolean(draft)}
       onClose={onClose}
       title={isNew ? 'Add Customer' : `Edit Customer: ${draft?.businessName ?? ''}`}
@@ -300,8 +304,9 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
                 variant="outline"
                 className="shrink-0 bg-white"
                 onClick={() => {
+                  const id = duplicateCheck.matchedCustomerExact!.id;
                   onClose();
-                  navigate(`/customers/${duplicateCheck.matchedCustomerExact!.id}`);
+                  setViewingCustomerId(id);
                 }}
               >
                 Open existing account
@@ -329,8 +334,9 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
                 variant="outline"
                 className="shrink-0 bg-white"
                 onClick={() => {
+                  const id = duplicateCheck.matchedLeadExact!.id;
                   onClose();
-                  navigate(`/leads/${duplicateCheck.matchedLeadExact!.id}`);
+                  setViewingLeadId(id);
                 }}
               >
                 Open Existing Lead
@@ -362,8 +368,9 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
                     variant="outline"
                     className="shrink-0 bg-white"
                     onClick={() => {
+                      const id = duplicateCheck.companyLeadMatch!.id;
                       onClose();
-                      navigate(`/leads/${duplicateCheck.companyLeadMatch!.id}`);
+                      setViewingLeadId(id);
                     }}
                   >
                     Open Existing Lead
@@ -376,8 +383,9 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
                       variant="outline"
                       className="shrink-0 bg-white"
                       onClick={() => {
+                        const id = duplicateCheck.companyCustomerMatch!.id;
                         onClose();
-                        navigate(`/customers/${duplicateCheck.companyCustomerMatch!.id}`);
+                        setViewingCustomerId(id);
                       }}
                     >
                       Open existing account
@@ -656,6 +664,18 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
           </ModalActions>
         </form>
       )}
-    </Drawer>
+      </Drawer>
+
+      <CustomerViewModal
+        customer={allCustomers.find((c) => c.id === viewingCustomerId) ?? null}
+        onClose={() => setViewingCustomerId(null)}
+      />
+
+      <LeadViewModal
+        lead={allLeads.find((l) => l.id === viewingLeadId) ?? null}
+        onClose={() => setViewingLeadId(null)}
+        onEdit={() => setViewingLeadId(null)}
+      />
+    </>
   );
 };

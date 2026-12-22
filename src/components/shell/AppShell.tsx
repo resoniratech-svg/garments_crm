@@ -23,8 +23,7 @@ import { StatusPill } from '@/components/ui/primitives';
 import { CommandSearchModal } from '@/components/shell/CommandSearchModal';
 import { NotificationsDrawer } from '@/components/shell/NotificationsDrawer';
 import { TenantId } from '@/types/erp';
-import { CRM_TODAY_DATE } from '@/data/crmOpsData';
-import { captureBrowserGps, isFieldStaffCheckInRole } from '@/utils/gps';
+import { captureBrowserGps, getTodayIsoDate, isFieldStaffCheckInRole } from '@/utils/gps';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const currentUser = useAppStore((s) => s.currentUser);
@@ -313,7 +312,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               can('attendance', 'view') &&
               (() => {
                 const todayRecord = allAttendance.find(
-                  (a) => a.employeeId === currentUser?.id && a.date === CRM_TODAY_DATE
+                  (a) => a.employeeId === currentUser?.id && a.date === getTodayIsoDate()
                 );
                 if (!todayRecord) {
                   return (
@@ -561,7 +560,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             can('attendance', 'view') &&
             !shiftBannerDismissed &&
             !allAttendance.some(
-              (a) => a.employeeId === currentUser?.id && a.date === CRM_TODAY_DATE
+              (a) => a.employeeId === currentUser?.id && a.date === getTodayIsoDate()
             ) && (
               <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-950">

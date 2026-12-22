@@ -69,7 +69,7 @@ export const LeavesPage: React.FC = () => {
   const leaveScope = scopeOf('leaves');
 
   const [scopeTab, setScopeTab] = useState<'mine' | 'approvals' | 'all'>(
-    canApprove && leaveScope !== 'own' ? 'approvals' : 'mine'
+    user?.roleCategory === 'company_super_admin' && canApprove ? 'approvals' : 'mine'
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');

@@ -29,6 +29,7 @@ import { CRM_TODAY_DATE, INITIAL_VISITS } from '@/data/crmOpsData';
 import {
   captureBrowserGps,
   getGoogleMapsPointUrl,
+  getTodayIsoDate,
   isFieldStaffCheckInRole,
 } from '@/utils/gps';
 import {
@@ -88,7 +89,6 @@ export const VisitsPage: React.FC = () => {
   const allAttendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
   const checkInAttendance = useAppStore((s) => s.checkInAttendance);
   const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const upsertFieldVisit = useAppStore((s) => s.upsertFieldVisit);
   const addFollowUpActivity = useAppStore((s) => s.addFollowUpActivity);
@@ -118,10 +118,8 @@ export const VisitsPage: React.FC = () => {
 
   const [savingGps, setSavingGps] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [empFilter, setEmpFilter] = useState('all');
   const [branchFilter, setBranchFilter] = useState('all');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [dateFilter, setDateFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
 
   const isUnpermittedAdmin =
@@ -150,14 +148,6 @@ export const VisitsPage: React.FC = () => {
       }
     }
   }, [searchParams, scopedVisits, setSearchParams]);
-
-  const qualifiedLeads = useMemo(
-    () =>
-      allLeads.filter(
-        (l) => l.status !== 'Converted' && l.status !== 'Lost'
-      ),
-    [allLeads]
-  );
 
   const permittedCustomers = useMemo(() => {
     if (!user) return customers;
@@ -206,9 +196,7 @@ export const VisitsPage: React.FC = () => {
   }, [assignableEmployees, user]);
 
   const [newForm, setNewForm] = useState({
-    entityType: 'customer' as 'customer' | 'lead',
     customerId: customers[0]?.id ?? '',
-    leadId: qualifiedLeads[0]?.id ?? '',
     employeeId: user?.id ?? '',
     purposeCategory: 'Product Demonstration' as string,
     customPurpose: '',
@@ -222,10 +210,8 @@ export const VisitsPage: React.FC = () => {
     const q = searchQuery.trim().toLowerCase();
     return scopedVisits.filter((v) => {
       const effStatus = getEffectiveStatus(v);
-      if (empFilter !== 'all' && v.employeeId !== empFilter) return false;
       if (branchFilter !== 'all' && v.branchId !== branchFilter) return false;
-      if (dateFrom && v.plannedDate < dateFrom) return false;
-      if (dateTo && v.plannedDate > dateTo) return false;
+      if (dateFilter && v.plannedDate !== dateFilter) return false;
       if (statusFilter !== 'all' && effStatus !== statusFilter) return false;
       if (q) {
         const match =
@@ -237,16 +223,7 @@ export const VisitsPage: React.FC = () => {
       }
       return true;
     });
-  }, [scopedVisits, empFilter, branchFilter, dateFrom, dateTo, statusFilter, searchQuery]);
-
-  const employeeFilterOptions = useMemo(() => {
-    const seen = new Map<string, string>();
-    scopedVisits.forEach((v) => seen.set(v.employeeId, v.employeeName));
-    employees
-      .filter((e) => e.status === 'active' && seen.has(e.id))
-      .forEach((e) => seen.set(e.id, `${e.name} (${e.roleLabel})`));
-    return Array.from(seen.entries()).map(([value, label]) => ({ value, label }));
-  }, [scopedVisits, employees]);
+  }, [scopedVisits, branchFilter, dateFilter, statusFilter, searchQuery]);
 
   const customerOptions = useMemo(
     () =>
@@ -256,16 +233,6 @@ export const VisitsPage: React.FC = () => {
         sublabel: [c.city, c.address].filter(Boolean).join(' • '),
       })),
     [permittedCustomers]
-  );
-
-  const leadOptions = useMemo(
-    () =>
-      qualifiedLeads.map((l) => ({
-        value: l.id,
-        label: `${l.leadName}${l.companyName ? ` — ${l.companyName}` : ''}`,
-        sublabel: `${l.status} • ${l.mobileNumber}`,
-      })),
-    [qualifiedLeads]
   );
 
   const assignableRepOptions = useMemo(
@@ -307,7 +274,7 @@ export const VisitsPage: React.FC = () => {
 
   const requiresCheckIn = isFieldStaffCheckInRole(user.roleCategory);
   const todayMyRecord = allAttendance.find(
-    (a) => a.employeeId === user.id && a.date === CRM_TODAY_DATE
+    (a) => a.employeeId === user.id && a.date === getTodayIsoDate()
   );
   const visitActionsGated = requiresCheckIn && !todayMyRecord;
 
@@ -332,23 +299,14 @@ export const VisitsPage: React.FC = () => {
     v.coordinates ??
     INITIAL_VISITS[activeTenantId]?.find((seed) => seed.id === v.id)?.coordinates;
 
-  const selectedCustomerObj =
-    newForm.entityType === 'customer'
-      ? customers.find((c) => c.id === newForm.customerId)
-      : undefined;
-  const selectedLeadObj =
-    newForm.entityType === 'lead'
-      ? qualifiedLeads.find((l) => l.id === newForm.leadId)
-      : undefined;
+  const selectedCustomerObj = customers.find((c) => c.id === newForm.customerId);
 
   const openPlanDrawer = (existing?: FieldVisitRecord) => {
     if (existing) {
       const matchedCat = VISIT_PURPOSE_OPTIONS.find((p) => p === existing.purpose);
       setEditingVisit(existing);
       setNewForm({
-        entityType: existing.entityType ?? 'customer',
         customerId: existing.customerId || (permittedCustomers[0]?.id ?? ''),
-        leadId: existing.leadId || (qualifiedLeads[0]?.id ?? ''),
         employeeId: existing.employeeId,
         purposeCategory: matchedCat ?? 'Other',
         customPurpose: matchedCat ? '' : existing.purpose,
@@ -360,9 +318,7 @@ export const VisitsPage: React.FC = () => {
     } else {
       setEditingVisit(null);
       setNewForm({
-        entityType: 'customer',
         customerId: permittedCustomers[0]?.id ?? '',
-        leadId: qualifiedLeads[0]?.id ?? '',
         employeeId: defaultRepId,
         purposeCategory: 'Product Demonstration',
         customPurpose: '',
@@ -396,9 +352,7 @@ export const VisitsPage: React.FC = () => {
 
     setSavingGps(true);
     try {
-      const isLead = newForm.entityType === 'lead';
-      const cust = !isLead ? customers.find((c) => c.id === newForm.customerId) : undefined;
-      const lead = isLead ? qualifiedLeads.find((l) => l.id === newForm.leadId) : undefined;
+      const cust = customers.find((c) => c.id === newForm.customerId);
       const emp =
         assignableEmployees.find((x) => x.id === newForm.employeeId) ??
         employees.find((x) => x.id === newForm.employeeId) ??
@@ -407,14 +361,12 @@ export const VisitsPage: React.FC = () => {
       if (editingVisit) {
         const updated: FieldVisitRecord = {
           ...editingVisit,
-          entityType: isLead ? 'lead' : 'customer',
-          customerId: cust?.id ?? lead?.id ?? editingVisit.customerId,
-          leadId: lead?.id,
-          customerName: isLead
-            ? lead?.companyName || lead?.leadName || editingVisit.customerName
-            : cust?.businessName ?? editingVisit.customerName,
+          entityType: 'customer',
+          customerId: cust?.id ?? editingVisit.customerId,
+          leadId: undefined,
+          customerName: cust?.businessName ?? editingVisit.customerName,
           customerAddress: cust?.address || cust?.city || editingVisit.customerAddress,
-          customerPhone: cust?.phone || lead?.mobileNumber || editingVisit.customerPhone,
+          customerPhone: cust?.phone || editingVisit.customerPhone,
           employeeId: emp.id,
           employeeName: emp.name,
           branchId: emp.branchId ?? editingVisit.branchId,
@@ -446,14 +398,11 @@ export const VisitsPage: React.FC = () => {
 
       const visit: FieldVisitRecord = {
         id: `${activeTenantId}-vis-${Date.now().toString(36)}`,
-        entityType: isLead ? 'lead' : 'customer',
-        customerId: cust?.id ?? lead?.id ?? 'direct',
-        leadId: lead?.id,
-        customerName: isLead
-          ? lead?.companyName || lead?.leadName || 'Prospect Lead'
-          : cust?.businessName ?? 'Prospect Site',
+        entityType: 'customer',
+        customerId: cust?.id ?? 'direct',
+        customerName: cust?.businessName ?? 'Prospect Site',
         customerAddress: cust?.address || cust?.city,
-        customerPhone: cust?.phone || lead?.mobileNumber,
+        customerPhone: cust?.phone,
         employeeId: emp.id,
         employeeName: emp.name,
         branchId: emp.branchId ?? tenant.branches[0]?.id ?? '',
@@ -698,7 +647,7 @@ export const VisitsPage: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `field-visits-report-${dateFrom || 'all'}.csv`;
+    a.download = `field-visits-report-${dateFilter || 'all'}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -784,8 +733,8 @@ export const VisitsPage: React.FC = () => {
 
       {/* Filters */}
       <Card>
-        <CardContent className="p-3.5 flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[200px]">
+        <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -796,75 +745,55 @@ export const VisitsPage: React.FC = () => {
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             />
           </div>
-          {employeeFilterOptions.length > 1 && (
-            <SearchableSelect
-              value={empFilter}
-              onChange={setEmpFilter}
-              options={employeeFilterOptions}
-              allLabel="All Employees"
-              searchPlaceholder="Search employee..."
-              ariaLabel="Filter visits by employee"
-              className="w-48"
-            />
-          )}
-          {tenant.branches.length > 1 && (
+          <div className="flex items-center gap-2 flex-wrap">
+            {tenant.branches.length > 1 && (
+              <select
+                value={branchFilter}
+                onChange={(e) => setBranchFilter(e.target.value)}
+                aria-label="Filter visits by branch"
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+              >
+                <option value="all">All Branches</option>
+                {tenant.branches.map((b) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+            )}
             <select
-              value={branchFilter}
-              onChange={(e) => setBranchFilter(e.target.value)}
-              aria-label="Filter visits by branch"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter visits by status"
               className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             >
-              <option value="all">All Branches</option>
-              {tenant.branches.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
+              <option value="all">All Statuses</option>
+              <option value="Planned">Planned</option>
+              <option value="In Progress">In Progress</option>
+              <option value="Completed">Completed</option>
+              <option value="Missed">Missed</option>
+              <option value="Cancelled">Cancelled</option>
             </select>
-          )}
-          <input
-            type="date"
-            value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
-            aria-label="Filter visits from date"
-            title="From Date"
-            className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-sm text-slate-800 font-mono"
-          />
-          <input
-            type="date"
-            value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
-            aria-label="Filter visits to date"
-            title="To Date"
-            className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-sm text-slate-800 font-mono"
-          />
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter visits by status"
-            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
-          >
-            <option value="all">All Statuses</option>
-            <option value="Planned">Planned</option>
-            <option value="In Progress">In Progress</option>
-            <option value="Completed">Completed</option>
-            <option value="Missed">Missed</option>
-            <option value="Cancelled">Cancelled</option>
-          </select>
-          {(searchQuery || empFilter !== 'all' || branchFilter !== 'all' || dateFrom || dateTo || statusFilter !== 'all') && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setSearchQuery('');
-                setEmpFilter('all');
-                setBranchFilter('all');
-                setDateFrom('');
-                setDateTo('');
-                setStatusFilter('all');
-              }}
-            >
-              Reset
-            </Button>
-          )}
+            <input
+              type="date"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              aria-label="Filter visits by date"
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800 font-mono"
+            />
+            {(searchQuery || branchFilter !== 'all' || dateFilter || statusFilter !== 'all') && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setSearchQuery('');
+                  setBranchFilter('all');
+                  setDateFilter('');
+                  setStatusFilter('all');
+                }}
+              >
+                Reset
+              </Button>
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -889,162 +818,47 @@ export const VisitsPage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Customer & Purpose</th>
+                  <th className="py-3 px-4">Customer</th>
                   <th className="py-3 px-4">Rep</th>
-                  <th className="py-3 px-4">Planned / Actual</th>
-                  <th className="py-3 px-4">Location & GPS</th>
+                  <th className="py-3 px-4">Schedule</th>
+                  <th className="py-3 px-4">Location</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Action</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredVisits.map((v) => {
                   const effStatus = getEffectiveStatus(v);
-                  const coords = getVisitCoordinates(v);
-                  const allowEdit = canEditVisit(v);
                   return (
                     <tr key={v.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <p className="font-semibold text-slate-900">{v.customerName}</p>
-                          {v.entityType === 'lead' && (
-                            <StatusPill tone="info" hideIcon>Lead</StatusPill>
-                          )}
-                        </div>
-                        <p className="text-[13px] text-slate-600">{v.purpose}</p>
-                        {v.outcome && (
-                          <p className="text-[11px] text-emerald-700 font-medium mt-0.5">
-                            Outcome: {v.outcome}{v.remarks ? ` — ${v.remarks}` : ''}
-                          </p>
-                        )}
-                        {v.status === 'Cancelled' && v.cancelReason && (
-                          <p className="text-[11px] text-rose-700 font-medium mt-0.5">
-                            Cancelled: {v.cancelReason}
-                          </p>
-                        )}
+                        <p className="font-semibold text-slate-900">{v.customerName}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">{v.purpose}</p>
                       </td>
-                      <td className="py-3 px-4 text-slate-700">{v.employeeName}</td>
-                      <td className="py-3 px-4 font-mono text-slate-700">
-                        <p>{v.plannedDate} {v.plannedTime}</p>
-                        {v.startedAt && (
-                          <p className="text-[12px] text-indigo-600">Started: {v.startedAt}</p>
-                        )}
-                        {v.actualTime && (
-                          <p className="text-[12px] text-emerald-700">Completed: {v.actualTime}</p>
-                        )}
+                      <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
+                        {v.employeeName}
                       </td>
-                      <td className="py-3 px-4 text-slate-600">
-                        <p>{v.customerAddress || v.mapZone.label}</p>
-                        {coords ? (
-                          <a
-                            href={getGoogleMapsPointUrl(coords)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] font-mono text-indigo-600 hover:underline mt-0.5"
-                          >
-                            <MapPin className="w-3 h-3" />
-                            Open in Google Maps
-                            <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
-                        ) : v.locationStatus ? (
-                          <StatusPill tone="warning" hideIcon className="mt-1">
-                            {v.locationStatus}
-                          </StatusPill>
-                        ) : null}
+                      <td className="py-3 px-4 font-mono text-[13px] text-slate-700 whitespace-nowrap">
+                        {v.plannedDate} {v.plannedTime}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 text-[13px] text-slate-600 max-w-[200px] truncate">
+                        {v.customerAddress || v.mapZone.label}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <StatusPill tone={statusPillTone(effStatus)}>
                           {effStatus}
                         </StatusPill>
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center justify-end gap-1 flex-wrap">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => setViewVisit(v)}
-                          >
-                            <Eye className="w-3.5 h-3.5" /> View
-                          </Button>
-                          {v.employeeId === user.id && effStatus === 'Planned' && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              disabled={visitActionsGated || savingGps}
-                              title={visitActionsGated ? 'Check in for today to start field visits' : undefined}
-                              onClick={() => handleStartVisit(v)}
-                            >
-                              <Play className="w-3 h-3" /> Start
-                            </Button>
-                          )}
-                          {v.employeeId === user.id &&
-                            (effStatus === 'Planned' || effStatus === 'In Progress') && (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={visitActionsGated}
-                                title={visitActionsGated ? 'Check in for today to complete field visits' : undefined}
-                                onClick={() => {
-                                  setSelectedVisit(v);
-                                  setRemarksInput(v.remarks);
-                                  setFollowUpRequired(false);
-                                  setNextFollowUpDate(CRM_TODAY_DATE);
-                                  setAttachmentName('');
-                                }}
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" /> Complete
-                              </Button>
-                            )}
-                          {allowEdit && (effStatus === 'Planned' || effStatus === 'Missed') && (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => openPlanDrawer(v)}
-                              >
-                                <Edit3 className="w-3.5 h-3.5" /> Edit
-                              </Button>
-                              {canReassignVisit && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => {
-                                    setReassignTarget(v);
-                                    setReassignEmpId(v.employeeId);
-                                    setReassignNote('');
-                                  }}
-                                >
-                                  <UserCheck className="w-3.5 h-3.5" /> Reassign
-                                </Button>
-                              )}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => {
-                                  setRescheduleTarget(v);
-                                  setRescheduleDate(v.plannedDate);
-                                  setRescheduleTime(v.plannedTime);
-                                  setRescheduleRemarks(v.remarks);
-                                }}
-                              >
-                                <CalendarClock className="w-3.5 h-3.5" /> Reschedule
-                              </Button>
-                            </>
-                          )}
-                          {allowEdit &&
-                            (effStatus === 'Planned' || effStatus === 'In Progress' || effStatus === 'Missed') && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => {
-                                  setCancelTarget(v);
-                                  setCancelReason('');
-                                }}
-                              >
-                                <XCircle className="w-3.5 h-3.5 text-rose-600" /> Cancel
-                              </Button>
-                            )}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setViewVisit(v)}
+                          title="View Visit Details"
+                          aria-label={`View visit for ${v.customerName}`}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
                       </td>
                     </tr>
                   );
@@ -1066,87 +880,32 @@ export const VisitsPage: React.FC = () => {
       >
         <form onSubmit={handleCreateOrUpdate} className="space-y-4 text-sm">
           <div>
-            <label className="block font-semibold text-slate-700 mb-1">Visit For</label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setNewForm({ ...newForm, entityType: 'customer' })}
-                className={`h-9 rounded-lg border text-xs font-semibold transition-colors ${
-                  newForm.entityType === 'customer'
-                    ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
-                    : 'border-slate-200 bg-white text-slate-700'
-                }`}
-              >
-                Customer
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewForm({ ...newForm, entityType: 'lead' })}
-                className={`h-9 rounded-lg border text-xs font-semibold transition-colors ${
-                  newForm.entityType === 'lead'
-                    ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
-                    : 'border-slate-200 bg-white text-slate-700'
-                }`}
-              >
-                Qualified / Active Lead
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              {newForm.entityType === 'lead' ? 'Select Lead' : 'Select Customer'}
-            </label>
-            {newForm.entityType === 'lead' ? (
-              <SearchableSelect
-                fullWidth
-                value={newForm.leadId}
-                onChange={(val) =>
-                  setNewForm({
-                    ...newForm,
-                    leadId: val === 'all' ? (qualifiedLeads[0]?.id ?? '') : val,
-                  })
-                }
-                options={leadOptions}
-                allLabel="Select Lead"
-                searchPlaceholder="Search lead name or company..."
-                ariaLabel="Select lead for field visit"
-              />
-            ) : (
-              <SearchableSelect
-                fullWidth
-                value={newForm.customerId}
-                onChange={(val) =>
-                  setNewForm({
-                    ...newForm,
-                    customerId: val === 'all' ? (permittedCustomers[0]?.id ?? '') : val,
-                  })
-                }
-                options={customerOptions}
-                allLabel="Select Customer"
-                searchPlaceholder="Search customer name or city..."
-                ariaLabel="Select customer for field visit"
-              />
-            )}
+            <label className="block font-semibold text-slate-700 mb-1">Select Customer</label>
+            <SearchableSelect
+              fullWidth
+              value={newForm.customerId}
+              onChange={(val) =>
+                setNewForm({
+                  ...newForm,
+                  customerId: val === 'all' ? (permittedCustomers[0]?.id ?? '') : val,
+                })
+              }
+              options={customerOptions}
+              allLabel="Select Customer"
+              searchPlaceholder="Search customer name or city..."
+              ariaLabel="Select customer for field visit"
+            />
           </div>
 
           {/* Auto-populated Address & Contact */}
-          {(selectedCustomerObj || selectedLeadObj) && (
+          {selectedCustomerObj && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 space-y-0.5">
-              {selectedCustomerObj ? (
-                <>
-                  <p className="font-semibold text-slate-800">
-                    Address: {selectedCustomerObj.address || selectedCustomerObj.city}
-                  </p>
-                  <p className="text-slate-600">
-                    Contact: {selectedCustomerObj.contactPerson} • {selectedCustomerObj.phone}
-                  </p>
-                </>
-              ) : selectedLeadObj ? (
-                <p className="text-slate-700">
-                  Lead Contact: <strong>{selectedLeadObj.leadName}</strong> • {selectedLeadObj.mobileNumber} ({selectedLeadObj.status})
-                </p>
-              ) : null}
+              <p className="font-semibold text-slate-800">
+                Address: {selectedCustomerObj.address || selectedCustomerObj.city}
+              </p>
+              <p className="text-slate-600">
+                Contact: {selectedCustomerObj.contactPerson} • {selectedCustomerObj.phone}
+              </p>
             </div>
           )}
 
@@ -1287,8 +1046,101 @@ export const VisitsPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Sales Opportunity Shortcuts */}
+              {/* Visit Execution & Schedule Actions */}
               <div className="flex items-center gap-2 flex-wrap">
+                {viewVisit.employeeId === user.id && effStatus === 'Planned' && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={visitActionsGated || savingGps}
+                    title={visitActionsGated ? 'Check in for today to start field visits' : undefined}
+                    onClick={() => {
+                      const target = viewVisit;
+                      setViewVisit(null);
+                      handleStartVisit(target);
+                    }}
+                  >
+                    <Play className="w-3.5 h-3.5" /> Start Visit
+                  </Button>
+                )}
+                {viewVisit.employeeId === user.id &&
+                  (effStatus === 'Planned' || effStatus === 'In Progress') && (
+                    <Button
+                      size="sm"
+                      disabled={visitActionsGated}
+                      title={visitActionsGated ? 'Check in for today to complete field visits' : undefined}
+                      onClick={() => {
+                        const target = viewVisit;
+                        setViewVisit(null);
+                        setSelectedVisit(target);
+                        setRemarksInput(target.remarks);
+                        setFollowUpRequired(false);
+                        setNextFollowUpDate(CRM_TODAY_DATE);
+                        setAttachmentName('');
+                      }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Complete
+                    </Button>
+                  )}
+                {allowEdit && (effStatus === 'Planned' || effStatus === 'Missed') && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const target = viewVisit;
+                        setViewVisit(null);
+                        openPlanDrawer(target);
+                      }}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> Edit Visit
+                    </Button>
+                    {canReassignVisit && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const target = viewVisit;
+                          setViewVisit(null);
+                          setReassignTarget(target);
+                          setReassignEmpId(target.employeeId);
+                          setReassignNote('');
+                        }}
+                      >
+                        <UserCheck className="w-3.5 h-3.5" /> Reassign
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const target = viewVisit;
+                        setViewVisit(null);
+                        setRescheduleTarget(target);
+                        setRescheduleDate(target.plannedDate);
+                        setRescheduleTime(target.plannedTime);
+                        setRescheduleRemarks(target.remarks);
+                      }}
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" /> Reschedule
+                    </Button>
+                  </>
+                )}
+                {allowEdit &&
+                  (effStatus === 'Planned' || effStatus === 'In Progress' || effStatus === 'Missed') && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const target = viewVisit;
+                        setViewVisit(null);
+                        setCancelTarget(target);
+                        setCancelReason('');
+                      }}
+                    >
+                      <XCircle className="w-3.5 h-3.5 text-rose-600" /> Cancel
+                    </Button>
+                  )}
                 <Button
                   size="sm"
                   variant="outline"
@@ -1309,18 +1161,6 @@ export const VisitsPage: React.FC = () => {
                 >
                   <ShoppingCart className="w-3.5 h-3.5" /> Create Sales Order
                 </Button>
-                {allowEdit && (effStatus === 'Planned' || effStatus === 'Missed') && (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      const target = viewVisit;
-                      setViewVisit(null);
-                      openPlanDrawer(target);
-                    }}
-                  >
-                    <Edit3 className="w-3.5 h-3.5" /> Edit Visit
-                  </Button>
-                )}
               </div>
 
               {/* Audit History Timeline */}

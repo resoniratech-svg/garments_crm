@@ -7,10 +7,8 @@ import {
   Calendar as CalendarIcon,
   CheckCircle2,
   CheckSquare,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Clock,
   Lock,
   MapPin,
@@ -31,6 +29,8 @@ import {
 } from '@/data/crmOpsData';
 import { ScheduleEventType, TaskPriority } from '@/types/erp';
 import { ScheduleEventDrawer } from '@/components/crm/ScheduleEventDrawer';
+import { LeadViewModal } from '@/components/crm/LeadViewModal';
+import { CustomerViewModal } from '@/components/crm/CustomerViewModal';
 import {
   Button,
   Card,
@@ -42,12 +42,11 @@ import {
   Drawer,
   EmptyState,
   PageHeader,
-  SearchableSelect,
   StatusPill,
 } from '@/components/ui/primitives';
 import { cn } from '@/components/branding/Logos';
 
-type CalendarViewMode = 'day' | 'week' | 'month' | 'agenda';
+type CalendarViewMode = 'day' | 'week' | 'month';
 type ScheduleScopeFilter = 'my' | 'direct_reports' | 'company';
 
 interface UnifiedCalendarEvent {
@@ -156,14 +155,17 @@ export const CalendarPage: React.FC = () => {
   const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
   const allTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
   const allLeaves = useAppStore((s) => s.tenantLeaves[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
+  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
+  const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
   const updateScheduleEventStatus = useAppStore((s) => s.updateScheduleEventStatus);
 
-  const { user, tenant, can, scopeOf, hasCapability, directReportIds } = usePermissions();
+  const [viewingLeadId, setViewingLeadId] = useState<string | null>(null);
+  const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
 
-  const [viewMode, setViewMode] = useState<CalendarViewMode>('week');
+  const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+
+  const [viewMode, setViewMode] = useState<CalendarViewMode>('day');
   const [selectedDate, setSelectedDate] = useState(CRM_TODAY_DATE);
-  const [employeeScheduleMode, setEmployeeScheduleMode] = useState(false);
 
   const calScope = scopeOf('calendar') ?? 'own';
   const defaultScopeToggle: ScheduleScopeFilter =
@@ -177,12 +179,9 @@ export const CalendarPage: React.FC = () => {
       : 'my';
 
   const [scopeFilter, setScopeFilter] = useState<ScheduleScopeFilter>(defaultScopeToggle);
-  const [employeeFilter, setEmployeeFilter] = useState<string>('all');
-  const [customerFilter, setCustomerFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<'all' | TaskPriority>('all');
-  const [showUnscheduledEmployees, setShowUnscheduledEmployees] = useState(false);
 
   // Unified Schedule Event Drawer (create mode)
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false);
@@ -223,12 +222,6 @@ export const CalendarPage: React.FC = () => {
       : scopeFilter === 'direct_reports' && !canUseDirectReports
       ? 'my'
       : scopeFilter;
-
-  const canManageOthersPlan =
-    user?.roleCategory === 'company_super_admin' ||
-    hasCapability('createAssignTasks') ||
-    hasCapability('monitorActivity') ||
-    canUseDirectReports;
 
   // Build unified schedule list from `activities` + non-duplicate `tenantTasks`
   const rawUnifiedEvents = useMemo<UnifiedCalendarEvent[]>(() => {
@@ -414,42 +407,14 @@ export const CalendarPage: React.FC = () => {
     return byCeiling;
   }, [rawUnifiedEvents, user, calScope, directReportIds, effectiveScope]);
 
-  const scopedEmployees = useMemo(() => {
-    if (!user) return [];
-    const active = employees.filter((e) => e.status === 'active');
-    if (effectiveScope === 'my') {
-      return active.filter((e) => e.id === user.id);
-    }
-    if (effectiveScope === 'direct_reports') {
-      return active.filter((e) => e.id === user.id || directReportIds.includes(e.id));
-    }
-    if (user.roleCategory === 'company_super_admin' || calScope === 'company') {
-      return active;
-    }
-    if (calScope === 'branch' && user.branchId) {
-      return active.filter((e) => e.branchId === user.branchId);
-    }
-    return active.filter((e) => e.id === user.id || directReportIds.includes(e.id));
-  }, [employees, user, effectiveScope, directReportIds, calScope]);
-
-  const customerFilterOptions = useMemo(() => {
-    const set = new Set<string>();
-    scopeAuthorizedEvents.forEach((ev) => {
-      if (ev.customerName) set.add(ev.customerName);
-    });
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [scopeAuthorizedEvents]);
-
   const filteredEvents = useMemo(() => {
     return scopeAuthorizedEvents.filter((ev) => {
-      if (employeeFilter !== 'all' && ev.employeeId !== employeeFilter) return false;
-      if (customerFilter !== 'all' && ev.customerName !== customerFilter) return false;
       if (typeFilter !== 'all' && ev.eventType !== typeFilter) return false;
       if (statusFilter !== 'all' && ev.status !== statusFilter) return false;
       if (priorityFilter !== 'all' && ev.priority !== priorityFilter) return false;
       return true;
     });
-  }, [scopeAuthorizedEvents, employeeFilter, customerFilter, typeFilter, statusFilter, priorityFilter]);
+  }, [scopeAuthorizedEvents, typeFilter, statusFilter, priorityFilter]);
 
   const weekDates = useMemo(() => getWeekDatesFor(selectedDate), [selectedDate]);
 
@@ -469,30 +434,6 @@ export const CalendarPage: React.FC = () => {
     const dt = new Date(Date.UTC(Number(yStr) || 2026, (Number(mStr) || 12) - 1, 1));
     return dt.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   }, [selectedDate]);
-
-  const upcomingWindowEnd = shiftIsoDate(CRM_TODAY_DATE, 7);
-
-  const overdueFollowUps = useMemo(
-    () =>
-      scopeAuthorizedEvents.filter(
-        (ev) =>
-          ev.status === 'Overdue' &&
-          (ev.eventType === 'Follow-up' || ev.eventType === 'Call-back' || ev.eventType === 'Task deadline')
-      ),
-    [scopeAuthorizedEvents]
-  );
-
-  const next7DaysEvents = useMemo(
-    () =>
-      scopeAuthorizedEvents.filter(
-        (ev) =>
-          ev.date >= CRM_TODAY_DATE &&
-          ev.date <= upcomingWindowEnd &&
-          ev.status !== 'Completed' &&
-          ev.status !== 'Cancelled'
-      ),
-    [scopeAuthorizedEvents, upcomingWindowEnd]
-  );
 
   const selectedEvent = useMemo(
     () => rawUnifiedEvents.find((e) => e.id === selectedEventId) ?? null,
@@ -560,7 +501,7 @@ export const CalendarPage: React.FC = () => {
   };
 
   const stepNavigation = (direction: -1 | 1) => {
-    if (employeeScheduleMode || viewMode === 'day') {
+    if (viewMode === 'day') {
       setSelectedDate((d) => shiftIsoDate(d, direction));
     } else if (viewMode === 'week') {
       setSelectedDate((d) => shiftIsoDate(d, direction * 7));
@@ -669,36 +610,12 @@ export const CalendarPage: React.FC = () => {
         badge={<StatusPill tone="accent">{filteredEvents.length} Events</StatusPill>}
         onNavigate={(to) => navigate(to)}
         actions={
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
-              <button
-                type="button"
-                onClick={() => setEmployeeScheduleMode(false)}
-                className={cn(
-                  'px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors',
-                  !employeeScheduleMode ? 'bg-accent text-white' : 'text-slate-600 hover:text-slate-900'
-                )}
-              >
-                Calendar Views
-              </button>
-              <button
-                type="button"
-                onClick={() => setEmployeeScheduleMode(true)}
-                className={cn(
-                  'px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors',
-                  employeeScheduleMode ? 'bg-accent text-white' : 'text-slate-600 hover:text-slate-900'
-                )}
-              >
-                Employee Schedule
-              </button>
-            </div>
-            {canCreateSchedule && (
-              <Button size="sm" onClick={() => openNewEvent(user.id, selectedDate)}>
-                <Plus className="w-3.5 h-3.5" />
-                Schedule Event
-              </Button>
-            )}
-          </div>
+          canCreateSchedule ? (
+            <Button size="sm" onClick={() => openNewEvent(user.id, selectedDate)}>
+              <Plus className="w-3.5 h-3.5" />
+              Schedule Event
+            </Button>
+          ) : undefined
         }
       />
 
@@ -740,29 +657,27 @@ export const CalendarPage: React.FC = () => {
                 aria-label="Selected calendar date"
                 className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-[13.5px] text-slate-800 font-mono"
               />
-              {!employeeScheduleMode && viewMode === 'month' && (
+              {viewMode === 'month' && (
                 <span className="text-xs font-bold text-slate-800 ml-1">{monthLabel}</span>
               )}
             </div>
 
-            {/* Day / Week / Month / Agenda switcher */}
-            {!employeeScheduleMode && (
-              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 self-start lg:self-auto">
-                {(['day', 'week', 'month', 'agenda'] as CalendarViewMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setViewMode(m)}
-                    className={cn(
-                      'px-3 py-1 rounded-md text-xs font-medium capitalize',
-                      viewMode === m ? 'bg-accent text-white' : 'text-slate-600 hover:text-slate-900'
-                    )}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
-            )}
+            {/* Day / Week / Month switcher */}
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 self-start lg:self-auto">
+              {(['day', 'week', 'month'] as CalendarViewMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setViewMode(m)}
+                  className={cn(
+                    'px-3 py-1 rounded-md text-xs font-medium capitalize',
+                    viewMode === m ? 'bg-accent text-white' : 'text-slate-600 hover:text-slate-900'
+                  )}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="pt-3 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -774,10 +689,7 @@ export const CalendarPage: React.FC = () => {
               <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setScopeFilter('my');
-                    setEmployeeFilter('all');
-                  }}
+                  onClick={() => setScopeFilter('my')}
                   className={cn(
                     'px-2.5 py-1 rounded-md text-xs font-medium',
                     effectiveScope === 'my'
@@ -795,10 +707,7 @@ export const CalendarPage: React.FC = () => {
                       ? 'View schedules for you and direct reports'
                       : 'Direct reports scope not granted to your role'
                   }
-                  onClick={() => {
-                    setScopeFilter('direct_reports');
-                    setEmployeeFilter('all');
-                  }}
+                  onClick={() => setScopeFilter('direct_reports')}
                   className={cn(
                     'px-2.5 py-1 rounded-md text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed',
                     effectiveScope === 'direct_reports'
@@ -816,10 +725,7 @@ export const CalendarPage: React.FC = () => {
                       ? 'View tenant-wide schedule within your branch/company permissions'
                       : 'Company scope above your permission level'
                   }
-                  onClick={() => {
-                    setScopeFilter('company');
-                    setEmployeeFilter('all');
-                  }}
+                  onClick={() => setScopeFilter('company')}
                   className={cn(
                     'px-2.5 py-1 rounded-md text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed',
                     effectiveScope === 'company'
@@ -832,32 +738,8 @@ export const CalendarPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Filters: Employee, Customer, Event Type, Status */}
+            {/* Filters: Event Type, Status, Priority */}
             <div className="flex items-center gap-2 flex-wrap">
-              <SearchableSelect
-                value={employeeFilter}
-                onChange={setEmployeeFilter}
-                allLabel="All Employees"
-                searchPlaceholder="Search employee..."
-                ariaLabel="Filter schedule by employee"
-                options={scopedEmployees.map((emp) => ({
-                  value: emp.id,
-                  label: emp.name,
-                  sublabel: emp.roleLabel,
-                }))}
-              />
-
-              <SearchableSelect
-                value={customerFilter}
-                onChange={setCustomerFilter}
-                allLabel="All Customers"
-                searchPlaceholder="Search customer or lead..."
-                ariaLabel="Filter schedule by customer"
-                options={customerFilterOptions.map((name) => ({
-                  value: name,
-                  label: name,
-                }))}
-              />
 
               <select
                 value={typeFilter}
@@ -902,244 +784,10 @@ export const CalendarPage: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* Main Layout: Calendar / Employee Schedule (Left) + Upcoming Side Panel (Right) */}
+      {/* Main Layout: Calendar */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        <div className={cn('space-y-4', employeeScheduleMode ? 'xl:col-span-12' : 'xl:col-span-9')}>
-          {employeeScheduleMode ? (
-            /* ============================================================== */
-            /* EMPLOYEE SCHEDULE & DAILY WORK PLAN                            */
-            /* ============================================================== */
-            (() => {
-              const visibleEmps = scopedEmployees.filter(
-                (emp) => employeeFilter === 'all' || emp.id === employeeFilter
-              );
-              const empBuckets = visibleEmps.map((emp) => {
-                const empDayEvents = filteredEvents
-                  .filter((ev) => ev.employeeId === emp.id && ev.date === selectedDate)
-                  .sort((a, b) => timeToMinutes(a.startTime) - timeToMinutes(b.startTime));
-                const plannedCount = empDayEvents.filter((ev) => ev.status !== 'Cancelled').length;
-                const completedCount = empDayEvents.filter((ev) => ev.status === 'Completed').length;
-                const conflictCount = empDayEvents.filter((ev) => ev.hasConflict).length;
-                return { emp, empDayEvents, plannedCount, completedCount, conflictCount };
-              });
-
-              const scheduledEmps = empBuckets.filter((b) => b.empDayEvents.length > 0);
-              const availableEmps = empBuckets.filter((b) => b.empDayEvents.length === 0);
-              const showAvailableList = employeeFilter !== 'all' || showUnscheduledEmployees;
-
-              return (
-                <Card>
-                  <CardHeader>
-                    <div>
-                      <CardTitle>Employee Schedule & Daily Work Plan — {selectedDate}</CardTitle>
-                      <CardDescription>
-                        Scheduled team members first with time-ordered items, conflicts, and available reps below
-                      </CardDescription>
-                    </div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <StatusPill tone="accent" hideIcon>
-                        {scheduledEmps.length} Scheduled
-                      </StatusPill>
-                      {availableEmps.length > 0 && employeeFilter === 'all' && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setShowUnscheduledEmployees((v) => !v)}
-                        >
-                          {showUnscheduledEmployees ? 'Hide Available' : `Show Available (${availableEmps.length})`}
-                          {showUnscheduledEmployees ? (
-                            <ChevronUp className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          )}
-                        </Button>
-                      )}
-                    </div>
-                  </CardHeader>
-                  <CardContent className="space-y-4 text-sm">
-                    {visibleEmps.length === 0 ? (
-                      <EmptyState
-                        icon={<Users className="w-6 h-6" />}
-                        title="No employees in selected scope"
-                        description="Adjust the schedule scope or employee filter above."
-                      />
-                    ) : (
-                      <>
-                        {scheduledEmps.length === 0 && !showAvailableList ? (
-                          <EmptyState
-                            icon={<CalendarIcon className="w-6 h-6" />}
-                            title={`No events scheduled on ${selectedDate}`}
-                            description="All employees in your current scope are available on this date."
-                            action={
-                              availableEmps.length > 0 && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => setShowUnscheduledEmployees(true)}
-                                >
-                                  Show Available Employees ({availableEmps.length})
-                                </Button>
-                              )
-                            }
-                          />
-                        ) : (
-                          <div className="space-y-3">
-                            {scheduledEmps.map(
-                              ({ emp, empDayEvents, plannedCount, completedCount, conflictCount }) => (
-                                <div
-                                  key={emp.id}
-                                  className="rounded-xl border border-slate-200 bg-white overflow-hidden"
-                                >
-                                  <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2 flex-wrap">
-                                      <span className="text-sm font-bold text-slate-900">
-                                        {emp.name}
-                                      </span>
-                                      <StatusPill tone="neutral" hideIcon>
-                                        {emp.roleLabel}
-                                      </StatusPill>
-                                      <span className="text-xs text-slate-600">
-                                        • <strong>{plannedCount} Planned</strong> •{' '}
-                                        <strong className="text-emerald-700">
-                                          {completedCount} Completed
-                                        </strong>
-                                      </span>
-                                      {conflictCount > 0 && (
-                                        <StatusPill tone="danger">
-                                          {conflictCount} Conflict
-                                        </StatusPill>
-                                      )}
-                                    </div>
-                                    {canCreateSchedule &&
-                                      (canManageOthersPlan || emp.id === user.id) && (
-                                        <Button
-                                          size="sm"
-                                          variant="outline"
-                                          onClick={() => openNewEvent(emp.id, selectedDate)}
-                                        >
-                                          <Plus className="w-3.5 h-3.5" />
-                                          Add Day Event
-                                        </Button>
-                                      )}
-                                  </div>
-
-                                  <div className="divide-y divide-slate-100">
-                                    {empDayEvents.map((ev) => {
-                                      const st = EVENT_TYPE_STYLES[ev.eventType];
-                                      const isMuted =
-                                        ev.status === 'Cancelled' || ev.status === 'Completed';
-                                      return (
-                                        <button
-                                          key={ev.id}
-                                          type="button"
-                                          onClick={() => openEventDetails(ev)}
-                                          className={cn(
-                                            'w-full text-left px-4 py-2.5 flex flex-col md:flex-row md:items-center justify-between gap-2 hover:bg-slate-50/80 transition-colors text-xs',
-                                            isMuted && 'opacity-70',
-                                            ev.hasConflict && 'bg-rose-50/40'
-                                          )}
-                                        >
-                                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                                            <span className="font-mono font-semibold text-slate-700 whitespace-nowrap w-24 shrink-0">
-                                              {ev.startTime}–{ev.endTime}
-                                            </span>
-                                            <span className="inline-flex items-center gap-1.5 text-slate-600 whitespace-nowrap shrink-0">
-                                              {st.icon}
-                                              <span>{ev.eventType}</span>
-                                            </span>
-                                            <span
-                                              className={cn(
-                                                'font-semibold text-slate-900 truncate',
-                                                ev.status === 'Cancelled' && 'line-through'
-                                              )}
-                                            >
-                                              {ev.title}
-                                            </span>
-                                            {ev.customerName && (
-                                              <span className="text-slate-600 truncate hidden sm:inline">
-                                                • {ev.customerName}
-                                              </span>
-                                            )}
-                                          </div>
-                                          <div className="flex items-center gap-2 shrink-0">
-                                            {ev.customerName && (
-                                              <span className="text-slate-600 truncate sm:hidden">
-                                                {ev.customerName}
-                                              </span>
-                                            )}
-                                            {ev.hasConflict && (
-                                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 text-rose-700 text-[11px] font-semibold">
-                                                <AlertTriangle className="w-3 h-3" />
-                                                Conflict
-                                              </span>
-                                            )}
-                                            <StatusPill
-                                              tone={
-                                                ev.status === 'Completed'
-                                                  ? 'success'
-                                                  : ev.status === 'Overdue' ||
-                                                    ev.status === 'Cancelled'
-                                                  ? 'danger'
-                                                  : ev.status === 'Rescheduled'
-                                                  ? 'info'
-                                                  : 'warning'
-                                              }
-                                              hideIcon
-                                            >
-                                              {ev.status}
-                                            </StatusPill>
-                                          </div>
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              )
-                            )}
-                          </div>
-                        )}
-
-                        {showAvailableList && availableEmps.length > 0 && (
-                          <div className="pt-2 space-y-2">
-                            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                              Available / No Events Scheduled ({availableEmps.length})
-                            </p>
-                            <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 bg-white">
-                              {availableEmps.map(({ emp }) => (
-                                <div
-                                  key={emp.id}
-                                  className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
-                                >
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="font-semibold text-slate-900">{emp.name}</span>
-                                    <StatusPill tone="neutral" hideIcon>
-                                      {emp.roleLabel}
-                                    </StatusPill>
-                                    <span className="text-slate-500">• Available</span>
-                                  </div>
-                                  {canCreateSchedule &&
-                                    (canManageOthersPlan || emp.id === user.id) && (
-                                      <Button
-                                        size="sm"
-                                        variant="outline"
-                                        onClick={() => openNewEvent(emp.id, selectedDate)}
-                                      >
-                                        <Plus className="w-3.5 h-3.5" />
-                                        Add Day Event
-                                      </Button>
-                                    )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </CardContent>
-                </Card>
-              );
-            })()
-          ) : viewMode === 'day' ? (
+        <div className="space-y-4 xl:col-span-12">
+          {viewMode === 'day' ? (
             /* ============================================================== */
             /* DAY VIEW                                                       */
             /* ============================================================== */
@@ -1170,7 +818,7 @@ export const CalendarPage: React.FC = () => {
             /* ============================================================== */
             /* WEEK VIEW                                                      */
             /* ============================================================== */
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2.5">
               {weekDates.map((d) => {
                 const dayEvents = filteredEvents.filter((ev) => ev.date === d);
                 const isToday = d === CRM_TODAY_DATE;
@@ -1208,7 +856,7 @@ export const CalendarPage: React.FC = () => {
                 );
               })}
             </div>
-          ) : viewMode === 'month' ? (
+          ) : (
             /* ============================================================== */
             /* MONTH VIEW                                                     */
             /* ============================================================== */
@@ -1290,121 +938,8 @@ export const CalendarPage: React.FC = () => {
                 </div>
               </CardContent>
             </Card>
-          ) : (
-            /* ============================================================== */
-            /* AGENDA VIEW                                                    */
-            /* ============================================================== */
-            <Card>
-              <CardHeader>
-                <div>
-                  <CardTitle>Chronological Schedule Agenda</CardTitle>
-                  <CardDescription>
-                    Unified stream of meetings, appointments, follow-ups, call-backs, visits, and task deadlines
-                  </CardDescription>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {filteredEvents.length === 0 ? (
-                  <EmptyState
-                    icon={<CalendarIcon className="w-6 h-6" />}
-                    title="No matching schedule entries"
-                    description="Try clearing a filter or scheduling a new event."
-                  />
-                ) : (
-                  filteredEvents.map((ev) => renderEventChip(ev))
-                )}
-              </CardContent>
-            </Card>
           )}
         </div>
-
-        {/* ================================================================== */}
-        {/* UPCOMING SIDE PANEL (Overdue Follow-ups + Next 7 Days)             */}
-        {/* ================================================================== */}
-        {!employeeScheduleMode && (
-        <div className="xl:col-span-3 space-y-4">
-          <Card>
-            <CardHeader className="py-3.5">
-              <div>
-                <CardTitle>Upcoming & Overdue</CardTitle>
-                <CardDescription>Next 7 days ({CRM_TODAY_DATE} → {upcomingWindowEnd})</CardDescription>
-              </div>
-            </CardHeader>
-            <CardContent className="p-4 space-y-4 text-xs">
-              {/* Overdue Follow-ups */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-rose-700 uppercase tracking-wider text-[10px]">
-                    Overdue Follow-ups
-                  </span>
-                  <StatusPill tone={overdueFollowUps.length > 0 ? 'danger' : 'success'} hideIcon>
-                    {overdueFollowUps.length}
-                  </StatusPill>
-                </div>
-                {overdueFollowUps.length === 0 ? (
-                  <p className="text-[13px] text-slate-600">No overdue follow-ups in scope.</p>
-                ) : (
-                  overdueFollowUps.map((ev) => (
-                    <button
-                      key={ev.id}
-                      type="button"
-                      onClick={() => openEventDetails(ev)}
-                      className="w-full text-left p-2.5 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-50 space-y-0.5"
-                    >
-                      <p className="font-semibold text-rose-900 truncate">{ev.title}</p>
-                      {ev.customerName && (
-                        <p className="text-[11px] font-medium text-rose-800 truncate">{ev.customerName}</p>
-                      )}
-                      <p className="text-[11px] text-rose-700">
-                        Due {ev.date} • {ev.employeeName}
-                      </p>
-                    </button>
-                  ))
-                )}
-              </div>
-
-              {/* Next 7 Days */}
-              <div className="space-y-2 pt-3 border-t border-slate-100">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-slate-600 uppercase tracking-wider text-[10px]">
-                    Next 7 Days
-                  </span>
-                  <StatusPill tone="accent" hideIcon>
-                    {next7DaysEvents.length}
-                  </StatusPill>
-                </div>
-                {next7DaysEvents.length === 0 ? (
-                  <p className="text-[13px] text-slate-600">No open events in next 7 days.</p>
-                ) : (
-                  <div className="space-y-2">
-                    {next7DaysEvents.slice(0, 8).map((ev) => (
-                      <button
-                        key={ev.id}
-                        type="button"
-                        onClick={() => openEventDetails(ev)}
-                        className="w-full text-left p-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 space-y-1"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          {EVENT_TYPE_STYLES[ev.eventType].icon}
-                          <span className="font-semibold text-slate-900 truncate">{ev.title}</span>
-                        </div>
-                        {ev.customerName && (
-                          <p className="text-[12px] font-medium text-slate-700 truncate">
-                            {ev.customerName}
-                          </p>
-                        )}
-                        <p className="text-[13px] text-slate-600">
-                          {ev.date} {ev.startTime} • {ev.eventType}
-                        </p>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-        )}
       </div>
 
       {/* Shared Event Creation Form Drawer */}
@@ -1497,8 +1032,9 @@ export const CalendarPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
+                        const custId = selectedEvent.customerId!;
                         setSelectedEventId(null);
-                        navigate(`/customers/${selectedEvent.customerId}`);
+                        setViewingCustomerId(custId);
                       }}
                       className="block font-semibold text-accent hover:underline text-left"
                     >
@@ -1508,8 +1044,9 @@ export const CalendarPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
+                        const lId = selectedEvent.leadId!;
                         setSelectedEventId(null);
-                        navigate(`/leads/${selectedEvent.leadId}`);
+                        setViewingLeadId(lId);
                       }}
                       className="block font-semibold text-accent hover:underline text-left"
                     >
@@ -1740,6 +1277,24 @@ export const CalendarPage: React.FC = () => {
         description={`Are you sure you want to cancel "${selectedEvent?.title ?? 'this event'}"? Status will update to Cancelled across Calendar and Customer Timeline.`}
         confirmLabel="Yes, Cancel Event"
         tone="danger"
+      />
+
+      <LeadViewModal
+        lead={allLeads.find((l) => l.id === viewingLeadId) ?? null}
+        onClose={() => setViewingLeadId(null)}
+        onEdit={() => {
+          setViewingLeadId(null);
+          navigate('/leads');
+        }}
+      />
+
+      <CustomerViewModal
+        customer={allCustomers.find((c) => c.id === viewingCustomerId) ?? null}
+        onClose={() => setViewingCustomerId(null)}
+        onEdit={() => {
+          setViewingCustomerId(null);
+          navigate('/customers');
+        }}
       />
     </div>
   );

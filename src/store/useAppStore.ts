@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { getTodayIsoDate } from '@/utils/gps';
 import {
   AttendanceRecord,
   CalendarMeetingRecord,
@@ -2544,7 +2545,7 @@ export const useAppStore = create<AppState>()(
       employeeName: user.name,
       branchId: user.branchId ?? `${tid}-b1`,
       branchName: user.branchName ?? 'HQ',
-      date: CRM_TODAY_DATE,
+      date: getTodayIsoDate(),
       checkInTime: timeStr,
       status: isLate ? 'Late Arrival' : 'Present',
       locationStatus,
@@ -3102,6 +3103,22 @@ export const useAppStore = create<AppState>()(
     const actor = get().currentUser;
     const existing = (get().tenantTasks[tid] ?? []).find((t) => t.id === taskId);
     if (!existing) return;
+    if (existing.reviewStatus === 'Verified' || existing.status === 'Completed') {
+      get().addToast({
+        title: 'Task already completed',
+        description: 'Completed or verified tasks cannot be edited directly.',
+        tone: 'warning',
+      });
+      return;
+    }
+    if (actor && actor.id !== existing.assigneeId) {
+      get().addToast({
+        title: 'Assignee update only',
+        description: 'Only the assigned employee can update task execution progress.',
+        tone: 'warning',
+      });
+      return;
+    }
 
     const updated: TaskRecord = {
       ...existing,
@@ -3183,6 +3200,22 @@ export const useAppStore = create<AppState>()(
     const actor = get().currentUser;
     const existing = (get().tenantTasks[tid] ?? []).find((t) => t.id === taskId);
     if (!existing) return;
+    if (existing.reviewStatus === 'Verified' || existing.status === 'Completed') {
+      get().addToast({
+        title: 'Task already completed',
+        description: 'Completed or verified tasks cannot be edited directly.',
+        tone: 'warning',
+      });
+      return;
+    }
+    if (actor && actor.id !== existing.assigneeId) {
+      get().addToast({
+        title: 'Assignee update only',
+        description: 'Only the assigned employee can update task execution progress.',
+        tone: 'warning',
+      });
+      return;
+    }
     if (actor?.id === existing.assigneeId) {
       get().addToast({
         title: 'Self-verification not allowed',

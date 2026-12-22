@@ -111,8 +111,9 @@ export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
                       size="sm"
                       variant="outline"
                       onClick={() => setScheduleOpen(true)}
+                      className="h-7 px-2.5 text-[11.5px] font-semibold border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100/80 hover:border-indigo-300"
                     >
-                      <Calendar className="w-3.5 h-3.5" />
+                      <Calendar className="w-3 h-3" />
                       Schedule meeting
                     </Button>
                   )}
@@ -124,21 +125,23 @@ export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
                         setNextOwnerId(customer.assignedEmployeeId);
                         setReassignMode((v) => !v);
                       }}
+                      className="h-7 px-2.5 text-[11.5px] font-semibold border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100/80 hover:border-amber-300"
                     >
-                      <UserCheck className="w-3.5 h-3.5" />
+                      <UserCheck className="w-3 h-3" />
                       Reassign
                     </Button>
                   )}
                   {can('customers', 'edit') && onEdit && (
                     <Button
                       size="sm"
-                      variant="ghost"
+                      variant="outline"
                       onClick={() => {
                         handleClose();
                         onEdit(customer);
                       }}
+                      className="h-7 px-2.5 text-[11.5px] font-semibold border-slate-200 bg-white text-slate-700 hover:text-accent hover:border-accent/40 hover:bg-accent/5"
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
+                      <Edit3 className="w-3 h-3" />
                       Edit
                     </Button>
                   )}

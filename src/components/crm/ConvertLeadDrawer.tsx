@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, ChevronDown, ChevronUp, UserCheck } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { DEFAULT_CUSTOMER_CATEGORIES, LeadRecord } from '@/types/erp';
 import { Button, Drawer, ModalActions, ModalCancelButton, StatusPill } from '@/components/ui/primitives';
+import { CustomerViewModal } from '@/components/crm/CustomerViewModal';
 
 interface ConvertLeadDrawerProps {
   lead: LeadRecord | null;
@@ -14,11 +14,12 @@ interface ConvertLeadDrawerProps {
 const normalizeDigits = (val?: string) => (val ?? '').replace(/\D/g, '');
 
 export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onClose }) => {
-  const navigate = useNavigate();
   const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const convertLeadToCustomer = useAppStore((s) => s.convertLeadToCustomer);
   const { tenant } = usePermissions();
+
+  const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
 
   const [businessName, setBusinessName] = useState('');
   const [category, setCategory] = useState('');
@@ -102,12 +103,13 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
 
     if (created) {
       onClose();
-      navigate(`/customers/${created.id}`);
+      setViewingCustomerId(created.id);
     }
   };
 
   return (
-    <Drawer
+    <>
+      <Drawer
       open={Boolean(lead)}
       onClose={onClose}
       title="Convert Lead to Customer"
@@ -145,7 +147,7 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
                 className="shrink-0 bg-white"
                 onClick={() => {
                   onClose();
-                  navigate(`/customers/${existingCustomerMatch.id}`);
+                  setViewingCustomerId(existingCustomerMatch.id);
                 }}
               >
                 Open existing account
@@ -293,6 +295,12 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
           </ModalActions>
         </form>
       )}
-    </Drawer>
+      </Drawer>
+
+      <CustomerViewModal
+        customer={customers.find((c) => c.id === viewingCustomerId) ?? null}
+        onClose={() => setViewingCustomerId(null)}
+      />
+    </>
   );
 };

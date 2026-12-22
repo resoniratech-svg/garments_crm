@@ -1,18 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  AlertCircle,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardList,
+  Download,
+  Eye,
   FileText,
   Lock,
   Paperclip,
   Plus,
   Printer,
   Search,
-  ShieldCheck,
   Users,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
@@ -29,12 +28,11 @@ import {
   ModalActions,
   ModalCancelButton,
   PageHeader,
-  SearchableSelect,
-  StatCard,
   StatusPill,
 } from '@/components/ui/primitives';
 
 const TASK_STATUSES: TaskStatus[] = ['Pending', 'In Progress', 'Completed', 'Overdue'];
+const EDITABLE_TASK_STATUSES: TaskStatus[] = ['Pending', 'In Progress', 'Completed'];
 
 export const TasksPage: React.FC = () => {
   const navigate = useNavigate();
@@ -50,9 +48,9 @@ export const TasksPage: React.FC = () => {
   const { user, tenant, can, scopeOf, hasCapability, directReportIds } = usePermissions();
 
   const [search, setSearch] = useState('');
+  const [ownershipFilter, setOwnershipFilter] = useState<'all' | 'mine' | 'team'>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
-  const [assigneeFilter, setAssigneeFilter] = useState<string>('all');
 
   // Short Create Task Drawer
   const [createOpen, setCreateOpen] = useState(false);
@@ -77,6 +75,7 @@ export const TasksPage: React.FC = () => {
   const [workloadOnlyWithTasks, setWorkloadOnlyWithTasks] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportDate, setReportDate] = useState(CRM_TODAY_DATE);
+  const [reportEmployeeFilter, setReportEmployeeFilter] = useState<string>('all');
 
   // Detail / Progress / Review Drawer
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -105,19 +104,24 @@ export const TasksPage: React.FC = () => {
     hasCapability('monitorActivity') ||
     can('tasks', 'approve');
 
+  const ownershipFilteredTasks = useMemo(() => {
+    if (!canMonitor || ownershipFilter === 'all') return scopedTasks;
+    if (ownershipFilter === 'mine') return scopedTasks.filter((t) => t.assigneeId === user?.id);
+    return scopedTasks.filter((t) => t.assigneeId !== user?.id);
+  }, [scopedTasks, canMonitor, ownershipFilter, user?.id]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return scopedTasks.filter((t) => {
+    return ownershipFilteredTasks.filter((t) => {
       if (statusFilter !== 'all' && t.derivedStatus !== statusFilter) return false;
       if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
-      if (assigneeFilter !== 'all' && t.assigneeId !== assigneeFilter) return false;
       if (q) {
         const hay = `${t.title} ${t.description} ${t.assigneeName} ${t.customerName ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [scopedTasks, statusFilter, priorityFilter, assigneeFilter, search]);
+  }, [ownershipFilteredTasks, statusFilter, priorityFilter, search]);
 
   const workloadRows = useMemo(() => {
     const map = new Map<
@@ -126,9 +130,10 @@ export const TasksPage: React.FC = () => {
         employeeId: string;
         employeeName: string;
         roleLabel: string;
-        open: number;
+        active: number;
+        dueToday: number;
         overdue: number;
-        completed: number;
+        awaitingReview: number;
       }
     >();
     employees
@@ -146,9 +151,10 @@ export const TasksPage: React.FC = () => {
             employeeId: e.id,
             employeeName: e.name,
             roleLabel: e.roleLabel,
-            open: 0,
+            active: 0,
+            dueToday: 0,
             overdue: 0,
-            completed: 0,
+            awaitingReview: 0,
           });
         }
       });
@@ -157,23 +163,54 @@ export const TasksPage: React.FC = () => {
         employeeId: t.assigneeId,
         employeeName: t.assigneeName,
         roleLabel: 'Staff',
-        open: 0,
+        active: 0,
+        dueToday: 0,
         overdue: 0,
-        completed: 0,
+        awaitingReview: 0,
       };
-      if (t.derivedStatus === 'Completed') row.completed += 1;
-      else if (t.derivedStatus === 'Overdue') row.overdue += 1;
-      else row.open += 1;
+      if (t.derivedStatus === 'Completed') {
+        if (t.reviewStatus === 'Not Reviewed') row.awaitingReview += 1;
+      } else if (t.derivedStatus === 'Overdue') {
+        row.overdue += 1;
+      } else {
+        row.active += 1;
+        if (t.dueDate === CRM_TODAY_DATE) row.dueToday += 1;
+      }
       map.set(t.assigneeId, row);
     });
     return Array.from(map.values()).sort(
-      (a, b) => b.overdue - a.overdue || b.open - a.open || a.employeeName.localeCompare(b.employeeName)
+      (a, b) =>
+        b.overdue - a.overdue ||
+        b.active - a.active ||
+        b.awaitingReview - a.awaitingReview ||
+        a.employeeName.localeCompare(b.employeeName)
     );
   }, [employees, scopedTasks, user, taskScope, directReportIds]);
 
+  const dailyReportScoped = useMemo(
+    () =>
+      scopedTasks.filter(
+        (t) => reportEmployeeFilter === 'all' || t.assigneeId === reportEmployeeFilter
+      ),
+    [scopedTasks, reportEmployeeFilter]
+  );
+
+  const dailyDueTasks = useMemo(
+    () => dailyReportScoped.filter((t) => t.dueDate === reportDate),
+    [dailyReportScoped, reportDate]
+  );
+
+  const dailyOverdueBacklog = useMemo(
+    () =>
+      dailyReportScoped.filter(
+        (t) => t.derivedStatus === 'Overdue' && t.dueDate < reportDate
+      ),
+    [dailyReportScoped, reportDate]
+  );
+
   const dailyReportRows = useMemo(
-    () => scopedTasks.filter((t) => t.dueDate === reportDate),
-    [scopedTasks, reportDate]
+    () => [...dailyDueTasks, ...dailyOverdueBacklog],
+    [dailyDueTasks, dailyOverdueBacklog]
   );
 
   const selectedTask = useMemo(
@@ -217,11 +254,6 @@ export const TasksPage: React.FC = () => {
     if (taskScope === 'direct_reports') return e.id === user.id || directReportIds.includes(e.id);
     return e.id === user.id;
   });
-
-  const myTeams = useMemo(
-    () => teams.filter((tm) => tm.status === 'Active' && tm.memberIds.includes(user?.id ?? '')),
-    [teams, user?.id]
-  );
 
   const teamOptions = useMemo(() => {
     const groups: Array<{
@@ -276,7 +308,7 @@ export const TasksPage: React.FC = () => {
     assignableEmployees[0] ??
     user;
 
-  const openCreate = () => {
+  const openCreate = (presetAssigneeId?: string) => {
     setShowMoreOptions(false);
     setAssignMode('individual');
     setSelectedTeamId(teamOptions[0]?.id ?? '');
@@ -286,7 +318,7 @@ export const TasksPage: React.FC = () => {
       priority: 'High',
       dueDate: '2026-12-11',
       dueTime: '17:00',
-      assigneeId: defaultStaff.id,
+      assigneeId: presetAssigneeId || defaultStaff.id,
       customerId: '',
       attachmentName: '',
       reminderSet: true,
@@ -296,7 +328,7 @@ export const TasksPage: React.FC = () => {
 
   const openTaskDetail = (task: (typeof scopedTasks)[number]) => {
     setSelectedTaskId(task.id);
-    setEditStatus(task.derivedStatus);
+    setEditStatus(task.derivedStatus === 'Overdue' ? 'In Progress' : task.derivedStatus);
     setProgressNote(task.progressNote ?? '');
     setCompletionRemarks(task.completionRemarks ?? '');
   };
@@ -377,11 +409,7 @@ export const TasksPage: React.FC = () => {
           { label: 'Tasks' },
         ]}
         title="Tasks"
-        description={
-          myTeams.length > 0
-            ? `Assign work, update completion remarks, and track deadlines (synced with Calendar). • My Team: ${myTeams.map((t) => t.name).join(', ')}`
-            : 'Assign work, update completion remarks, and track deadlines (synced with Calendar).'
-        }
+        description="Assign tasks, track deadlines, and monitor team execution."
         badge={<StatusPill tone="accent">{scopedTasks.length} Tasks</StatusPill>}
         onNavigate={(to) => navigate(to)}
         actions={
@@ -406,7 +434,7 @@ export const TasksPage: React.FC = () => {
               </Button>
             )}
             {canCreateTask && (
-              <Button size="sm" onClick={openCreate}>
+              <Button size="sm" onClick={() => openCreate()}>
                 <Plus className="w-3.5 h-3.5" />
                 Create & Assign Task
               </Button>
@@ -414,43 +442,6 @@ export const TasksPage: React.FC = () => {
           </div>
         }
       />
-
-      {/* Admin / Manager Monitoring KPIs */}
-      {canMonitor && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <StatCard
-            label="Monitored Tasks"
-            value={scopedTasks.length}
-            subtitle={`Scope: ${taskScope === 'direct_reports' ? 'Direct Reports' : taskScope ?? 'company'}`}
-            icon={<ClipboardList className="w-4 h-4" />}
-          />
-          <StatCard
-            label="In Progress"
-            value={scopedTasks.filter((t) => t.derivedStatus === 'In Progress').length}
-            deltaTone="info"
-            subtitle="Active execution"
-            icon={<ShieldCheck className="w-4 h-4" />}
-          />
-          <StatCard
-            label="Overdue Alerts"
-            value={scopedTasks.filter((t) => t.derivedStatus === 'Overdue').length}
-            deltaTone="negative"
-            subtitle="Past due date"
-            icon={<AlertCircle className="w-4 h-4" />}
-          />
-          <StatCard
-            label="Completed (Awaiting Review)"
-            value={
-              scopedTasks.filter(
-                (t) => t.derivedStatus === 'Completed' && t.reviewStatus === 'Not Reviewed'
-              ).length
-            }
-            deltaTone="positive"
-            subtitle="Ready for Admin verification"
-            icon={<CheckCircle2 className="w-4 h-4" />}
-          />
-        </div>
-      )}
 
       {/* Search & Filter Toolbar */}
       <Card>
@@ -466,16 +457,37 @@ export const TasksPage: React.FC = () => {
             />
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            {canMonitor && (
+              <select
+                value={ownershipFilter}
+                onChange={(e) => setOwnershipFilter(e.target.value as 'all' | 'mine' | 'team')}
+                aria-label="Filter tasks by ownership"
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+              >
+                <option value="all">All Tasks ({scopedTasks.length})</option>
+                <option value="mine">
+                  My Tasks ({scopedTasks.filter((t) => t.assigneeId === user.id).length})
+                </option>
+                <option value="team">
+                  {user.roleCategory === 'company_super_admin' || taskScope === 'company'
+                    ? 'Company Tasks'
+                    : taskScope === 'branch'
+                    ? 'Branch Tasks'
+                    : 'Team Tasks'}{' '}
+                  ({scopedTasks.filter((t) => t.assigneeId !== user.id).length})
+                </option>
+              </select>
+            )}
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
               aria-label="Filter tasks by status"
               className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             >
-              <option value="all">All Statuses</option>
+              <option value="all">All Statuses ({ownershipFilteredTasks.length})</option>
               {TASK_STATUSES.map((st) => (
                 <option key={st} value={st}>
-                  {st}
+                  {st} ({ownershipFilteredTasks.filter((t) => t.derivedStatus === st).length})
                 </option>
               ))}
             </select>
@@ -490,22 +502,6 @@ export const TasksPage: React.FC = () => {
               <option value="Medium">Medium</option>
               <option value="Low">Low</option>
             </select>
-            {canMonitor && (
-              <SearchableSelect
-                value={assigneeFilter}
-                onChange={setAssigneeFilter}
-                allLabel="All Assignees"
-                searchPlaceholder="Search employee..."
-                ariaLabel="Filter tasks by assignee"
-                options={employees
-                  .filter((e) => e.status === 'active')
-                  .map((e) => ({
-                    value: e.id,
-                    label: e.name,
-                    sublabel: e.roleLabel,
-                  }))}
-              />
-            )}
           </div>
         </CardContent>
       </Card>
@@ -527,12 +523,12 @@ export const TasksPage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Task & Customer</th>
+                  <th className="py-3 px-4">Task</th>
                   <th className="py-3 px-4">Assignee</th>
                   <th className="py-3 px-4">Priority</th>
                   <th className="py-3 px-4">Due</th>
-                  <th className="py-3 px-4">Status & Review</th>
-                  <th className="py-3 px-4 text-right">Action</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -541,47 +537,46 @@ export const TasksPage: React.FC = () => {
                     <td className="py-3 px-4">
                       <button type="button" onClick={() => openTaskDetail(t)} className="text-left group">
                         <p className="font-semibold text-slate-900 group-hover:text-accent">{t.title}</p>
-                        <p className="text-[13px] text-slate-600">
-                          {t.customerName ? `${t.customerName} • ` : ''}Created by {t.createdByName}
-                        </p>
+                        {t.customerName && (
+                          <p className="text-xs text-slate-500 mt-0.5">{t.customerName}</p>
+                        )}
                       </button>
                     </td>
-                    <td className="py-3 px-4 font-medium text-slate-800">
-                      <p>{t.assigneeName}</p>
-                      {t.teamName && (
-                        <StatusPill tone="accent" hideIcon className="mt-1">
-                          Team: {t.teamName}
-                        </StatusPill>
+                    <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
+                      {t.assigneeName}
+                      {t.assigneeId === user.id && (
+                        <span className="ml-1 text-xs font-normal text-slate-400">(You)</span>
                       )}
                     </td>
-                    <td className="py-3 px-4">
-                      <StatusPill
-                        tone={t.priority === 'High' ? 'danger' : t.priority === 'Medium' ? 'warning' : 'neutral'}
-                        hideIcon
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={
+                          t.priority === 'High'
+                            ? 'text-[13px] font-semibold text-rose-600'
+                            : t.priority === 'Medium'
+                            ? 'text-[13px] font-semibold text-amber-600'
+                            : 'text-[13px] font-medium text-slate-600'
+                        }
                       >
                         {t.priority}
-                      </StatusPill>
+                      </span>
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
+                    <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap font-mono">
                       {t.dueDate} {t.dueTime}
                     </td>
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <StatusPill tone={statusTone(t.derivedStatus)}>{t.derivedStatus}</StatusPill>
-                        {t.reviewStatus !== 'Not Reviewed' && (
-                          <StatusPill
-                            tone={t.reviewStatus === 'Verified' ? 'success' : 'warning'}
-                            hideIcon
-                          >
-                            {t.reviewStatus}
-                          </StatusPill>
-                        )}
-                      </div>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <StatusPill tone={statusTone(t.derivedStatus)}>{t.derivedStatus}</StatusPill>
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <Button variant="outline" size="sm" onClick={() => openTaskDetail(t)}>
-                        Update / Inspect
-                      </Button>
+                      <button
+                        type="button"
+                        onClick={() => openTaskDetail(t)}
+                        title="View & Update Task"
+                        aria-label={`View task ${t.title}`}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -801,119 +796,165 @@ export const TasksPage: React.FC = () => {
         }
         size="md"
       >
-        {selectedTask && (
-          <div className="space-y-5 text-sm">
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <StatusPill tone={statusTone(selectedTask.derivedStatus)}>
-                  {selectedTask.derivedStatus}
-                </StatusPill>
-                <span className="text-slate-500">
-                  Due {selectedTask.dueDate} {selectedTask.dueTime}
-                </span>
-              </div>
-              <p className="text-slate-700 pt-1">{selectedTask.description}</p>
-              {selectedTask.customerName && (
-                <p className="text-slate-500">
-                  Customer: <strong className="text-slate-800">{selectedTask.customerName}</strong>
-                </p>
-              )}
-              {selectedTask.attachments.length > 0 && (
-                <p className="text-slate-500 flex items-center gap-1 pt-1">
-                  <Paperclip className="w-3.5 h-3.5" /> {selectedTask.attachments.join(', ')}
-                </p>
-              )}
-            </div>
-
-            <form onSubmit={handleProgressSave} className="space-y-3.5">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Update Task Status</label>
-                <select
-                  value={editStatus}
-                  onChange={(e) => setEditStatus(e.target.value as TaskStatus)}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                >
-                  {TASK_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Progress Note</label>
-                <textarea
-                  rows={2}
-                  value={progressNote}
-                  onChange={(e) => setProgressNote(e.target.value)}
-                  placeholder="Add status update for supervisor..."
-                  className="w-full p-2.5 rounded-lg border border-slate-200"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Completion Remarks</label>
-                <textarea
-                  rows={2}
-                  value={completionRemarks}
-                  onChange={(e) => setCompletionRemarks(e.target.value)}
-                  placeholder="Summary when task is completed..."
-                  className="w-full p-2.5 rounded-lg border border-slate-200"
-                />
-              </div>
-              <Button type="submit" className="w-full">
-                Save Progress Update
-              </Button>
-            </form>
-
-            <div className="pt-4 border-t border-slate-200 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <p className="font-bold text-slate-900">Admin / Manager Completion Review</p>
-                <StatusPill tone={selectedTask.reviewStatus === 'Verified' ? 'success' : 'neutral'} hideIcon>
-                  {selectedTask.reviewStatus}
-                </StatusPill>
-              </div>
-              {canMonitor && selectedTask.assigneeId !== user.id ? (
-                <>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        reviewTaskCompletion(selectedTask.id, 'Follow-up Requested');
-                        setSelectedTaskId(null);
-                      }}
-                    >
-                      Request Follow-up
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={selectedTask.derivedStatus !== 'Completed'}
-                      onClick={() => {
-                        reviewTaskCompletion(selectedTask.id, 'Verified');
-                        setSelectedTaskId(null);
-                      }}
-                    >
-                      Verify Completion
-                    </Button>
+        {selectedTask &&
+          (() => {
+            const isAssignee = selectedTask.assigneeId === user.id;
+            const isLocked =
+              selectedTask.derivedStatus === 'Completed' ||
+              selectedTask.reviewStatus === 'Verified';
+            return (
+              <div className="space-y-5 text-sm">
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <StatusPill tone={statusTone(selectedTask.derivedStatus)}>
+                      {selectedTask.derivedStatus}
+                    </StatusPill>
+                    <span className="text-slate-500">
+                      Due {selectedTask.dueDate} {selectedTask.dueTime}
+                    </span>
                   </div>
-                  {selectedTask.derivedStatus !== 'Completed' && (
-                    <p className="text-[11px] text-slate-500">
-                      Verify Completion is enabled once the assignee marks the task Completed.
+                  <p className="text-slate-700 pt-1">{selectedTask.description}</p>
+                  {selectedTask.customerName && (
+                    <p className="text-slate-500">
+                      Customer: <strong className="text-slate-800">{selectedTask.customerName}</strong>
                     </p>
                   )}
-                </>
-              ) : (
-                <p className="text-xs text-slate-500">
-                  {selectedTask.assigneeId === user.id
-                    ? 'Only a manager or creator other than the assignee can verify completion.'
-                    : 'Awaiting manager or admin verification.'}
-                </p>
-              )}
-            </div>
-          </div>
-        )}
+                  {selectedTask.progressNote && (
+                    <p className="text-slate-500">
+                      Progress Note: <span className="text-slate-800">{selectedTask.progressNote}</span>
+                    </p>
+                  )}
+                  {selectedTask.completionRemarks && (
+                    <p className="text-slate-500">
+                      Completion Remarks:{' '}
+                      <span className="text-slate-800">{selectedTask.completionRemarks}</span>
+                    </p>
+                  )}
+                  {selectedTask.attachments.length > 0 && (
+                    <p className="text-slate-500 flex items-center gap-1 pt-1">
+                      <Paperclip className="w-3.5 h-3.5" /> {selectedTask.attachments.join(', ')}
+                    </p>
+                  )}
+                </div>
+
+                {isAssignee && !isLocked && (
+                  <form onSubmit={handleProgressSave} className="space-y-3.5">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Update Task Status
+                      </label>
+                      <select
+                        value={editStatus}
+                        onChange={(e) => setEditStatus(e.target.value as TaskStatus)}
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                      >
+                        {EDITABLE_TASK_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {editStatus !== 'Completed' ? (
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Progress Note
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={progressNote}
+                          onChange={(e) => setProgressNote(e.target.value)}
+                          placeholder="Add status update for supervisor..."
+                          className="w-full p-2.5 rounded-lg border border-slate-200"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">
+                          Completion Remarks
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={completionRemarks}
+                          onChange={(e) => setCompletionRemarks(e.target.value)}
+                          placeholder="Summary when task is completed..."
+                          className="w-full p-2.5 rounded-lg border border-slate-200"
+                        />
+                      </div>
+                    )}
+                    <Button type="submit" className="w-full">
+                      Save Progress Update
+                    </Button>
+                  </form>
+                )}
+
+                {isAssignee && isLocked && (
+                  <p className="text-xs text-slate-500">
+                    {selectedTask.reviewStatus === 'Verified'
+                      ? 'This task is completed and verified.'
+                      : 'Marked completed — awaiting manager or creator verification.'}
+                  </p>
+                )}
+
+                <div className="pt-4 border-t border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <p className="font-bold text-slate-900">Admin / Manager Completion Review</p>
+                    <StatusPill
+                      tone={selectedTask.reviewStatus === 'Verified' ? 'success' : 'neutral'}
+                      hideIcon
+                    >
+                      {selectedTask.reviewStatus}
+                    </StatusPill>
+                  </div>
+                  {canMonitor && !isAssignee ? (
+                    selectedTask.reviewStatus === 'Verified' ? (
+                      <p className="text-xs text-slate-500">
+                        Completion verified. No further action needed.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              reviewTaskCompletion(selectedTask.id, 'Follow-up Requested');
+                              setSelectedTaskId(null);
+                            }}
+                          >
+                            Request Follow-up
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={selectedTask.derivedStatus !== 'Completed'}
+                            onClick={() => {
+                              reviewTaskCompletion(selectedTask.id, 'Verified');
+                              setSelectedTaskId(null);
+                            }}
+                          >
+                            Verify Completion
+                          </Button>
+                        </div>
+                        {selectedTask.derivedStatus !== 'Completed' && (
+                          <p className="text-[11px] text-slate-500">
+                            Verify Completion is enabled once the assignee marks the task Completed.
+                          </p>
+                        )}
+                      </>
+                    )
+                  ) : (
+                    <p className="text-xs text-slate-500">
+                      {isAssignee
+                        ? 'Only a manager or creator other than the assignee can verify completion.'
+                        : 'Awaiting manager or admin verification.'}
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
       </Drawer>
 
       {/* Team Workload Modal */}
@@ -921,8 +962,8 @@ export const TasksPage: React.FC = () => {
         open={workloadOpen && canMonitor}
         onClose={() => setWorkloadOpen(false)}
         title="Team Workload Monitor"
-        subtitle="Open, overdue, and completed task counts per employee in your scope"
-        size="md"
+        subtitle="Active load, due today, overdue, and awaiting-review counts per employee — click any count to filter or assign directly"
+        size="lg"
         warnOnUnsavedChanges={false}
       >
         <div className="space-y-3">
@@ -944,14 +985,14 @@ export const TasksPage: React.FC = () => {
                 onChange={(e) => setWorkloadOnlyWithTasks(e.target.checked)}
                 className="rounded border-slate-300 text-accent"
               />
-              <span>Only employees with tasks</span>
+              <span>Only employees with active/review tasks</span>
             </label>
           </div>
 
           {(() => {
             const q = workloadSearch.trim().toLowerCase();
             const visibleRows = workloadRows.filter((row) => {
-              const total = row.open + row.overdue + row.completed;
+              const total = row.active + row.overdue + row.awaitingReview;
               if (workloadOnlyWithTasks && total === 0) return false;
               if (q && !`${row.employeeName} ${row.roleLabel}`.toLowerCase().includes(q)) {
                 return false;
@@ -967,52 +1008,106 @@ export const TasksPage: React.FC = () => {
               );
             }
 
+            const jumpToEmployeeTasks = (employeeName: string, status: string) => {
+              setOwnershipFilter('all');
+              setStatusFilter(status);
+              setSearch(employeeName);
+              setWorkloadOpen(false);
+            };
+
             return (
               <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white max-h-[55vh] overflow-y-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/90 text-[12px] font-semibold text-slate-700">
                       <th className="py-2.5 px-3">Employee</th>
-                      <th className="py-2.5 px-3 text-center">Open</th>
+                      <th className="py-2.5 px-3 text-center">Active</th>
+                      <th className="py-2.5 px-3 text-center">Due Today</th>
                       <th className="py-2.5 px-3 text-center">Overdue</th>
-                      <th className="py-2.5 px-3 text-center">Completed</th>
-                      <th className="py-2.5 px-3 text-right">Action</th>
+                      <th className="py-2.5 px-3 text-center">Awaiting Review</th>
+                      <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {visibleRows.map((row) => {
-                      const total = row.open + row.overdue + row.completed;
-                      return (
-                        <tr key={row.employeeId} className="hover:bg-slate-50/70">
-                          <td className="py-2.5 px-3">
-                            <p className="font-semibold text-slate-900">{row.employeeName}</p>
+                    {visibleRows.map((row) => (
+                      <tr key={row.employeeId} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-3">
+                          <button
+                            type="button"
+                            onClick={() => jumpToEmployeeTasks(row.employeeName, 'all')}
+                            className="text-left group"
+                          >
+                            <p className="font-semibold text-slate-900 group-hover:text-accent">
+                              {row.employeeName}
+                            </p>
                             <p className="text-[11px] text-slate-500">{row.roleLabel}</p>
-                          </td>
-                          <td className="py-2.5 px-3 text-center font-semibold text-amber-700 tabular-nums">
-                            {row.open}
-                          </td>
-                          <td className="py-2.5 px-3 text-center font-semibold text-rose-700 tabular-nums">
-                            {row.overdue}
-                          </td>
-                          <td className="py-2.5 px-3 text-center font-semibold text-emerald-700 tabular-nums">
-                            {row.completed}
-                          </td>
-                          <td className="py-2.5 px-3 text-right">
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums">
+                          {row.active > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => jumpToEmployeeTasks(row.employeeName, 'all')}
+                              className="font-semibold text-amber-700 hover:underline"
+                            >
+                              {row.active}
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums">
+                          <span
+                            className={
+                              row.dueToday > 0 ? 'font-semibold text-slate-900' : 'text-slate-400'
+                            }
+                          >
+                            {row.dueToday}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums">
+                          {row.overdue > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => jumpToEmployeeTasks(row.employeeName, 'Overdue')}
+                              className="font-semibold text-rose-700 hover:underline"
+                            >
+                              {row.overdue}
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-center tabular-nums">
+                          {row.awaitingReview > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => jumpToEmployeeTasks(row.employeeName, 'Completed')}
+                              className="font-semibold text-emerald-700 hover:underline"
+                            >
+                              {row.awaitingReview}
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">0</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {canCreateTask && (
                             <Button
                               size="sm"
                               variant="outline"
-                              disabled={total === 0}
                               onClick={() => {
-                                setAssigneeFilter(row.employeeId);
                                 setWorkloadOpen(false);
+                                openCreate(row.employeeId);
                               }}
                             >
-                              Filter Tasks
+                              <Plus className="w-3 h-3" />
+                              Assign
                             </Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                          )}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1026,111 +1121,216 @@ export const TasksPage: React.FC = () => {
         open={reportOpen && canMonitor}
         onClose={() => setReportOpen(false)}
         title="Daily Task Summary Report"
-        subtitle={`${tenant.name} • Select date to review & print daily task execution`}
-        size="md"
+        subtitle={`${tenant.name} • Review, export, or print daily task execution`}
+        size="lg"
         warnOnUnsavedChanges={false}
       >
-        <div className="space-y-4 text-sm">
-          <div className="flex items-center justify-between gap-3 flex-wrap print:hidden">
-            <div className="flex items-center gap-2">
-              <label className="font-semibold text-slate-700">Report Date:</label>
-              <input
-                type="date"
-                value={reportDate}
-                onChange={(e) => setReportDate(e.target.value)}
-                className="h-9 px-3 rounded-lg border border-slate-200 font-mono bg-white"
-              />
-            </div>
-            <Button size="sm" onClick={() => window.print()}>
-              <Printer className="w-3.5 h-3.5" />
-              Print Summary
-            </Button>
-          </div>
+        {(() => {
+          const scopeLabel =
+            user.roleCategory === 'company_super_admin' || taskScope === 'company'
+              ? 'Company'
+              : taskScope === 'branch'
+              ? 'Branch'
+              : 'Direct Reports';
 
-          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-2">
-              <div>
-                <h4 className="text-sm font-bold text-slate-900">
-                  {tenant.name} — Daily Work Summary ({reportDate})
-                </h4>
-                <p className="text-[13px] text-slate-600">
-                  Generated by {user.name} ({user.roleLabel}) • Scope: {taskScope ?? 'company'}
-                </p>
-              </div>
-              <StatusPill tone="accent" hideIcon>
-                {dailyReportRows.length} Due Tasks
-              </StatusPill>
-            </div>
+          const handleExportCsv = () => {
+            const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+            const headers = [
+              'Task',
+              'Customer',
+              'Assignee',
+              'Priority',
+              'Due Date',
+              'Due Time',
+              'Status',
+              'Review Status',
+              'Remarks',
+            ];
+            const lines = [
+              headers.map(esc).join(','),
+              ...dailyReportRows.map((t) =>
+                [
+                  t.title,
+                  t.customerName ?? '',
+                  t.assigneeName,
+                  t.priority,
+                  t.dueDate,
+                  t.dueTime,
+                  t.derivedStatus,
+                  t.reviewStatus,
+                  t.completionRemarks || t.progressNote || '',
+                ]
+                  .map(esc)
+                  .join(',')
+              ),
+            ];
+            const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `daily-task-report-${reportDate}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+          };
 
-            <div className="grid grid-cols-4 gap-2 text-center">
-              <div className="p-2 rounded-lg bg-white border border-slate-200">
-                <p className="text-[10px] text-slate-500 uppercase">Total Due</p>
-                <p className="text-base font-bold text-slate-900 tabular-nums">{dailyReportRows.length}</p>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-slate-200">
-                <p className="text-[10px] text-slate-500 uppercase">Completed</p>
-                <p className="text-base font-bold text-emerald-700 tabular-nums">
-                  {dailyReportRows.filter((t) => t.derivedStatus === 'Completed').length}
-                </p>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-slate-200">
-                <p className="text-[10px] text-slate-500 uppercase">Open</p>
-                <p className="text-base font-bold text-amber-700 tabular-nums">
-                  {
-                    dailyReportRows.filter(
-                      (t) => t.derivedStatus === 'Pending' || t.derivedStatus === 'In Progress'
-                    ).length
-                  }
-                </p>
-              </div>
-              <div className="p-2 rounded-lg bg-white border border-slate-200">
-                <p className="text-[10px] text-slate-500 uppercase">Overdue</p>
-                <p className="text-base font-bold text-rose-700 tabular-nums">
-                  {dailyReportRows.filter((t) => t.derivedStatus === 'Overdue').length}
-                </p>
-              </div>
-            </div>
+          const handlePrintReport = () => {
+            const rowsHtml = dailyReportRows
+              .map(
+                (t) => `<tr>
+                  <td><strong>${t.title}</strong>${t.customerName ? `<div class="sub">${t.customerName}</div>` : ''}</td>
+                  <td class="nowrap">${t.assigneeName}</td>
+                  <td class="nowrap">${t.dueDate} ${t.dueTime}</td>
+                  <td class="nowrap">${t.derivedStatus}</td>
+                  <td>${t.reviewStatus}${t.completionRemarks ? ` — ${t.completionRemarks}` : t.progressNote ? ` — ${t.progressNote}` : ''}</td>
+                </tr>`
+              )
+              .join('');
+            const html = `<!doctype html><html><head><title>Daily Task Report - ${reportDate}</title>
+              <style>
+                body{font-family:system-ui,-apple-system,sans-serif;padding:24px;color:#0f172a;font-size:13px}
+                h2{margin:0 0 4px} .meta{color:#475569;margin-bottom:16px}
+                table{width:100%;border-collapse:collapse}
+                th,td{border:1px solid #e2e8f0;padding:8px 10px;text-align:left;vertical-align:top}
+                th{background:#f8fafc;font-weight:600}
+                .nowrap{white-space:nowrap}
+                .sub{font-size:11px;color:#64748b;margin-top:2px}
+              </style></head><body>
+              <h2>${tenant.name} — Daily Work Summary (${reportDate})</h2>
+              <div class="meta">Generated by ${user.name} (${user.roleLabel}) • Scope: ${scopeLabel}</div>
+              <table><thead><tr><th>Task</th><th>Assignee</th><th>Due</th><th>Status</th><th>Review / Remarks</th></tr></thead>
+              <tbody>${rowsHtml || '<tr><td colspan="5">No tasks for this selection.</td></tr>'}</tbody></table>
+              </body></html>`;
 
-            {dailyReportRows.length === 0 ? (
-              <p className="text-slate-500 py-4 text-center">No tasks due on {reportDate}.</p>
-            ) : (
-              <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                      <th className="py-2 px-3">Task</th>
-                      <th className="py-2 px-3">Assignee</th>
-                      <th className="py-2 px-3">Status</th>
-                      <th className="py-2 px-3">Review / Remarks</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {dailyReportRows.map((t) => (
-                      <tr key={t.id}>
-                        <td className="py-2 px-3 font-medium text-slate-900">
-                          {t.title}
-                          {t.customerName && (
-                            <span className="block text-[10px] text-slate-500">{t.customerName}</span>
-                          )}
-                        </td>
-                        <td className="py-2 px-3 text-slate-700">{t.assigneeName}</td>
-                        <td className="py-2 px-3">
-                          <StatusPill tone={statusTone(t.derivedStatus)} hideIcon>
-                            {t.derivedStatus}
-                          </StatusPill>
-                        </td>
-                        <td className="py-2 px-3 text-slate-600">
-                          {t.reviewStatus}
-                          {t.completionRemarks ? ` — ${t.completionRemarks}` : ''}
-                        </td>
-                      </tr>
+            const iframe = document.createElement('iframe');
+            iframe.style.position = 'fixed';
+            iframe.style.right = '0';
+            iframe.style.bottom = '0';
+            iframe.style.width = '0';
+            iframe.style.height = '0';
+            iframe.style.border = '0';
+            document.body.appendChild(iframe);
+            const doc = iframe.contentWindow?.document;
+            if (!doc || !iframe.contentWindow) {
+              document.body.removeChild(iframe);
+              return;
+            }
+            doc.open();
+            doc.write(html);
+            doc.close();
+            iframe.contentWindow.focus();
+            iframe.contentWindow.print();
+            setTimeout(() => {
+              if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+            }, 1000);
+          };
+
+          return (
+            <div className="space-y-4 text-sm">
+              <div className="flex items-center justify-between gap-2.5 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input
+                    type="date"
+                    value={reportDate}
+                    onChange={(e) => setReportDate(e.target.value)}
+                    aria-label="Report date"
+                    className="h-9 px-3 rounded-lg border border-slate-200 font-mono text-sm bg-white"
+                  />
+                  <select
+                    value={reportEmployeeFilter}
+                    onChange={(e) => setReportEmployeeFilter(e.target.value)}
+                    aria-label="Filter report by employee"
+                    className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+                  >
+                    <option value="all">All Employees</option>
+                    {workloadRows.map((row) => (
+                      <option key={row.employeeId} value={row.employeeId}>
+                        {row.employeeName}
+                      </option>
                     ))}
-                  </tbody>
-                </table>
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={dailyReportRows.length === 0}
+                    onClick={handleExportCsv}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export CSV
+                  </Button>
+                  <Button size="sm" onClick={handlePrintReport}>
+                    <Printer className="w-3.5 h-3.5" />
+                    Print Report
+                  </Button>
+                </div>
               </div>
-            )}
-          </div>
-        </div>
+
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+                <div className="border-b border-slate-200 pb-2">
+                  <h4 className="text-sm font-bold text-slate-900">
+                    {tenant.name} — Daily Work Summary ({reportDate})
+                  </h4>
+                  <p className="text-[13px] text-slate-600">
+                    Generated by {user.name} ({user.roleLabel}) • Scope: {scopeLabel}
+                  </p>
+                </div>
+
+                {dailyReportRows.length === 0 ? (
+                  <p className="text-slate-500 py-4 text-center">
+                    No tasks due or overdue for {reportDate}.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50/90 text-[12px] font-semibold text-slate-700">
+                          <th className="py-2 px-3">Task</th>
+                          <th className="py-2 px-3">Assignee</th>
+                          <th className="py-2 px-3">Due</th>
+                          <th className="py-2 px-3">Status</th>
+                          <th className="py-2 px-3">Review / Remarks</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {dailyReportRows.map((t) => {
+                          const note = t.completionRemarks || t.progressNote;
+                          return (
+                            <tr key={t.id}>
+                              <td className="py-2 px-3 font-medium text-slate-900">
+                                {t.title}
+                                {t.customerName && (
+                                  <span className="block text-[11px] text-slate-500 font-normal">
+                                    {t.customerName}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-slate-700 whitespace-nowrap">
+                                {t.assigneeName}
+                              </td>
+                              <td className="py-2 px-3 text-slate-600 whitespace-nowrap font-mono">
+                                {t.dueDate}
+                              </td>
+                              <td className="py-2 px-3 whitespace-nowrap">
+                                <StatusPill tone={statusTone(t.derivedStatus)} hideIcon>
+                                  {t.derivedStatus}
+                                </StatusPill>
+                              </td>
+                              <td className="py-2 px-3 text-slate-600">
+                                {t.reviewStatus}
+                                {note ? ` — ${note}` : ''}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </Drawer>
     </div>
   );

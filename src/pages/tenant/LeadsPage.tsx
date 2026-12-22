@@ -307,7 +307,7 @@ export const LeadsPage: React.FC = () => {
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
-                        onClick={() => fu.leadId && navigate(`/leads/${fu.leadId}`)}
+                        onClick={() => fu.leadId && setViewingLeadId(fu.leadId)}
                         className="text-sm font-bold text-slate-900 hover:text-accent text-left"
                       >
                         {fu.leadName || fu.customerName}

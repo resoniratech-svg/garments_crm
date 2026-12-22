@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowRight,
+  Eye,
   Lock,
   PhoneCall,
   PhoneIncoming,
@@ -13,7 +13,12 @@ import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { filterByDataScope } from '@/services/permissions';
 import { CRM_TODAY_DATE, deriveFollowUpStatus } from '@/data/crmOpsData';
+import { CustomerRecord, LeadRecord } from '@/types/erp';
 import { CALL_OUTCOMES } from '@/components/crm/CallLoggerDrawer';
+import { LeadViewModal } from '@/components/crm/LeadViewModal';
+import { LeadEditorDrawer } from '@/components/crm/LeadEditorDrawer';
+import { CustomerViewModal } from '@/components/crm/CustomerViewModal';
+import { CustomerEditorDrawer } from '@/components/crm/CustomerEditorDrawer';
 import {
   Button,
   Card,
@@ -27,14 +32,23 @@ import {
 export const CallsPage: React.FC = () => {
   const navigate = useNavigate();
   const allCalls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
+  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
+  const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
   const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
   const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
 
   const [search, setSearch] = useState('');
   const [targetFilter, setTargetFilter] = useState<'all' | 'lead' | 'customer'>('all');
-  const [employeeFilter, setEmployeeFilter] = useState<string>('all');
   const [outcomeFilter, setOutcomeFilter] = useState<string>('all');
   const [dateFilter, setDateFilter] = useState<string>('');
+
+  const [viewingLeadId, setViewingLeadId] = useState<string | null>(null);
+  const [editingLead, setEditingLead] = useState<LeadRecord | null>(null);
+  const [leadEditorOpen, setLeadEditorOpen] = useState(false);
+
+  const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
+  const [editingCustomer, setEditingCustomer] = useState<CustomerRecord | null>(null);
+  const [customerEditorOpen, setCustomerEditorOpen] = useState(false);
 
   const callScope = scopeOf('calls');
   const scopedCalls = useMemo(
@@ -42,20 +56,11 @@ export const CallsPage: React.FC = () => {
     [allCalls, user, callScope, directReportIds]
   );
 
-  const employeeOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    scopedCalls.forEach((c) => {
-      if (!map.has(c.employeeId)) map.set(c.employeeId, c.employeeName);
-    });
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [scopedCalls]);
-
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return scopedCalls.filter((c) => {
       const resolvedTarget = c.targetType ?? (c.leadId && !c.customerId ? 'lead' : 'customer');
       if (targetFilter !== 'all' && resolvedTarget !== targetFilter) return false;
-      if (employeeFilter !== 'all' && c.employeeId !== employeeFilter) return false;
       if (outcomeFilter !== 'all' && c.outcome !== outcomeFilter) return false;
       if (dateFilter && (c.callDate ?? CRM_TODAY_DATE) !== dateFilter) return false;
       if (q) {
@@ -64,7 +69,7 @@ export const CallsPage: React.FC = () => {
       }
       return true;
     });
-  }, [scopedCalls, search, targetFilter, employeeFilter, outcomeFilter, dateFilter]);
+  }, [scopedCalls, search, targetFilter, outcomeFilter, dateFilter]);
 
   const activityById = useMemo(() => {
     const map = new Map<string, (typeof activities)[number]>();
@@ -75,14 +80,12 @@ export const CallsPage: React.FC = () => {
   const hasActiveFilters =
     Boolean(search.trim()) ||
     targetFilter !== 'all' ||
-    employeeFilter !== 'all' ||
     outcomeFilter !== 'all' ||
     Boolean(dateFilter);
 
   const clearFilters = () => {
     setSearch('');
     setTargetFilter('all');
-    setEmployeeFilter('all');
     setOutcomeFilter('all');
     setDateFilter('');
   };
@@ -138,7 +141,7 @@ export const CallsPage: React.FC = () => {
           { label: 'Calls' },
         ]}
         title="Calls & Communication Log"
-        description={`Audit outbound & inbound call activity logged from Leads and Customers in ${tenant.name}.`}
+        description="Audit outbound & inbound call activity logged from Leads and Customers."
         badge={<StatusPill tone="accent">{filtered.length} Logs</StatusPill>}
         onNavigate={(to) => navigate(to)}
       />
@@ -206,15 +209,15 @@ export const CallsPage: React.FC = () => {
                 <option value="customer">Customers Only</option>
               </select>
               <select
-                value={employeeFilter}
-                onChange={(e) => setEmployeeFilter(e.target.value)}
-                aria-label="Filter calls by employee"
+                value={outcomeFilter}
+                onChange={(e) => setOutcomeFilter(e.target.value)}
+                aria-label="Filter calls by outcome"
                 className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
               >
-                <option value="all">All Employees</option>
-                {employeeOptions.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.name}
+                <option value="all">All Outcomes</option>
+                {CALL_OUTCOMES.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
                   </option>
                 ))}
               </select>
@@ -231,23 +234,6 @@ export const CallsPage: React.FC = () => {
                 </Button>
               )}
             </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 flex-wrap pt-1">
-            {['all', ...CALL_OUTCOMES].map((o) => (
-              <button
-                key={o}
-                type="button"
-                onClick={() => setOutcomeFilter(o)}
-                className={`px-3 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                  outcomeFilter === o
-                    ? 'bg-accent text-white border-accent'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                {o === 'all' ? 'All Outcomes' : o}
-              </button>
-            ))}
           </div>
         </CardContent>
       </Card>
@@ -268,10 +254,10 @@ export const CallsPage: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                   <th className="py-3 px-4">Lead / Customer</th>
+                  <th className="py-3 px-4">Logged By</th>
                   <th className="py-3 px-4">Outcome</th>
                   <th className="py-3 px-4">Duration</th>
                   <th className="py-3 px-4">Notes & Follow-up</th>
-                  <th className="py-3 px-4">Logged By</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -293,90 +279,100 @@ export const CallsPage: React.FC = () => {
 
                   const isLeadCall =
                     (c.targetType === 'lead' || Boolean(c.leadId)) && !c.customerId;
-                  const targetPath = isLeadCall
-                    ? `/leads/${c.leadId}`
-                    : c.customerId && c.customerId !== 'direct'
-                    ? `/customers/${c.customerId}`
-                    : null;
-                  const displayTitle = isLeadCall
-                    ? c.leadName || c.customerName
-                    : c.customerName;
+                  const canOpenModal = Boolean(
+                    isLeadCall ? c.leadId : c.customerId && c.customerId !== 'direct'
+                  );
+                  const openRecordModal = () => {
+                    if (isLeadCall && c.leadId) {
+                      setViewingLeadId(c.leadId);
+                    } else if (c.customerId && c.customerId !== 'direct') {
+                      setViewingCustomerId(c.customerId);
+                    }
+                  };
+                  const displayTitle =
+                    c.contactPerson ||
+                    (isLeadCall ? c.leadName || c.customerName : c.customerName);
 
+                  const timeOnly = c.timestamp.replace(/^(Today|Yesterday),\s*/i, '');
                   return (
                     <tr key={c.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <StatusPill tone={isLeadCall ? 'info' : 'accent'} hideIcon>
-                              {isLeadCall ? 'Lead' : 'Customer'}
-                            </StatusPill>
-                            {targetPath ? (
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            {canOpenModal ? (
                               <button
                                 type="button"
-                                onClick={() => navigate(targetPath)}
-                                className="font-semibold text-slate-900 hover:text-accent text-left"
+                                onClick={openRecordModal}
+                                className="font-semibold text-slate-900 hover:text-accent text-left leading-snug"
                               >
                                 {displayTitle}
                               </button>
                             ) : (
-                              <span className="font-semibold text-slate-900">
+                              <span className="font-semibold text-slate-900 leading-snug">
                                 {displayTitle}
                               </span>
                             )}
+                            <span className="text-[11px] font-medium text-slate-400">
+                              • {isLeadCall ? 'Lead' : 'Customer'}
+                            </span>
                           </div>
-                          <p className="text-[13px] text-slate-600">
-                            {c.contactPerson} • {c.phone}
+                          <p className="text-xs font-mono text-slate-500">
+                            {c.phone}
                           </p>
                         </div>
                       </td>
-                      <td className="py-3 px-4">
-                        <StatusPill
-                          tone={
-                            c.outcome === 'Connected'
-                              ? 'success'
-                              : c.outcome === 'Call Back Required'
-                              ? 'warning'
-                              : 'neutral'
-                          }
-                        >
-                          {c.outcome}
-                        </StatusPill>
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-700">{c.durationLabel}</td>
-                      <td className="py-3 px-4 text-slate-600 max-w-sm space-y-1.5">
-                        <p className="line-clamp-2">{c.remarks || '—'}</p>
-                        {c.followUpDate && fuDerived && (
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <StatusPill
-                              tone={
-                                fuDerived === 'Completed'
-                                  ? 'success'
-                                  : fuDerived === 'Overdue'
-                                  ? 'danger'
-                                  : 'warning'
-                              }
-                            >
-                              Follow-up {fuDerived}: {c.followUpDate}
-                              {c.followUpTime ? ` ${c.followUpTime}` : ''}
-                            </StatusPill>
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-slate-800">{c.employeeName}</p>
-                        <p className="text-[13px] text-slate-600">
-                          {c.callDate ?? CRM_TODAY_DATE} • {c.timestamp}
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <p className="text-xs font-semibold text-slate-800 leading-snug">
+                          {c.employeeName}
+                        </p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {c.callDate ?? CRM_TODAY_DATE} • {timeOnly}
                         </p>
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        {targetPath && (
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`text-xs font-semibold ${
+                            c.outcome === 'Connected'
+                              ? 'text-emerald-700'
+                              : c.outcome === 'Call Back Required'
+                              ? 'text-amber-700'
+                              : 'text-slate-700'
+                          }`}
+                        >
+                          {c.outcome}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">
+                        {c.durationLabel}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 max-w-xs space-y-1">
+                        <p className="line-clamp-2">{c.remarks || '—'}</p>
+                        {c.followUpDate && fuDerived && (
+                          <p
+                            className={`text-[11px] font-medium whitespace-nowrap ${
+                              fuDerived === 'Completed'
+                                ? 'text-emerald-700'
+                                : fuDerived === 'Overdue'
+                                ? 'text-rose-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            Follow-up {fuDerived}: {c.followUpDate}
+                            {c.followUpTime ? ` ${c.followUpTime}` : ''}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        {canOpenModal && (
                           <Button
                             size="sm"
-                            variant="ghost"
-                            onClick={() => navigate(targetPath)}
+                            variant="outline"
+                            title={`View ${displayTitle}`}
+                            aria-label={`View ${displayTitle}`}
+                            onClick={openRecordModal}
+                            className="h-7 w-7 p-0 border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5"
                           >
-                            View
-                            <ArrowRight className="w-3 h-3" />
+                            <Eye className="w-3.5 h-3.5" />
                           </Button>
                         )}
                       </td>
@@ -388,6 +384,36 @@ export const CallsPage: React.FC = () => {
           </div>
         )}
       </Card>
+
+      <LeadViewModal
+        lead={allLeads.find((l) => l.id === viewingLeadId) ?? null}
+        onClose={() => setViewingLeadId(null)}
+        onEdit={(leadToEdit) => {
+          setEditingLead(leadToEdit);
+          setLeadEditorOpen(true);
+        }}
+      />
+
+      <LeadEditorDrawer
+        open={leadEditorOpen}
+        onClose={() => setLeadEditorOpen(false)}
+        lead={editingLead}
+      />
+
+      <CustomerViewModal
+        customer={allCustomers.find((cust) => cust.id === viewingCustomerId) ?? null}
+        onClose={() => setViewingCustomerId(null)}
+        onEdit={(custToEdit) => {
+          setEditingCustomer(custToEdit);
+          setCustomerEditorOpen(true);
+        }}
+      />
+
+      <CustomerEditorDrawer
+        open={customerEditorOpen}
+        onClose={() => setCustomerEditorOpen(false)}
+        editingCustomer={editingCustomer}
+      />
     </div>
   );
 };

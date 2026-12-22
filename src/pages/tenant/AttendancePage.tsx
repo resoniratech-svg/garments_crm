@@ -2,26 +2,24 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Check,
-  Clock,
-  ClipboardCheck,
   Download,
   ExternalLink,
+  Eye,
   Lock,
   LogIn,
   LogOut,
   MapPin,
   Search,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AttendanceRecord } from '@/types/erp';
 import { filterByDataScope } from '@/services/permissions';
-import { CRM_TODAY_DATE } from '@/data/crmOpsData';
 import {
   captureBrowserGps,
   getGoogleMapsPointUrl,
+  getTodayIsoDate,
   isFieldStaffCheckInRole,
 } from '@/utils/gps';
 import {
@@ -33,11 +31,7 @@ import {
   CardTitle,
   Drawer,
   EmptyState,
-  ModalActions,
-  ModalCancelButton,
   PageHeader,
-  SearchableSelect,
-  StatCard,
   StatusPill,
 } from '@/components/ui/primitives';
 
@@ -45,7 +39,6 @@ export const AttendancePage: React.FC = () => {
   const navigate = useNavigate();
   const allAttendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
   const allLeaves = useAppStore((s) => s.tenantLeaves[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const checkInAttendance = useAppStore((s) => s.checkInAttendance);
   const checkOutAttendance = useAppStore((s) => s.checkOutAttendance);
   const requestAttendanceCorrection = useAppStore((s) => s.requestAttendanceCorrection);
@@ -54,10 +47,10 @@ export const AttendancePage: React.FC = () => {
 
   const [checkingGps, setCheckingGps] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [empFilter, setEmpFilter] = useState('all');
+  const [ownershipFilter, setOwnershipFilter] = useState<'all' | 'mine' | 'team'>('all');
   const [dateFilter, setDateFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [correctionTarget, setCorrectionTarget] = useState<AttendanceRecord | null>(null);
+  const [viewingRecordId, setViewingRecordId] = useState<string | null>(null);
   const [reqTime, setReqTime] = useState('18:30');
   const [reqReason, setReqReason] = useState('');
 
@@ -72,10 +65,15 @@ export const AttendancePage: React.FC = () => {
     [allAttendance, user, attScope, directReportIds, isUnpermittedAdmin]
   );
 
+  const ownershipFilteredRecords = useMemo(() => {
+    if (attScope === 'own' || ownershipFilter === 'all') return scopedRecords;
+    if (ownershipFilter === 'mine') return scopedRecords.filter((r) => r.employeeId === user?.id);
+    return scopedRecords.filter((r) => r.employeeId !== user?.id);
+  }, [scopedRecords, attScope, ownershipFilter, user?.id]);
+
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return scopedRecords.filter((r) => {
-      if (empFilter !== 'all' && r.employeeId !== empFilter) return false;
+    return ownershipFilteredRecords.filter((r) => {
       if (dateFilter && r.date !== dateFilter) return false;
       if (statusFilter !== 'all' && r.status !== statusFilter) return false;
       if (q) {
@@ -87,16 +85,7 @@ export const AttendancePage: React.FC = () => {
       }
       return true;
     });
-  }, [scopedRecords, empFilter, dateFilter, statusFilter, searchQuery]);
-
-  const employeeOptions = useMemo(() => {
-    const seen = new Map<string, string>();
-    scopedRecords.forEach((r) => seen.set(r.employeeId, r.employeeName));
-    employees
-      .filter((e) => e.status === 'active' && seen.has(e.id))
-      .forEach((e) => seen.set(e.id, `${e.name} (${e.roleLabel})`));
-    return Array.from(seen.entries()).map(([value, label]) => ({ value, label }));
-  }, [scopedRecords, employees]);
+  }, [ownershipFilteredRecords, dateFilter, statusFilter, searchQuery]);
 
   if (!tenant || !user) return null;
 
@@ -109,16 +98,17 @@ export const AttendancePage: React.FC = () => {
     );
   }
 
+  const todayDate = getTodayIsoDate();
   const todayMyRecord = allAttendance.find(
-    (a) => a.employeeId === user.id && a.date === CRM_TODAY_DATE
+    (a) => a.employeeId === user.id && a.date === todayDate
   );
   const todayApprovedLeave = allLeaves.find(
     (l) =>
       l.employeeId === user.id &&
       l.status === 'Approved' &&
       l.dayMode === 'Full Day' &&
-      l.fromDate <= CRM_TODAY_DATE &&
-      l.toDate >= CRM_TODAY_DATE
+      l.fromDate <= todayDate &&
+      l.toDate >= todayDate
   );
   const canApprove = can('attendance', 'approve') || hasCapability('viewAttendanceVisits');
 
@@ -126,7 +116,7 @@ export const AttendancePage: React.FC = () => {
     attScope === 'company' || user.roleCategory === 'company_super_admin';
   const isFieldStaff = isFieldStaffCheckInRole(user.roleCategory);
   const isOwnView = !isAdminView && attScope === 'own';
-  const showPersonalShiftControls = isFieldStaff || !isAdminView;
+  const showPersonalShiftControls = isFieldStaff;
 
   const statusTone = (st: AttendanceRecord['status']) => {
     if (st === 'Present' || st === 'Checked Out') return 'success';
@@ -194,11 +184,16 @@ export const AttendancePage: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  const viewingRecord = useMemo(
+    () => scopedRecords.find((r) => r.id === viewingRecordId) ?? null,
+    [scopedRecords, viewingRecordId]
+  );
+
   const handleSubmitCorrection = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!correctionTarget || !reqReason.trim()) return;
-    requestAttendanceCorrection(correctionTarget.id, reqTime, reqReason.trim());
-    setCorrectionTarget(null);
+    if (!viewingRecord || !reqReason.trim()) return;
+    requestAttendanceCorrection(viewingRecord.id, reqTime, reqReason.trim());
+    setViewingRecordId(null);
     setReqReason('');
   };
 
@@ -210,7 +205,7 @@ export const AttendancePage: React.FC = () => {
         description={
           isOwnView
             ? 'Your daily shift check-in/out, GPS status, and attendance correction requests.'
-            : `Team attendance overview, correction approvals, and scoped attendance reports (${attScope ?? 'own'}).`
+            : 'Team attendance overview, correction approvals, and attendance reports.'
         }
         onNavigate={(to) => navigate(to)}
         actions={
@@ -260,7 +255,7 @@ export const AttendancePage: React.FC = () => {
           <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
-                My Shift Today • {CRM_TODAY_DATE}
+                My Shift Today • {todayDate}
               </p>
               {!todayMyRecord ? (
                 todayApprovedLeave ? (
@@ -329,38 +324,10 @@ export const AttendancePage: React.FC = () => {
         </Card>
       )}
 
-      {/* Summary Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard
-          label="Records in Scope"
-          value={filteredRecords.length}
-          subtitle={`Scope: ${attScope ?? 'own'}`}
-          icon={<ClipboardCheck className="w-4 h-4" />}
-        />
-        <StatCard
-          label="On-Time Check-Ins"
-          value={filteredRecords.filter((r) => r.status === 'Present' || r.status === 'Checked Out').length}
-          deltaTone="positive"
-          icon={<Check className="w-4 h-4" />}
-        />
-        <StatCard
-          label="Late / Early / Missed"
-          value={filteredRecords.filter((r) => r.status === 'Late Arrival' || r.status === 'Early Check-Out' || r.status === 'Missed Check-Out').length}
-          deltaTone="warning"
-          icon={<Clock className="w-4 h-4" />}
-        />
-        <StatCard
-          label="Pending Corrections"
-          value={filteredRecords.filter((r) => r.correctionRequested?.approvalStatus === 'Pending').length}
-          subtitle="Awaiting manager review"
-          icon={<ShieldCheck className="w-4 h-4" />}
-        />
-      </div>
-
       {/* Filters */}
       <Card>
-        <CardContent className="p-3.5 flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[200px]">
+        <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -371,51 +338,65 @@ export const AttendancePage: React.FC = () => {
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             />
           </div>
-          {employeeOptions.length > 1 && (
-            <SearchableSelect
-              value={empFilter}
-              onChange={setEmpFilter}
-              options={employeeOptions}
-              allLabel="All Employees"
-              searchPlaceholder="Search employee..."
-              ariaLabel="Filter attendance by employee"
-              className="w-52"
-            />
-          )}
-          <input
-            type="date"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-            aria-label="Filter attendance by date"
-            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800 font-mono"
-          />
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            aria-label="Filter attendance by status"
-            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
-          >
-            <option value="all">All Statuses</option>
-            <option value="Present">Present</option>
-            <option value="Late Arrival">Late Arrival</option>
-            <option value="Early Check-Out">Early Check-Out</option>
-            <option value="Missed Check-Out">Missed Check-Out</option>
-            <option value="Checked Out">Checked Out</option>
-          </select>
-          {(searchQuery || empFilter !== 'all' || dateFilter || statusFilter !== 'all') && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setSearchQuery('');
-                setEmpFilter('all');
-                setDateFilter('');
-                setStatusFilter('all');
-              }}
+          <div className="flex items-center gap-2 flex-wrap">
+            {attScope !== 'own' && (
+              <select
+                value={ownershipFilter}
+                onChange={(e) => setOwnershipFilter(e.target.value as 'all' | 'mine' | 'team')}
+                aria-label="Filter attendance by ownership"
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+              >
+                <option value="all">All Attendance ({scopedRecords.length})</option>
+                {isFieldStaff && (
+                  <option value="mine">
+                    My Attendance ({scopedRecords.filter((r) => r.employeeId === user.id).length})
+                  </option>
+                )}
+                <option value="team">
+                  {user.roleCategory === 'company_super_admin' || attScope === 'company'
+                    ? 'Company Attendance'
+                    : attScope === 'branch'
+                    ? 'Branch Attendance'
+                    : 'Team Attendance'}{' '}
+                  ({scopedRecords.filter((r) => r.employeeId !== user.id).length})
+                </option>
+              </select>
+            )}
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter attendance by status"
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             >
-              Reset
-            </Button>
-          )}
+              <option value="all">All Statuses ({ownershipFilteredRecords.length})</option>
+              {(['Present', 'Late Arrival', 'Early Check-Out', 'Missed Check-Out', 'Checked Out'] as AttendanceRecord['status'][]).map((st) => (
+                <option key={st} value={st}>
+                  {st} ({ownershipFilteredRecords.filter((r) => r.status === st).length})
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              aria-label="Filter attendance by date"
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800 font-mono"
+            />
+            {(searchQuery || ownershipFilter !== 'all' || dateFilter || statusFilter !== 'all') && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setSearchQuery('');
+                  setOwnershipFilter('all');
+                  setDateFilter('');
+                  setStatusFilter('all');
+                }}
+              >
+                Reset
+              </Button>
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -424,7 +405,7 @@ export const AttendancePage: React.FC = () => {
         <CardHeader>
           <div>
             <CardTitle>Attendance Log & Correction Requests</CardTitle>
-            <CardDescription>Click Request Correction on missed check-outs or review pending requests</CardDescription>
+            <CardDescription>View shift logs, GPS details, and review correction requests</CardDescription>
           </div>
         </CardHeader>
         <div className="overflow-x-auto">
@@ -432,9 +413,10 @@ export const AttendancePage: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                 <th className="py-3 px-4">Employee</th>
-                <th className="py-3 px-4">Date & Branch</th>
+                <th className="py-3 px-4">Date</th>
+                <th className="py-3 px-4">Branch</th>
                 <th className="py-3 px-4">Check-In / Out</th>
-                <th className="py-3 px-4">Location & GPS</th>
+                <th className="py-3 px-4">GPS</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -442,93 +424,73 @@ export const AttendancePage: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-sm">
               {filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 px-4 text-center text-sm text-slate-500">
+                  <td colSpan={7} className="py-8 px-4 text-center text-sm text-slate-500">
                     No attendance records match the selected filters.
                   </td>
                 </tr>
               ) : (
                 filteredRecords.map((rec) => (
-                <tr key={rec.id} className="hover:bg-slate-50/70">
-                  <td className="py-3 px-4 font-semibold text-slate-900">{rec.employeeName}</td>
-                  <td className="py-3 px-4">
-                    <p className="font-medium text-slate-800">{rec.date}</p>
-                    <p className="text-[13px] text-slate-600">{rec.branchName}</p>
-                  </td>
-                  <td className="py-3 px-4 font-mono text-slate-700">
-                    {rec.checkInTime} → {rec.checkOutTime ?? '—'}
-                    {rec.correctionRequested && (
-                      <p className="text-[11px] font-sans text-amber-700 mt-0.5">
-                        Req: {rec.correctionRequested.requestedCheckOut} ({rec.correctionRequested.approvalStatus})
-                      </p>
-                    )}
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="flex flex-col items-start gap-1">
-                      <StatusPill
-                        tone={
-                          rec.locationStatus === 'Permission Denied' ||
-                          rec.locationStatus === 'GPS Unavailable'
-                            ? 'warning'
-                            : 'neutral'
-                        }
-                        hideIcon
-                      >
-                        {rec.locationStatus}
-                      </StatusPill>
-                      {rec.coordinates && (
+                  <tr key={rec.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                      {rec.employeeName}
+                      {rec.employeeId === user.id && (
+                        <span className="ml-1 text-xs font-normal text-slate-400">(You)</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-[13px] text-slate-700 whitespace-nowrap">
+                      {rec.date}
+                    </td>
+                    <td className="py-3 px-4 text-[13px] text-slate-700 whitespace-nowrap">
+                      {rec.branchName}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-[13px] text-slate-700 whitespace-nowrap">
+                      {rec.checkInTime} → {rec.checkOutTime ?? '—'}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap text-[13px]">
+                      {rec.coordinates ? (
                         <a
                           href={getGoogleMapsPointUrl(rec.coordinates)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[11px] font-mono text-indigo-600 hover:underline"
+                          className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline"
+                          title={`${rec.coordinates.lat.toFixed(4)}, ${rec.coordinates.lng.toFixed(4)}`}
                         >
-                          <MapPin className="w-3 h-3" />
-                          {rec.coordinates.lat.toFixed(4)}, {rec.coordinates.lng.toFixed(4)}
-                          <ExternalLink className="w-2.5 h-2.5" />
+                          <MapPin className="w-3.5 h-3.5" />
+                          {rec.locationStatus}
                         </a>
+                      ) : (
+                        <span
+                          className={
+                            rec.locationStatus === 'Permission Denied' ||
+                            rec.locationStatus === 'GPS Unavailable'
+                              ? 'font-medium text-amber-700'
+                              : 'text-slate-600'
+                          }
+                        >
+                          {rec.locationStatus}
+                        </span>
                       )}
-                    </div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <StatusPill tone={statusTone(rec.status)}>{rec.status}</StatusPill>
-                  </td>
-                  <td className="py-3 px-4 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      {rec.employeeId === user.id &&
-                        (!rec.checkOutTime || rec.status === 'Missed Check-Out') &&
-                        !rec.correctionRequested && (
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              setCorrectionTarget(rec);
-                              setReqTime('18:30');
-                            }}
-                          >
-                            Request Correction
-                          </Button>
-                        )}
-                      {canApprove && rec.correctionRequested?.approvalStatus === 'Pending' && (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => reviewAttendanceCorrection(rec.id, 'Rejected')}
-                          >
-                            <X className="w-3 h-3" /> Reject
-                          </Button>
-                          <Button
-                            size="sm"
-                            onClick={() => reviewAttendanceCorrection(rec.id, 'Approved')}
-                          >
-                            <Check className="w-3 h-3" /> Approve
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <StatusPill tone={statusTone(rec.status)}>{rec.status}</StatusPill>
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewingRecordId(rec.id);
+                          setReqTime('18:30');
+                          setReqReason('');
+                        }}
+                        title="View Attendance Details"
+                        aria-label={`View attendance for ${rec.employeeName} on ${rec.date}`}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
@@ -536,38 +498,147 @@ export const AttendancePage: React.FC = () => {
       </Card>
 
       <Drawer
-        open={Boolean(correctionTarget)}
-        onClose={() => setCorrectionTarget(null)}
-        title="Request Attendance Correction"
-        subtitle={correctionTarget ? `${correctionTarget.date} • Check-In ${correctionTarget.checkInTime}` : undefined}
+        open={Boolean(viewingRecord)}
+        onClose={() => setViewingRecordId(null)}
+        title={viewingRecord ? `${viewingRecord.employeeName} — Attendance` : 'Attendance Details'}
+        subtitle={viewingRecord ? `${viewingRecord.date} • ${viewingRecord.branchName}` : undefined}
+        size="md"
       >
-        <form onSubmit={handleSubmitCorrection} className="space-y-4 text-sm">
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Actual Check-Out Time</label>
-            <input
-              type="time"
-              required
-              value={reqTime}
-              onChange={(e) => setReqTime(e.target.value)}
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
-            />
+        {viewingRecord && (
+          <div className="space-y-4 text-sm">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Date</p>
+                <p className="font-mono font-semibold text-slate-900 mt-0.5">{viewingRecord.date}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Branch</p>
+                <p className="font-medium text-slate-800 mt-0.5">{viewingRecord.branchName}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Status</p>
+                <div className="mt-0.5">
+                  <StatusPill tone={statusTone(viewingRecord.status)}>{viewingRecord.status}</StatusPill>
+                </div>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Check-In</p>
+                <p className="font-mono font-semibold text-slate-900 mt-0.5">{viewingRecord.checkInTime}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Check-Out</p>
+                <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                  {viewingRecord.checkOutTime ?? '—'}
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">GPS</p>
+                <div className="mt-0.5">
+                  {viewingRecord.coordinates ? (
+                    <a
+                      href={getGoogleMapsPointUrl(viewingRecord.coordinates)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline"
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                      {viewingRecord.locationStatus}
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  ) : (
+                    <span className="font-medium text-amber-700">{viewingRecord.locationStatus}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {viewingRecord.correctionRequested && (
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <p className="font-semibold text-slate-900">Correction Request</p>
+                  <StatusPill
+                    tone={
+                      viewingRecord.correctionRequested.approvalStatus === 'Approved'
+                        ? 'success'
+                        : viewingRecord.correctionRequested.approvalStatus === 'Rejected'
+                        ? 'danger'
+                        : 'warning'
+                    }
+                    hideIcon
+                  >
+                    {viewingRecord.correctionRequested.approvalStatus}
+                  </StatusPill>
+                </div>
+                <p className="text-slate-700">
+                  Requested Check-Out:{' '}
+                  <strong className="font-mono">{viewingRecord.correctionRequested.requestedCheckOut}</strong>
+                </p>
+                <p className="text-slate-600">Reason: {viewingRecord.correctionRequested.reason}</p>
+              </div>
+            )}
+
+            {viewingRecord.employeeId === user.id &&
+              (!viewingRecord.checkOutTime || viewingRecord.status === 'Missed Check-Out') &&
+              !viewingRecord.correctionRequested && (
+                <form onSubmit={handleSubmitCorrection} className="space-y-3 pt-2 border-t border-slate-200">
+                  <p className="font-semibold text-slate-900">Request Attendance Correction</p>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Actual Check-Out Time</label>
+                    <input
+                      type="time"
+                      required
+                      value={reqTime}
+                      onChange={(e) => setReqTime(e.target.value)}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Reason *</label>
+                    <textarea
+                      rows={3}
+                      required
+                      value={reqReason}
+                      onChange={(e) => setReqReason(e.target.value)}
+                      placeholder="Explain missed check-out or timing adjustment..."
+                      className="w-full p-2.5 rounded-lg border border-slate-200"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <Button type="button" variant="outline" onClick={() => setViewingRecordId(null)}>
+                      Close
+                    </Button>
+                    <Button type="submit">Submit Request</Button>
+                  </div>
+                </form>
+              )}
+
+            {canApprove &&
+              viewingRecord.correctionRequested?.approvalStatus === 'Pending' &&
+              viewingRecord.employeeId !== user.id && (
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      reviewAttendanceCorrection(viewingRecord.id, 'Rejected');
+                      setViewingRecordId(null);
+                    }}
+                  >
+                    <X className="w-3.5 h-3.5" /> Reject
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      reviewAttendanceCorrection(viewingRecord.id, 'Approved');
+                      setViewingRecordId(null);
+                    }}
+                  >
+                    <Check className="w-3.5 h-3.5" /> Approve
+                  </Button>
+                </div>
+              )}
           </div>
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Reason *</label>
-            <textarea
-              rows={3}
-              required
-              value={reqReason}
-              onChange={(e) => setReqReason(e.target.value)}
-              placeholder="Explain missed check-out or timing adjustment..."
-              className="w-full p-2.5 rounded-lg border border-slate-200"
-            />
-          </div>
-          <ModalActions>
-            <ModalCancelButton />
-            <Button type="submit">Submit Request</Button>
-          </ModalActions>
-        </form>
+        )}
       </Drawer>
     </div>
   );

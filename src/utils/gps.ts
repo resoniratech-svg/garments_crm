@@ -15,7 +15,17 @@ export interface GpsCaptureResult {
  * Field staff roles subject to mandatory shift Check-In prompts and field-visit gating.
  * Expand this list later to include store/office roles if required.
  */
-export const FIELD_STAFF_CHECKIN_ROLES: RoleCategory[] = ['field_sales_executive'];
+export const FIELD_STAFF_CHECKIN_ROLES: RoleCategory[] = [
+  'field_sales_executive',
+  'sales_manager',
+];
+
+export function getTodayIsoDate(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
 
 export function isFieldStaffCheckInRole(roleCategory?: RoleCategory | null): boolean {
   return Boolean(roleCategory && FIELD_STAFF_CHECKIN_ROLES.includes(roleCategory));
