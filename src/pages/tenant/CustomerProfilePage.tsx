@@ -66,8 +66,17 @@ const ACTIVITY_TYPE_META: Record<
   note: { label: 'Note', tone: 'neutral' },
 };
 
-export const CustomerProfilePage: React.FC = () => {
-  const { customerId } = useParams<{ customerId: string }>();
+interface CustomerProfilePageProps {
+  customerId?: string;
+  inModal?: boolean;
+}
+
+export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
+  customerId: propCustomerId,
+  inModal = false,
+}) => {
+  const { customerId: routeCustomerId } = useParams<{ customerId: string }>();
+  const customerId = propCustomerId ?? routeCustomerId;
   const navigate = useNavigate();
 
   const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
@@ -408,43 +417,22 @@ export const CustomerProfilePage: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        breadcrumbs={[
-          { label: tenant.name, to: '/dashboard' },
-          { label: 'Customers', to: '/customers' },
-          { label: customer.businessName },
-        ]}
-        title={customer.businessName}
-        description={`${customer.code} • ${customer.category} • ${customer.city} • Owner: ${customer.assignedEmployeeName}`}
-        badge={
-          <StatusPill tone={customer.status === 'Active' ? 'success' : 'danger'}>
-            {customer.status}
-          </StatusPill>
-        }
-        onNavigate={(to) => navigate(to)}
-        actions={
+    <div className={inModal ? 'space-y-4' : 'space-y-6'}>
+      {inModal ? (
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
-            <Button size="sm" variant="outline" onClick={() => navigate('/customers')}>
-              <ArrowLeft className="w-3.5 h-3.5" />
-              All Customers
-            </Button>
-            {can('calls', 'create') && (
-              <Button size="sm" onClick={() => setCallDrawerOpen(true)}>
-                <PhoneCall className="w-3.5 h-3.5" />
-                Call
-              </Button>
-            )}
+            <StatusPill tone={customer.status === 'Active' ? 'success' : 'danger'}>
+              {customer.status}
+            </StatusPill>
+            <span className="text-xs text-slate-600">
+              Owner: <strong className="text-slate-900">{customer.assignedEmployeeName}</strong>
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
             {can('calendar', 'create') && (
               <Button size="sm" variant="outline" onClick={() => openScheduleForm('Customer meeting')}>
                 <Calendar className="w-3.5 h-3.5" />
                 Schedule meeting
-              </Button>
-            )}
-            {canCreateFollowUp && (
-              <Button size="sm" variant="outline" onClick={() => openScheduleForm('Follow-up')}>
-                <Clock className="w-3.5 h-3.5" />
-                Schedule follow-up
               </Button>
             )}
             {canAddNote && (
@@ -473,8 +461,75 @@ export const CustomerProfilePage: React.FC = () => {
               </Button>
             )}
           </div>
-        }
-      />
+        </div>
+      ) : (
+        <PageHeader
+          breadcrumbs={[
+            { label: tenant.name, to: '/dashboard' },
+            { label: 'Customers', to: '/customers' },
+            { label: customer.businessName },
+          ]}
+          title={customer.businessName}
+          description={`${customer.code} • ${customer.category} • ${customer.city} • Owner: ${customer.assignedEmployeeName}`}
+          badge={
+            <StatusPill tone={customer.status === 'Active' ? 'success' : 'danger'}>
+              {customer.status}
+            </StatusPill>
+          }
+          onNavigate={(to) => navigate(to)}
+          actions={
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button size="sm" variant="outline" onClick={() => navigate('/customers')}>
+                <ArrowLeft className="w-3.5 h-3.5" />
+                All Customers
+              </Button>
+              {can('calls', 'create') && (
+                <Button size="sm" onClick={() => setCallDrawerOpen(true)}>
+                  <PhoneCall className="w-3.5 h-3.5" />
+                  Call
+                </Button>
+              )}
+              {can('calendar', 'create') && (
+                <Button size="sm" variant="outline" onClick={() => openScheduleForm('Customer meeting')}>
+                  <Calendar className="w-3.5 h-3.5" />
+                  Schedule meeting
+                </Button>
+              )}
+              {canCreateFollowUp && (
+                <Button size="sm" variant="outline" onClick={() => openScheduleForm('Follow-up')}>
+                  <Clock className="w-3.5 h-3.5" />
+                  Schedule follow-up
+                </Button>
+              )}
+              {canAddNote && (
+                <Button size="sm" variant="outline" onClick={() => setNoteDrawerOpen(true)}>
+                  <NotebookPen className="w-3.5 h-3.5" />
+                  Add Note
+                </Button>
+              )}
+              {can('customers', 'edit') && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setNextOwnerId(customer.assignedEmployeeId);
+                    setReassignOpen(true);
+                  }}
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  Reassign
+                </Button>
+              )}
+              {can('customers', 'edit') && (
+                <Button size="sm" variant="ghost" onClick={() => setEditDrawerOpen(true)}>
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Edit
+                </Button>
+              )}
+            </div>
+          }
+        />
+      )}
 
       {/* Previous Lead Information (if converted) */}
       {customer.convertedFromLeadId && (

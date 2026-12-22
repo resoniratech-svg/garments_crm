@@ -4,12 +4,12 @@ import {
   Building2,
   CalendarPlus,
   Download,
+  Eye,
   Lock,
   PhoneCall,
   Plus,
   Search,
   Smartphone,
-  UserCheck,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -19,15 +19,13 @@ import { deriveFollowUpStatus } from '@/data/crmOpsData';
 import { CallLoggerDrawer } from '@/components/crm/CallLoggerDrawer';
 import { ContactImportModal } from '@/components/crm/ContactImportModal';
 import { CustomerEditorDrawer } from '@/components/crm/CustomerEditorDrawer';
+import { CustomerViewModal } from '@/components/crm/CustomerViewModal';
 import { ScheduleFollowUpDrawer } from '@/components/crm/FollowUpDrawer';
 import {
   Button,
   Card,
   CardContent,
-  Drawer,
   EmptyState,
-  ModalActions,
-  ModalCancelButton,
   PageHeader,
   StatusPill,
 } from '@/components/ui/primitives';
@@ -35,10 +33,7 @@ import {
 export const CustomersPage: React.FC = () => {
   const navigate = useNavigate();
   const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const allCalls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
   const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const reassignCustomerOwner = useAppStore((s) => s.reassignCustomerOwner);
   const logTenantAudit = useAppStore((s) => s.logTenantAudit);
   const addToast = useAppStore((s) => s.addToast);
 
@@ -56,25 +51,14 @@ export const CustomersPage: React.FC = () => {
   const [importOpen, setImportOpen] = useState(false);
 
   const [callCustomerId, setCallCustomerId] = useState<string | null>(null);
+  const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
   const [scheduleCustomer, setScheduleCustomer] = useState<CustomerRecord | null>(null);
-  const [reassignTarget, setReassignTarget] = useState<CustomerRecord | null>(null);
-  const [nextOwnerId, setNextOwnerId] = useState('');
 
   const custScope = scopeOf('customers');
   const scopedCustomers = useMemo(
     () => filterByDataScope(allCustomers, user, custScope, directReportIds),
     [allCustomers, user, custScope, directReportIds]
   );
-
-  const latestCallByCustomer = useMemo(() => {
-    const map = new Map<string, (typeof allCalls)[number]>();
-    allCalls.forEach((c) => {
-      if (c.customerId && !map.has(c.customerId)) {
-        map.set(c.customerId, c);
-      }
-    });
-    return map;
-  }, [allCalls]);
 
   const followUpCountsByCustomer = useMemo(() => {
     const map: Record<string, { pending: number; overdue: number; nextDate?: string }> = {};
@@ -152,18 +136,6 @@ export const CustomersPage: React.FC = () => {
   const openCreate = () => {
     setEditingCustomer(null);
     setEditorOpen(true);
-  };
-
-  const openReassign = (cust: CustomerRecord) => {
-    setReassignTarget(cust);
-    setNextOwnerId(cust.assignedEmployeeId);
-  };
-
-  const handleConfirmReassign = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!reassignTarget || !nextOwnerId) return;
-    reassignCustomerOwner(reassignTarget.id, nextOwnerId);
-    setReassignTarget(null);
   };
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -318,138 +290,76 @@ export const CustomersPage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Business & Code</th>
+                  <th className="py-3 px-4">Business Name</th>
                   <th className="py-3 px-4">Primary Contact</th>
                   <th className="py-3 px-4">Category</th>
                   <th className="py-3 px-4">Assigned Owner</th>
-                  <th className="py-3 px-4">Next Follow-up</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {paginated.map((c) => {
-                  const counts = followUpCountsByCustomer[c.id];
                   return (
                     <tr key={c.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => navigate(`/customers/${c.id}`)}
+                          onClick={() => setViewingCustomerId(c.id)}
                           className="text-left group"
                         >
                           <p className="font-semibold text-slate-900 group-hover:text-accent">
                             {c.businessName}
                           </p>
-                          <p className="text-[13px] text-slate-600 font-mono">
-                            {c.code} • {c.city}
-                          </p>
                         </button>
                       </td>
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-slate-800">{c.contactPerson}</p>
-                        <p className="text-[13px] text-slate-600">{c.phone}</p>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <p className="font-medium text-slate-800 leading-snug">{c.contactPerson}</p>
+                        <p className="text-xs font-mono text-slate-500 mt-0.5">{c.phone}</p>
                       </td>
-                      <td className="py-3 px-4">
-                        <StatusPill tone="neutral" hideIcon>
-                          {c.category}
-                        </StatusPill>
+                      <td className="py-3 px-4 text-slate-700 text-xs whitespace-nowrap">
+                        {c.category}
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-slate-700">{c.assignedEmployeeName}</span>
-                          {can('customers', 'edit') && (
-                            <button
-                              type="button"
-                              onClick={() => openReassign(c)}
-                              title="Reassign owner"
-                              className="p-1 rounded text-slate-400 hover:text-accent hover:bg-slate-100"
-                            >
-                              <UserCheck className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+                      <td className="py-3 px-4 text-slate-700 text-xs font-medium whitespace-nowrap">
+                        {c.assignedEmployeeName}
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="space-y-1">
-                          {counts ? (
-                            <div className="space-y-1">
-                              {counts.nextDate && (
-                                <p
-                                  className={`font-mono text-xs font-medium ${
-                                    counts.overdue > 0 ? 'text-rose-700' : 'text-slate-700'
-                                  }`}
-                                >
-                                  {counts.nextDate}
-                                </p>
-                              )}
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                {counts.overdue > 0 && (
-                                  <StatusPill tone="danger" hideIcon>
-                                    {counts.overdue} Overdue
-                                  </StatusPill>
-                                )}
-                                {counts.pending > 0 && (
-                                  <StatusPill tone="warning" hideIcon>
-                                    {counts.pending} Pending
-                                  </StatusPill>
-                                )}
-                              </div>
-                            </div>
-                          ) : (
-                            <span className="text-[13px] text-slate-500">—</span>
-                          )}
-                          {latestCallByCustomer.get(c.id) && (
-                            <div>
-                              <StatusPill
-                                tone={
-                                  latestCallByCustomer.get(c.id)!.outcome === 'Connected'
-                                    ? 'success'
-                                    : latestCallByCustomer.get(c.id)!.outcome === 'Call Back Required'
-                                    ? 'warning'
-                                    : 'neutral'
-                                }
-                                hideIcon
-                              >
-                                Last Call: {latestCallByCustomer.get(c.id)!.outcome}
-                              </StatusPill>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <StatusPill tone={c.status === 'Active' ? 'success' : 'danger'}>
                           {c.status}
                         </StatusPill>
                       </td>
-                      <td className="py-3 px-4 text-right">
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           <Button
                             variant="outline"
                             size="sm"
-                            className="whitespace-nowrap"
-                            onClick={() => navigate(`/customers/${c.id}`)}
+                            title={`View ${c.businessName}`}
+                            aria-label={`View ${c.businessName}`}
+                            className="h-7 w-7 p-0 border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5"
+                            onClick={() => setViewingCustomerId(c.id)}
                           >
-                            View
+                            <Eye className="w-3.5 h-3.5" />
                           </Button>
                           {can('calls', 'create') && (
                             <Button
                               variant="outline"
                               size="sm"
+                              className="h-7 px-2.5 text-[11.5px] font-semibold whitespace-nowrap border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/80 hover:border-emerald-300"
                               title="Call customer"
                               onClick={() => setCallCustomerId(c.id)}
                             >
-                              <PhoneCall className="w-3.5 h-3.5 text-emerald-600" /> Call
+                              <PhoneCall className="w-3 h-3" /> Call
                             </Button>
                           )}
                           {can('customers', 'edit') && (
                             <Button
                               variant="outline"
                               size="sm"
+                              className="h-7 px-2.5 text-[11.5px] font-semibold whitespace-nowrap border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100/80 hover:border-indigo-300"
                               title="Schedule follow-up"
                               onClick={() => setScheduleCustomer(c)}
                             >
-                              <CalendarPlus className="w-3.5 h-3.5" /> Follow-up
+                              <CalendarPlus className="w-3 h-3" /> Follow-up
                             </Button>
                           )}
                         </div>
@@ -492,40 +402,14 @@ export const CustomersPage: React.FC = () => {
         )}
       </Card>
 
-      {/* Reassign Owner Drawer */}
-      <Drawer
-        open={Boolean(reassignTarget)}
-        onClose={() => setReassignTarget(null)}
-        title="Reassign Customer Owner"
-        subtitle={reassignTarget ? `${reassignTarget.businessName} (${reassignTarget.code})` : undefined}
-      >
-        {reassignTarget && (
-          <form onSubmit={handleConfirmReassign} className="space-y-4 text-sm">
-            <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
-              <p className="text-slate-500">Current Assigned Owner</p>
-              <p className="font-semibold text-slate-900 mt-0.5">{reassignTarget.assignedEmployeeName}</p>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">New Owner</label>
-              <select
-                value={nextOwnerId}
-                onChange={(e) => setNextOwnerId(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-              >
-                {employees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.name} ({emp.roleLabel})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <ModalActions>
-              <ModalCancelButton />
-              <Button type="submit">Confirm Reassignment</Button>
-            </ModalActions>
-          </form>
-        )}
-      </Drawer>
+      <CustomerViewModal
+        customer={scopedCustomers.find((c) => c.id === viewingCustomerId) ?? null}
+        onClose={() => setViewingCustomerId(null)}
+        onEdit={(cust) => {
+          setEditingCustomer(cust);
+          setEditorOpen(true);
+        }}
+      />
 
       <CustomerEditorDrawer
         open={editorOpen}
