@@ -30,7 +30,6 @@ import {
   SearchableSelect,
   StatusPill,
 } from '@/components/ui/primitives';
-import { cn } from '@/components/branding/Logos';
 
 export const SalesOrdersPage: React.FC = () => {
   const navigate = useNavigate();
@@ -223,49 +222,72 @@ export const SalesOrdersPage: React.FC = () => {
         </div>
       )}
 
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-2 flex-wrap">
-          {(['all', 'Draft', 'Pending Approval', 'Confirmed', 'Processing', 'Dispatched', 'Completed', 'Cancelled'] as const).map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
-                statusFilter === st ? 'bg-accent text-white border-accent' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-              )}
-            >
-              {st === 'all' ? `All (${scopedOrders.length})` : st}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+      {/* Search & Filters */}
+      <Card>
+        <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search order, customer, SKU..."
-              className="h-8 pl-8 pr-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 w-52 focus:outline-none focus:ring-1 focus:ring-accent"
+              aria-label="Search sales orders"
+              className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             />
           </div>
-          <select
-            aria-label="Filter by Warehouse"
-            value={warehouseFilter}
-            onChange={(e) => setWarehouseFilter(e.target.value)}
-            className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700"
-          >
-            <option value="all">All Warehouses</option>
-            {warehouses.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              aria-label="Filter by Order Status"
+              value={statusFilter}
+              onChange={(e) =>
+                setStatusFilter(
+                  e.target.value as
+                    | 'all'
+                    | 'Draft'
+                    | 'Pending Approval'
+                    | 'Confirmed'
+                    | 'Processing'
+                    | 'Dispatched'
+                    | 'Completed'
+                    | 'Cancelled'
+                )
+              }
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All Statuses ({scopedOrders.length})</option>
+              {(
+                [
+                  'Draft',
+                  'Pending Approval',
+                  'Confirmed',
+                  'Processing',
+                  'Dispatched',
+                  'Completed',
+                  'Cancelled',
+                ] as const
+              ).map((st) => (
+                <option key={st} value={st}>
+                  {st} ({scopedOrders.filter((o) => o.status === st).length})
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by Warehouse"
+              value={warehouseFilter}
+              onChange={(e) => setWarehouseFilter(e.target.value)}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All Warehouses</option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </CardContent>
+      </Card>
 
       <Card className="overflow-hidden">
         {filtered.length === 0 ? (
@@ -277,107 +299,52 @@ export const SalesOrdersPage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Order # & Customer</th>
-                  <th className="py-3 px-4">Lines & Warehouse</th>
+                  <th className="py-3 px-4">Order #</th>
+                  <th className="py-3 px-4">Customer</th>
+                  <th className="py-3 px-4">Items</th>
+                  <th className="py-3 px-4">Warehouse</th>
                   <th className="py-3 px-4 text-right">Total</th>
-                  <th className="py-3 px-4">Status & Stock</th>
+                  <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((o) => (
                   <tr key={o.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setViewingOrder(o)}
-                          className="font-mono font-bold text-accent hover:underline"
-                        >
-                          {o.orderNumber}
-                        </button>
-                        <StatusPill tone="neutral" hideIcon>{o.source}</StatusPill>
-                      </div>
-                      <p className="font-medium text-slate-700 mt-0.5">{o.customerName}</p>
-                      {o.quotationNumber && (
-                        <p className="text-[13px] text-slate-600 font-mono">From {o.quotationNumber}</p>
-                      )}
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setViewingOrder(o)}
+                        className="font-mono font-semibold text-accent hover:underline"
+                      >
+                        {o.orderNumber}
+                      </button>
                     </td>
-                    <td className="py-3 px-4">
-                      <p className="text-slate-800">
-                        {o.lines.map((l) => `${l.quantity}x ${l.sku}`).join(', ')}
-                      </p>
-                      <p className="text-[13px] text-slate-600">{o.warehouseName}</p>
+                    <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
+                      {o.customerName}
                     </td>
-                    <td className="py-3 px-4 text-right tabular-nums font-bold text-slate-900">
+                    <td className="py-3 px-4 text-[13px] text-slate-700 max-w-[200px] truncate">
+                      {o.lines.map((l) => `${l.quantity}x ${l.sku}`).join(', ')}
+                    </td>
+                    <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
+                      {o.warehouseName}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                       {fmt(o.grandTotal)}
                     </td>
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <StatusPill tone={toneForStatus(o.status)}>{o.status}</StatusPill>
-                        {o.stockReserved && (
-                          <StatusPill tone="accent" hideIcon>Stock Reserved</StatusPill>
-                        )}
-                      </div>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <StatusPill tone={toneForStatus(o.status)}>{o.status}</StatusPill>
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setViewingOrder(o)}
-                          title="View order details"
-                        >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </Button>
-
-                        {(o.status === 'Draft' || (o.status === 'Pending Approval' && canApprove)) && (
-                          <Button size="sm" onClick={() => handleConfirm(o.id)}>
-                            <Check className="w-3.5 h-3.5" /> Confirm & Reserve
-                          </Button>
-                        )}
-
-                        {(o.status === 'Confirmed' || o.status === 'Processing' || o.status === 'Ready for Dispatch') &&
-                          can('dispatch', 'view') && (
-                            <Button variant="outline" size="sm" onClick={() => navigate('/dispatch')}>
-                              <Truck className="w-3.5 h-3.5" /> Fulfil / Dispatch
-                            </Button>
-                          )}
-
-                        {(o.status === 'Confirmed' || o.status === 'Processing' || o.status === 'Dispatched') &&
-                          !o.invoicedId &&
-                          can('invoices', 'create') && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => {
-                                createInvoice({
-                                  orderId: o.id,
-                                  customerId: o.customerId,
-                                  lines: o.lines,
-                                  dueDate: computeDueDateFromTerms(o.paymentTerms),
-                                  terms: o.paymentTerms,
-                                });
-                                navigate('/invoices');
-                              }}
-                            >
-                              <Receipt className="w-3.5 h-3.5" /> Create Invoice
-                            </Button>
-                          )}
-
-                        {o.invoicedId && <StatusPill tone="success" hideIcon>Invoiced</StatusPill>}
-
-                        {(o.status === 'Draft' || o.status === 'Pending Approval' || o.status === 'Confirmed') && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => cancelSalesOrder(o.id)}
-                            title="Cancel order"
-                          >
-                            <X className="w-3.5 h-3.5 text-rose-600" />
-                          </Button>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setViewingOrder(o)}
+                        title="View order details"
+                        aria-label={`View order ${o.orderNumber}`}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -574,7 +541,20 @@ export const SalesOrdersPage: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex items-center justify-end gap-2 pt-2 flex-wrap">
+              {(viewingOrder.status === 'Draft' ||
+                (viewingOrder.status === 'Pending Approval' && canApprove)) && (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const id = viewingOrder.id;
+                    setViewingOrder(null);
+                    handleConfirm(id);
+                  }}
+                >
+                  <Check className="w-3.5 h-3.5" /> Confirm & Reserve
+                </Button>
+              )}
               {(viewingOrder.status === 'Confirmed' ||
                 viewingOrder.status === 'Processing' ||
                 viewingOrder.status === 'Ready for Dispatch') &&
@@ -587,7 +567,31 @@ export const SalesOrdersPage: React.FC = () => {
                       navigate('/sales-orders?tab=dispatch');
                     }}
                   >
-                    <Truck className="w-3.5 h-3.5" /> Open Dispatch
+                    <Truck className="w-3.5 h-3.5" /> Fulfil / Dispatch
+                  </Button>
+                )}
+              {(viewingOrder.status === 'Confirmed' ||
+                viewingOrder.status === 'Processing' ||
+                viewingOrder.status === 'Dispatched') &&
+                !viewingOrder.invoicedId &&
+                can('invoices', 'create') && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const o = viewingOrder;
+                      setViewingOrder(null);
+                      createInvoice({
+                        orderId: o.id,
+                        customerId: o.customerId,
+                        lines: o.lines,
+                        dueDate: computeDueDateFromTerms(o.paymentTerms),
+                        terms: o.paymentTerms,
+                      });
+                      navigate('/invoices');
+                    }}
+                  >
+                    <Receipt className="w-3.5 h-3.5" /> Create Invoice
                   </Button>
                 )}
               {viewingOrder.invoicedId && can('invoices', 'view') && (
@@ -599,6 +603,21 @@ export const SalesOrdersPage: React.FC = () => {
                   }}
                 >
                   <Receipt className="w-3.5 h-3.5" /> View Invoices
+                </Button>
+              )}
+              {(viewingOrder.status === 'Draft' ||
+                viewingOrder.status === 'Pending Approval' ||
+                viewingOrder.status === 'Confirmed') && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const id = viewingOrder.id;
+                    setViewingOrder(null);
+                    cancelSalesOrder(id);
+                  }}
+                >
+                  <X className="w-3.5 h-3.5 text-rose-600" /> Cancel Order
                 </Button>
               )}
               <Button variant="ghost" size="sm" onClick={() => setViewingOrder(null)}>

@@ -1045,27 +1045,19 @@ export const TenantDashboardPage: React.FC = () => {
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <StatCard
-              label="Direct Reports Target Achievement"
+              label="Target Achievement"
               value={fmt(salesManagerMetrics.achievedAmount)}
-              delta={
-                salesManagerMetrics.targetAmount > 0
-                  ? `${Math.round((salesManagerMetrics.achievedAmount / salesManagerMetrics.targetAmount) * 100)}% of Target`
-                  : 'No Target Set'
-              }
-              deltaTone={salesManagerMetrics.targetAmount > 0 ? 'positive' : 'neutral'}
               subtitle={
                 salesManagerMetrics.targetAmount > 0
-                  ? `Target: ${fmt(salesManagerMetrics.targetAmount)}`
-                  : `${salesManagerMetrics.leaderboard.length} direct reports`
+                  ? `${Math.round((salesManagerMetrics.achievedAmount / salesManagerMetrics.targetAmount) * 100)}% of ${fmt(salesManagerMetrics.targetAmount)}`
+                  : 'No monthly target set'
               }
               icon={<Target className="w-4 h-4" />}
               onClick={() => navigate('/sales-targets')}
             />
             <StatCard
-              label="Open Territory Quotations"
+              label="Open Quotations"
               value={salesManagerMetrics.openQuotesCount}
-              delta={`${salesManagerMetrics.winRatePct}% Win Rate`}
-              deltaTone="positive"
               subtitle={`Pipeline: ${fmt(salesManagerMetrics.openPipelineValue)}`}
               icon={<FileText className="w-4 h-4" />}
               onClick={() => navigate('/quotations')}
@@ -1074,27 +1066,19 @@ export const TenantDashboardPage: React.FC = () => {
               <StatCard
                 label="Pending Order Approvals"
                 value={salesManagerMetrics.pendingApprovalCount}
-                delta={
-                  salesManagerMetrics.pendingApprovalCount > 0
-                    ? `${fmt(salesManagerMetrics.pendingOrdersValue)} Value`
-                    : 'All Caught Up'
-                }
-                deltaTone={salesManagerMetrics.pendingApprovalCount > 0 ? 'warning' : 'positive'}
                 subtitle={
                   salesManagerMetrics.pendingApprovalCount > 0
-                    ? 'Requires manager sign-off'
-                    : 'No orders awaiting approval'
+                    ? `${fmt(salesManagerMetrics.pendingOrdersValue)} awaiting sign-off`
+                    : 'All orders reviewed'
                 }
                 icon={<ClipboardCheck className="w-4 h-4" />}
                 onClick={() => navigate('/sales-orders')}
               />
             )}
             <StatCard
-              label="Active Accounts in Territory"
+              label="Active Customers"
               value={salesManagerMetrics.activeCustomersCount}
-              delta={`${salesManagerMetrics.totalCustomersCount} Total Assigned`}
-              deltaTone="positive"
-              subtitle="Active commercial accounts"
+              subtitle={`${salesManagerMetrics.totalCustomersCount} total assigned`}
               icon={<Building2 className="w-4 h-4" />}
               onClick={() => navigate('/customers')}
             />
@@ -1104,7 +1088,7 @@ export const TenantDashboardPage: React.FC = () => {
             <Card className="lg:col-span-7">
               <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <div>
-                  <CardTitle>Direct Reports Orders vs Quotations Pipeline</CardTitle>
+                  <CardTitle>Team Orders vs Quotations</CardTitle>
                   <CardDescription>
                     Live 6-month volume ({salesManagerMetrics.totalQuotesCount} quotes • {salesManagerMetrics.confirmedOrdersCount} confirmed orders)
                   </CardDescription>
@@ -1133,6 +1117,7 @@ export const TenantDashboardPage: React.FC = () => {
                     <XAxis dataKey="period" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
                     <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
                     <Tooltip
+                      cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
                       contentStyle={{ borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '12px' }}
                     />
                     <Bar dataKey="quotations" name="Quotations" fill="#CBD5E1" radius={[6, 6, 0, 0]} maxBarSize={28} />
@@ -1145,7 +1130,7 @@ export const TenantDashboardPage: React.FC = () => {
             <Card className="lg:col-span-5">
               <CardHeader>
                 <div>
-                  <CardTitle>Direct Reports Leaderboard</CardTitle>
+                  <CardTitle>Team Leaderboard</CardTitle>
                   <CardDescription>Confirmed order achievement vs monthly target</CardDescription>
                 </div>
               </CardHeader>
@@ -1153,8 +1138,8 @@ export const TenantDashboardPage: React.FC = () => {
                 {salesManagerMetrics.leaderboard.length === 0 ? (
                   <EmptyState
                     icon={<Users className="w-5 h-5" />}
-                    title="No direct reports assigned"
-                    description="Direct reports assigned to you will appear here with their live target progress."
+                    title="No team members assigned"
+                    description="Sales executives reporting to you will appear here with their live target progress."
                   />
                 ) : (
                   salesManagerMetrics.leaderboard.map((rep) => {

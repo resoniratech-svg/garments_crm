@@ -4,10 +4,12 @@ import {
   ArrowRight,
   Check,
   Clock,
+  Eye,
   FileText,
   Lock,
   Plus,
   Printer,
+  Search,
   Send,
   X,
 } from 'lucide-react';
@@ -28,7 +30,6 @@ import {
   PageHeader,
   StatusPill,
 } from '@/components/ui/primitives';
-import { cn } from '@/components/branding/Logos';
 
 export const QuotationsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -45,7 +46,10 @@ export const QuotationsPage: React.FC = () => {
   const { user, tenant, can, hasCapability } = usePermissions();
 
   const [statusFilter, setStatusFilter] = useState<'all' | QuotationStatus>('all');
+  const [warehouseFilter, setWarehouseFilter] = useState<string>('all');
+  const [search, setSearch] = useState('');
   const [editorOpen, setEditorOpen] = useState(false);
+  const [viewingQuote, setViewingQuote] = useState<QuotationRecord | null>(null);
   const [previewQuote, setPreviewQuote] = useState<QuotationRecord | null>(null);
 
   const [custId, setCustId] = useState('');
@@ -56,10 +60,24 @@ export const QuotationsPage: React.FC = () => {
   const [lines, setLines] = useState<CommercialLineItem[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const filtered = useMemo(
-    () => quotations.filter((q) => statusFilter === 'all' || q.status === statusFilter),
-    [quotations, statusFilter]
-  );
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return quotations.filter((qt) => {
+      if (statusFilter !== 'all' && qt.status !== statusFilter) return false;
+      if (warehouseFilter !== 'all' && qt.warehouseId !== warehouseFilter) return false;
+      if (!q) return true;
+      return (
+        qt.quoteNumber.toLowerCase().includes(q) ||
+        qt.customerName.toLowerCase().includes(q) ||
+        qt.warehouseName.toLowerCase().includes(q) ||
+        qt.lines.some((l) => l.sku.toLowerCase().includes(q) || l.productName.toLowerCase().includes(q))
+      );
+    });
+  }, [quotations, statusFilter, warehouseFilter, search]);
+
+  const activeViewingQuote = viewingQuote
+    ? quotations.find((q) => q.id === viewingQuote.id) ?? viewingQuote
+    : null;
 
   if (!tenant || !user) return null;
 
@@ -167,59 +185,101 @@ export const QuotationsPage: React.FC = () => {
         }
       />
 
-      {/* Status Filter Pills */}
-      <div className="flex items-center gap-2 flex-wrap">
-        {(['all', 'Draft', 'Sent', 'Accepted', 'Rejected', 'Expired'] as const).map((st) => (
-          <button
-            key={st}
-            type="button"
-            onClick={() => setStatusFilter(st)}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
-              statusFilter === st ? 'bg-accent text-white border-accent' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-            )}
-          >
-            {st === 'all' ? `All (${quotations.length})` : st}
-          </button>
-        ))}
-      </div>
+      {/* Filter Bar */}
+      <Card>
+        <CardContent className="p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-sm">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search quote #, customer, or SKU..."
+              aria-label="Search quotations"
+              className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            />
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              aria-label="Filter by Quotation Status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | QuotationStatus)}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All Statuses ({quotations.length})</option>
+              {(['Draft', 'Sent', 'Accepted', 'Rejected', 'Expired'] as const).map((st) => (
+                <option key={st} value={st}>
+                  {st} ({quotations.filter((q) => q.status === st).length})
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by Warehouse"
+              value={warehouseFilter}
+              onChange={(e) => setWarehouseFilter(e.target.value)}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All Warehouses</option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Quotations Table */}
       <Card className="overflow-hidden">
         {filtered.length === 0 ? (
           <CardContent className="p-6">
-            <EmptyState icon={<FileText className="w-6 h-6" />} title="No quotations in view" description="Create a quotation for a customer to begin Workflow G." />
+            <EmptyState icon={<FileText className="w-6 h-6" />} title="No quotations in view" description="Create a quotation for a customer or adjust your active filters." />
           </CardContent>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Quote # & Customer</th>
-                  <th className="py-3 px-4">Items & Warehouse</th>
+                  <th className="py-3 px-4">Quote #</th>
+                  <th className="py-3 px-4">Customer</th>
+                  <th className="py-3 px-4">Items</th>
+                  <th className="py-3 px-4">Warehouse</th>
                   <th className="py-3 px-4">Valid Until</th>
-                  <th className="py-3 px-4 text-right">Grand Total</th>
-                  <th className="py-3 px-4">Status & Approval</th>
-                  <th className="py-3 px-4 text-right">Workflow Actions</th>
+                  <th className="py-3 px-4 text-right">Total</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((q) => (
                   <tr key={q.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4">
-                      <p className="font-mono font-bold text-slate-900">{q.quoteNumber}</p>
-                      <p className="font-medium text-slate-700">{q.customerName}</p>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setViewingQuote(q)}
+                        className="font-mono font-semibold text-accent hover:underline"
+                      >
+                        {q.quoteNumber}
+                      </button>
                     </td>
-                    <td className="py-3 px-4">
-                      <p className="text-slate-800">{q.lines.map((l) => `${l.quantity}x ${l.sku}`).join(', ')}</p>
-                      <p className="text-[13px] text-slate-600">{q.warehouseName}</p>
+                    <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
+                      {q.customerName}
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-600">{q.validUntil}</td>
-                    <td className="py-3 px-4 text-right tabular-nums font-bold text-slate-900">
+                    <td className="py-3 px-4 text-[13px] text-slate-700 max-w-[200px] truncate">
+                      {q.lines.map((l) => `${l.quantity}x ${l.sku}`).join(', ')}
+                    </td>
+                    <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
+                      {q.warehouseName}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-[13px] text-slate-600 whitespace-nowrap">
+                      {q.validUntil}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                       {fmt(q.grandTotal)}
                     </td>
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-1.5 flex-wrap">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
                         <StatusPill tone={toneForStatus(q.status)}>{q.status}</StatusPill>
                         {q.approvalStatus === 'Pending' && (
                           <StatusPill tone="warning" hideIcon>Approval Needed</StatusPill>
@@ -227,72 +287,15 @@ export const QuotationsPage: React.FC = () => {
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
-                        <Button variant="ghost" size="sm" onClick={() => setPreviewQuote(q)}>
-                          <Printer className="w-3.5 h-3.5" /> PDF
-                        </Button>
-
-                        {q.status === 'Draft' && q.approvalStatus === 'Pending' && canApprove && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => updateQuotationStatus(q.id, 'Draft', 'Approved')}
-                          >
-                            <Check className="w-3.5 h-3.5" /> Approve
-                          </Button>
-                        )}
-
-                        {q.status === 'Draft' && q.approvalStatus !== 'Pending' && (
-                          <Button
-                            size="sm"
-                            onClick={() => updateQuotationStatus(q.id, 'Sent')}
-                          >
-                            <Send className="w-3.5 h-3.5" /> Send
-                          </Button>
-                        )}
-
-                        {q.status === 'Sent' && (
-                          <>
-                            <Button
-                              size="sm"
-                              onClick={() => updateQuotationStatus(q.id, 'Accepted')}
-                            >
-                              <Check className="w-3.5 h-3.5" /> Accept
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => updateQuotationStatus(q.id, 'Rejected')}
-                            >
-                              <X className="w-3.5 h-3.5" /> Reject
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => updateQuotationStatus(q.id, 'Expired')}
-                              title="Mark Expired"
-                            >
-                              <Clock className="w-3.5 h-3.5" />
-                            </Button>
-                          </>
-                        )}
-
-                        {q.status === 'Accepted' && !q.convertedOrderId && (
-                          <Button
-                            size="sm"
-                            onClick={() => {
-                              const res = convertQuotationToOrder(q.id);
-                              if (res.ok) navigate('/sales-orders');
-                            }}
-                          >
-                            Convert to Order <ArrowRight className="w-3.5 h-3.5" />
-                          </Button>
-                        )}
-
-                        {q.convertedOrderId && (
-                          <StatusPill tone="success" hideIcon>Converted</StatusPill>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setViewingQuote(q)}
+                        title="View quotation details"
+                        aria-label={`View quotation ${q.quoteNumber}`}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -359,6 +362,193 @@ export const QuotationsPage: React.FC = () => {
             <Button type="submit">Save Draft Quotation</Button>
           </ModalActions>
         </form>
+      </Drawer>
+
+      {/* Quotation Details Modal */}
+      <Drawer
+        open={Boolean(activeViewingQuote)}
+        onClose={() => setViewingQuote(null)}
+        title={activeViewingQuote ? `Quotation ${activeViewingQuote.quoteNumber}` : 'Quotation Details'}
+        subtitle={activeViewingQuote?.customerName ?? ''}
+        size="lg"
+        footer={
+          activeViewingQuote ? (
+            <div className="flex items-center justify-between gap-2 flex-wrap w-full">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPreviewQuote(activeViewingQuote)}
+              >
+                <Printer className="w-3.5 h-3.5" /> Preview PDF
+              </Button>
+              <div className="flex items-center gap-2 flex-wrap">
+                {activeViewingQuote.status === 'Draft' &&
+                  activeViewingQuote.approvalStatus === 'Pending' &&
+                  canApprove && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Draft', 'Approved')}
+                    >
+                      <Check className="w-3.5 h-3.5" /> Approve
+                    </Button>
+                  )}
+
+                {activeViewingQuote.status === 'Draft' &&
+                  activeViewingQuote.approvalStatus !== 'Pending' && (
+                    <Button
+                      size="sm"
+                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Sent')}
+                    >
+                      <Send className="w-3.5 h-3.5" /> Send
+                    </Button>
+                  )}
+
+                {activeViewingQuote.status === 'Sent' && (
+                  <>
+                    <Button
+                      size="sm"
+                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Accepted')}
+                    >
+                      <Check className="w-3.5 h-3.5" /> Accept
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Rejected')}
+                    >
+                      <X className="w-3.5 h-3.5" /> Reject
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Expired')}
+                    >
+                      <Clock className="w-3.5 h-3.5" /> Mark Expired
+                    </Button>
+                  </>
+                )}
+
+                {activeViewingQuote.status === 'Accepted' && !activeViewingQuote.convertedOrderId && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const res = convertQuotationToOrder(activeViewingQuote.id);
+                      if (res.ok) {
+                        setViewingQuote(null);
+                        navigate('/sales-orders');
+                      }
+                    }}
+                  >
+                    Convert to Order <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                )}
+
+                {activeViewingQuote.convertedOrderId && (
+                  <StatusPill tone="success" hideIcon>Converted to Order</StatusPill>
+                )}
+              </div>
+            </div>
+          ) : undefined
+        }
+      >
+        {activeViewingQuote && (
+          <div className="space-y-4 text-sm">
+            <div className="flex items-center gap-2 flex-wrap">
+              <StatusPill tone={toneForStatus(activeViewingQuote.status)}>
+                {activeViewingQuote.status}
+              </StatusPill>
+              {activeViewingQuote.approvalStatus === 'Pending' && (
+                <StatusPill tone="warning" hideIcon>Approval Needed</StatusPill>
+              )}
+              {activeViewingQuote.convertedOrderId && (
+                <StatusPill tone="success" hideIcon>Converted</StatusPill>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+              <div>
+                <p className="text-xs text-slate-500">Customer</p>
+                <p className="font-semibold text-slate-900 mt-0.5">{activeViewingQuote.customerName}</p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Warehouse</p>
+                <p className="font-medium text-slate-800 mt-0.5">{activeViewingQuote.warehouseName}</p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Valid Until</p>
+                <p className="font-mono text-slate-800 mt-0.5">{activeViewingQuote.validUntil}</p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Terms</p>
+                <p className="font-medium text-slate-800 mt-0.5">{activeViewingQuote.terms || '—'}</p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 overflow-hidden">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-slate-50/90 border-b border-slate-200 text-xs font-semibold text-slate-700">
+                    <th className="py-2.5 px-3">Item</th>
+                    <th className="py-2.5 px-3 text-right">Qty</th>
+                    <th className="py-2.5 px-3 text-right">Rate</th>
+                    <th className="py-2.5 px-3 text-right">Disc</th>
+                    <th className="py-2.5 px-3 text-right">Tax</th>
+                    <th className="py-2.5 px-3 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {activeViewingQuote.lines.map((l) => {
+                    const lineNet = l.quantity * l.unitPrice * (1 - (l.discountPct || 0) / 100);
+                    const lineTotal = lineNet * (1 + (l.taxPct || 0) / 100);
+                    return (
+                      <tr key={l.id}>
+                        <td className="py-2.5 px-3">
+                          <p className="font-medium text-slate-900">{l.productName}</p>
+                          <p className="text-xs font-mono text-slate-500">{l.sku}</p>
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">{l.quantity}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">{fmt(l.unitPrice)}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">{l.discountPct}%</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">{l.taxPct}%</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-slate-900">
+                          {fmt(lineTotal)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pt-1">
+              <div className="text-xs text-slate-600 space-y-1">
+                <p>
+                  Owner: <span className="font-medium text-slate-800">{activeViewingQuote.ownerName}</span>
+                </p>
+                {activeViewingQuote.notes && (
+                  <p>
+                    Notes: <span className="text-slate-700">{activeViewingQuote.notes}</span>
+                  </p>
+                )}
+              </div>
+              <div className="text-right space-y-1 min-w-[190px]">
+                <p className="text-slate-600">
+                  Subtotal: <strong className="text-slate-900">{fmt(activeViewingQuote.subtotal)}</strong>
+                </p>
+                <p className="text-slate-600">
+                  Discount: <strong className="text-slate-900">-{fmt(activeViewingQuote.discountTotal)}</strong>
+                </p>
+                <p className="text-slate-600">
+                  Tax: <strong className="text-slate-900">{fmt(activeViewingQuote.taxTotal)}</strong>
+                </p>
+                <p className="text-base font-bold text-slate-900 pt-1 border-t border-slate-200">
+                  Grand Total: {fmt(activeViewingQuote.grandTotal)}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
       </Drawer>
 
       {/* PDF / Print Preview Drawer */}

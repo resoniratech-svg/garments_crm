@@ -3818,11 +3818,7 @@ export const useAppStore = create<AppState>()(
       return { ok: false, error: 'Closed-period targets cannot be modified.' };
     }
 
-    const isAdmin =
-      actor?.roleCategory === 'company_super_admin' ||
-      actor?.roleCategory === 'company_admin';
-    const nextStatus =
-      target.status ?? (isAdmin ? 'Approved' : 'Pending Approval');
+    const nextStatus = target.status ?? 'Approved';
     const employees = get().tenantEmployees[tid] ?? [];
     const emp =
       target.entityType === 'employee'
@@ -3830,10 +3826,18 @@ export const useAppStore = create<AppState>()(
         : undefined;
     const effectiveFrom =
       target.effectiveFrom ??
-      (target.periodType === 'Daily' ? target.periodLabel : `${target.periodLabel}-01`);
+      (target.periodType === 'Daily'
+        ? target.periodLabel
+        : target.periodType === 'Yearly'
+        ? `${target.periodLabel}-01-01`
+        : `${target.periodLabel}-01`);
     const effectiveTo =
       target.effectiveTo ??
-      (target.periodType === 'Daily' ? target.periodLabel : `${target.periodLabel}-31`);
+      (target.periodType === 'Daily'
+        ? target.periodLabel
+        : target.periodType === 'Yearly'
+        ? `${target.periodLabel}-12-31`
+        : `${target.periodLabel}-31`);
     const timestamp = `${tenantToday} ${String(new Date().getHours()).padStart(2, '0')}:${String(new Date().getMinutes()).padStart(2, '0')}`;
 
     const enriched: SalesTargetRecord = {

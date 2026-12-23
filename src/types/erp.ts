@@ -806,8 +806,8 @@ export interface SalesTargetRecord {
   entityType: 'employee' | 'direct_reports' | 'store';
   entityId: string;
   entityName: string;
-  periodType: 'Daily' | 'Monthly';
-  periodLabel: string; // e.g. '2026-12' or '2026-12-10'
+  periodType: 'Daily' | 'Monthly' | 'Yearly';
+  periodLabel: string; // e.g. '2026-12', '2026-12-10', or '2026'
   branchId: string;
   storeId?: string;
   reportingManagerId?: string;

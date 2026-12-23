@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   BarChart3,
-  Check,
   CheckCircle2,
   Edit3,
   Eye,
@@ -16,7 +15,6 @@ import {
   Target,
   TrendingUp,
   UserCheck,
-  X,
 } from 'lucide-react';
 import {
   Bar,
@@ -58,11 +56,41 @@ import {
 } from '@/components/ui/primitives';
 import { cn } from '@/components/branding/Logos';
 
+function formatTargetOwnerName(name: string): string {
+  return name
+    .replace(/^Direct Reports\s*—\s*/i, '')
+    .replace(/\s*—\s*Direct Reports$/i, '')
+    .trim();
+}
+
 function targetStatusTone(status: SalesTargetStatus) {
-  if (status === 'Approved') return 'success';
-  if (status === 'Pending Approval') return 'warning';
+  if (status === 'Approved' || status === 'Pending Approval') return 'success';
   if (status === 'Rejected') return 'danger';
   return 'neutral';
+}
+
+function formatTargetStatusLabel(status: SalesTargetStatus): string {
+  if (status === 'Approved' || status === 'Pending Approval') return 'Active';
+  return status;
+}
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatTargetPeriodLabel(periodType: 'Daily' | 'Monthly' | 'Yearly', periodLabel: string): string {
+  if (periodType === 'Yearly' && /^\d{4}$/.test(periodLabel)) {
+    return periodLabel;
+  }
+  if (periodType === 'Monthly' && /^\d{4}-\d{2}$/.test(periodLabel)) {
+    const [y, m] = periodLabel.split('-').map(Number);
+    const mon = SHORT_MONTHS[m - 1];
+    if (mon) return `${mon} ${y}`;
+  }
+  if (periodType === 'Daily' && /^\d{4}-\d{2}-\d{2}$/.test(periodLabel)) {
+    const [y, m, d] = periodLabel.split('-').map(Number);
+    const mon = SHORT_MONTHS[m - 1];
+    if (mon) return `${String(d).padStart(2, '0')} ${mon} ${y}`;
+  }
+  return periodLabel;
 }
 
 export const SalesTargetsPage: React.FC = () => {
@@ -74,17 +102,27 @@ export const SalesTargetsPage: React.FC = () => {
   const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
   const updateTargetSettings = useAppStore((s) => s.updateTargetSettings);
   const upsertSalesTarget = useAppStore((s) => s.upsertSalesTarget);
-  const approveSalesTarget = useAppStore((s) => s.approveSalesTarget);
 
   const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+  const targetScope = scopeOf('sales_targets');
+  const isSalesManagerScope =
+    user?.roleCategory !== 'company_super_admin' &&
+    user?.roleCategory !== 'company_admin' &&
+    targetScope === 'direct_reports';
+  const isOwnOnlyScope =
+    user?.roleCategory !== 'company_super_admin' &&
+    user?.roleCategory !== 'company_admin' &&
+    targetScope === 'own';
 
-  const [activeTab, setActiveTab] = useState<'targets' | 'comparison'>('targets');
+  const [activeTab, setActiveTab] = useState<'my_target' | 'targets' | 'comparison'>(
+    isOwnOnlyScope || isSalesManagerScope ? 'my_target' : 'targets'
+  );
   const [entityFilter, setEntityFilter] = useState<'all' | 'employee' | 'direct_reports' | 'store'>('all');
-  const [periodFilter, setPeriodFilter] = useState<'Monthly' | 'Daily' | 'all'>('Monthly');
+  const [periodFilter, setPeriodFilter] = useState<'Monthly' | 'Daily' | 'Yearly' | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | SalesTargetStatus>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [compEntityFilter, setCompEntityFilter] = useState<'all' | 'employee' | 'direct_reports' | 'store'>('all');
-  const [compPeriod, setCompPeriod] = useState<'Monthly' | 'Daily'>('Monthly');
+  const [compPeriod, setCompPeriod] = useState<'Monthly' | 'Daily' | 'Yearly'>('Monthly');
   const [compBasis, setCompBasis] = useState<TargetBasis>(settings.basis);
   const [historyTarget, setHistoryTarget] = useState<SalesTargetRecord | null>(null);
   const [basisSettingsOpen, setBasisSettingsOpen] = useState(false);
@@ -98,7 +136,7 @@ export const SalesTargetsPage: React.FC = () => {
   const [form, setForm] = useState({
     entityType: 'employee' as 'employee' | 'direct_reports' | 'store',
     entityId: '',
-    periodType: 'Monthly' as 'Daily' | 'Monthly',
+    periodType: 'Monthly' as 'Daily' | 'Monthly' | 'Yearly',
     periodLabel: '2026-12',
     effectiveFrom: '2026-12-01',
     effectiveTo: '2026-12-31',
@@ -107,29 +145,59 @@ export const SalesTargetsPage: React.FC = () => {
     reason: '',
   });
 
-  const targetScope = scopeOf('sales_targets');
   const userEmp = useMemo(
     () => employees.find((e) => e.id === user?.id),
     [employees, user]
   );
 
-  const scopedTargets = useMemo(
+  const salesManagerIds = useMemo(
     () =>
-      filterScopedSalesTargets({
-        targets: allTargets,
-        user,
-        scope: targetScope,
-        directReportIds,
-        userStoreId: userEmp?.storeId,
-      }),
-    [allTargets, user, targetScope, directReportIds, userEmp]
+      new Set(
+        employees
+          .filter((e) => e.roleCategory === 'sales_manager')
+          .map((e) => e.id)
+      ),
+    [employees]
   );
 
+  const isAdminUser =
+    user?.roleCategory === 'company_super_admin' ||
+    user?.roleCategory === 'company_admin';
+
+  const scopedTargets = useMemo(() => {
+    const base = filterScopedSalesTargets({
+      targets: allTargets,
+      user,
+      scope: targetScope,
+      directReportIds,
+      userStoreId: userEmp?.storeId,
+    });
+    if (isAdminUser) {
+      return base.filter((t) => !t.createdById || !salesManagerIds.has(t.createdById));
+    }
+    return base;
+  }, [allTargets, user, targetScope, directReportIds, userEmp, isAdminUser, salesManagerIds]);
+
   const tenantTodayForFilter = getTenantTodayDate(tenant?.timezone);
+  const tabBaseTargets = useMemo(() => {
+    if (activeTab === 'my_target') {
+      if (isOwnOnlyScope) {
+        return scopedTargets.filter((t) => !t.status || t.status === 'Approved' || t.status === 'Closed');
+      }
+      return scopedTargets.filter((t) => t.entityId === user?.id);
+    }
+    if (activeTab === 'targets' && isSalesManagerScope) {
+      return scopedTargets.filter((t) => t.entityId !== user?.id);
+    }
+    return scopedTargets;
+  }, [activeTab, isOwnOnlyScope, isSalesManagerScope, scopedTargets, user?.id]);
+
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return scopedTargets.filter((t) => {
-      if (entityFilter !== 'all' && t.entityType !== entityFilter) return false;
+    return tabBaseTargets.filter((t) => {
+      if (activeTab === 'targets' && !isSalesManagerScope && entityFilter !== 'all' && t.entityType !== entityFilter) {
+        return false;
+      }
       if (periodFilter !== 'all' && t.periodType !== periodFilter) return false;
       const closed = t.status === 'Closed' || Boolean(t.effectiveTo && t.effectiveTo < tenantTodayForFilter);
       const effStatus: SalesTargetStatus = closed ? 'Closed' : (t.status ?? 'Approved');
@@ -143,7 +211,7 @@ export const SalesTargetsPage: React.FC = () => {
       }
       return true;
     });
-  }, [scopedTargets, entityFilter, periodFilter, statusFilter, searchQuery, tenantTodayForFilter]);
+  }, [tabBaseTargets, activeTab, isSalesManagerScope, entityFilter, periodFilter, statusFilter, searchQuery, tenantTodayForFilter]);
 
   const reportingMap = useMemo(() => {
     const map: Record<string, string | undefined> = {};
@@ -179,16 +247,15 @@ export const SalesTargetsPage: React.FC = () => {
     user.roleCategory === 'company_admin';
   const canConfigure = can('sales_targets', 'manage') || isAdminActor;
   const canCreate = can('sales_targets', 'create');
+  const canDirectApprove = isAdminActor || (isSalesManagerScope && canCreate);
   const canEdit = can('sales_targets', 'edit') || can('sales_targets', 'manage');
-  const canApprove =
-    user.roleCategory === 'company_super_admin' ||
-    (user.roleCategory === 'company_admin' && can('sales_targets', 'approve'));
 
   const isClosedTarget = (t: SalesTargetRecord) =>
     t.status === 'Closed' || Boolean(t.effectiveTo && t.effectiveTo < tenantToday);
 
-  // Never combine Daily + Monthly or Employee + Direct Reports + Store in summary KPIs
-  const kpiPeriod: 'Monthly' | 'Daily' = periodFilter === 'Daily' ? 'Daily' : 'Monthly';
+  // Never combine Daily + Monthly + Yearly or Employee + Sales Manager + Store in summary KPIs
+  const kpiPeriod: 'Monthly' | 'Daily' | 'Yearly' =
+    periodFilter === 'Daily' ? 'Daily' : periodFilter === 'Yearly' ? 'Yearly' : 'Monthly';
   const summary = useMemo(() => {
     if (entityFilter === 'all') {
       return computeNonOverlappingTargetSummary(
@@ -222,7 +289,7 @@ export const SalesTargetsPage: React.FC = () => {
     const active = employees.filter((e) => e.status === 'active');
     if (isAdminActor || targetScope === 'company') return active;
     if (targetScope === 'direct_reports') {
-      return active.filter((e) => e.id === user.id || directReportIds.includes(e.id));
+      return active.filter((e) => directReportIds.includes(e.id));
     }
     if (targetScope === 'store' && userEmp?.storeId) {
       return active.filter((e) => e.storeId === userEmp.storeId);
@@ -272,10 +339,18 @@ export const SalesTargetsPage: React.FC = () => {
       periodLabel: t.periodLabel,
       effectiveFrom:
         t.effectiveFrom ??
-        (t.periodType === 'Daily' ? t.periodLabel : `${t.periodLabel}-01`),
+        (t.periodType === 'Daily'
+          ? t.periodLabel
+          : t.periodType === 'Yearly'
+          ? `${t.periodLabel}-01-01`
+          : `${t.periodLabel}-01`),
       effectiveTo:
         t.effectiveTo ??
-        (t.periodType === 'Daily' ? t.periodLabel : `${t.periodLabel}-31`),
+        (t.periodType === 'Daily'
+          ? t.periodLabel
+          : t.periodType === 'Yearly'
+          ? `${t.periodLabel}-12-31`
+          : `${t.periodLabel}-31`),
       targetAmount: t.targetAmount,
       saveAsDraft: t.status === 'Draft',
       reason: '',
@@ -300,7 +375,7 @@ export const SalesTargetsPage: React.FC = () => {
       storeId = emp?.storeId;
     } else if (entityType === 'direct_reports') {
       const mgr = employees.find((x) => x.id === entityId);
-      entityName = mgr ? `${mgr.name} — Direct Reports` : 'Direct Reports';
+      entityName = mgr?.name ?? 'Sales Manager';
       branchId = mgr?.branchId ?? branchId;
     } else {
       const st = stores.find((x) => x.id === entityId);
@@ -311,10 +386,18 @@ export const SalesTargetsPage: React.FC = () => {
     return { entityName, branchId, reportingManagerId, storeId };
   };
 
-  const syncPeriodDates = (pt: 'Daily' | 'Monthly', label: string) => {
+  const syncPeriodDates = (pt: 'Daily' | 'Monthly' | 'Yearly', label: string) => {
     if (pt === 'Daily') {
       const day = /^\d{4}-\d{2}-\d{2}$/.test(label) ? label : tenantToday;
       return { periodLabel: day, effectiveFrom: day, effectiveTo: day };
+    }
+    if (pt === 'Yearly') {
+      const yr = /^\d{4}$/.test(label) ? label : tenantToday.slice(0, 4);
+      return {
+        periodLabel: yr,
+        effectiveFrom: `${yr}-01-01`,
+        effectiveTo: `${yr}-12-31`,
+      };
     }
     const ym = /^\d{4}-\d{2}$/.test(label) ? label : tenantToday.slice(0, 7);
     const [y, m] = ym.split('-').map(Number);
@@ -344,7 +427,7 @@ export const SalesTargetsPage: React.FC = () => {
     const meta = resolveOwnerMeta(form.entityType, form.entityId);
     const desiredStatus: SalesTargetStatus = form.saveAsDraft
       ? 'Draft'
-      : isAdminActor
+      : canDirectApprove
         ? 'Approved'
         : 'Pending Approval';
 
@@ -366,6 +449,8 @@ export const SalesTargetsPage: React.FC = () => {
       };
       const res = upsertSalesTarget(updated, false, form.reason.trim() || 'Target revised');
       if (res.ok) {
+        if (periodFilter !== 'all' && periodFilter !== form.periodType) setPeriodFilter('all');
+        setStatusFilter('all');
         setCreateOpen(false);
         setEditingTarget(null);
       }
@@ -393,14 +478,19 @@ export const SalesTargetsPage: React.FC = () => {
       history: [{ date: tenantToday, note: 'Target assigned', deltaAmount: 0 }],
     };
     const res = upsertSalesTarget(record, true, form.reason.trim() || 'Initial allocation');
-    if (res.ok) setCreateOpen(false);
+    if (res.ok) {
+      if (!isOwnOnlyScope) setActiveTab('targets');
+      if (periodFilter !== 'all' && periodFilter !== form.periodType) setPeriodFilter('all');
+      setStatusFilter('all');
+      setCreateOpen(false);
+    }
   };
 
   const handleConfirmReassign = (e: React.FormEvent) => {
     e.preventDefault();
     if (!reassignTarget || !reassignOwnerId || isClosedTarget(reassignTarget)) return;
     const meta = resolveOwnerMeta(reassignTarget.entityType, reassignOwnerId);
-    const nextStatus: SalesTargetStatus = isAdminActor ? 'Approved' : 'Pending Approval';
+    const nextStatus: SalesTargetStatus = canDirectApprove ? 'Approved' : 'Pending Approval';
     const res = upsertSalesTarget(
       {
         ...reassignTarget,
@@ -453,20 +543,37 @@ export const SalesTargetsPage: React.FC = () => {
       />
 
       {/* Sales Targets Sub-Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
-        <button
-          type="button"
-          onClick={() => setActiveTab('targets')}
-          className={cn(
-            'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors',
-            activeTab === 'targets'
-              ? 'bg-accent text-white'
-              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-          )}
-        >
-          <Target className="w-3.5 h-3.5" />
-          Targets & Allocation
-        </button>
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2 flex-wrap">
+        {(isSalesManagerScope || isOwnOnlyScope) && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('my_target')}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors',
+              activeTab === 'my_target'
+                ? 'bg-accent text-white'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            )}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            My Target
+          </button>
+        )}
+        {!isOwnOnlyScope && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('targets')}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors',
+              activeTab === 'targets'
+                ? 'bg-accent text-white'
+                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+            )}
+          >
+            <Target className="w-3.5 h-3.5" />
+            Targets & Allocation
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -485,7 +592,7 @@ export const SalesTargetsPage: React.FC = () => {
         </button>
       </div>
 
-      {activeTab === 'targets' ? (
+      {activeTab !== 'comparison' ? (
         <>
       {/* Non-Overlapping Summary KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -521,6 +628,80 @@ export const SalesTargetsPage: React.FC = () => {
         />
       </div>
 
+      {/* My Target Achievement Graph */}
+      {activeTab === 'my_target' &&
+        (() => {
+          const myChartRows = filtered
+            .filter((t) => !isClosedTarget(t) && (t.status ?? 'Approved') === 'Approved')
+            .map((t) => ({
+              label: `${t.periodType} · ${formatTargetPeriodLabel(t.periodType, t.periodLabel)}`,
+              target: t.targetAmount,
+              achieved: computeTargetAchieved(t, settings),
+            }));
+          if (myChartRows.length === 0) return null;
+          return (
+            <Card>
+              <CardHeader>
+                <div>
+                  <CardTitle>Target vs Achieved ({kpiPeriod})</CardTitle>
+                  <CardDescription>
+                    Your assigned target progress by{' '}
+                    {settings.basis === 'confirmed_orders'
+                      ? 'Confirmed Order Value'
+                      : settings.basis === 'invoiced_value'
+                      ? 'Invoiced Value'
+                      : 'Collected Payment Value'}
+                  </CardDescription>
+                </div>
+              </CardHeader>
+              <CardContent className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={myChartRows} margin={{ top: 10, right: 16, left: 8, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 12, fill: '#64748B' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tickFormatter={(val: number) => fmt(val)}
+                      width={84}
+                      tick={{ fontSize: 11, fill: '#64748B' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
+                      formatter={(value) => fmt(Number(value ?? 0))}
+                      contentStyle={{
+                        borderRadius: '10px',
+                        border: '1px solid #E2E8F0',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Bar
+                      dataKey="target"
+                      name="Target"
+                      fill="#CBD5E1"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={44}
+                    />
+                    <Bar
+                      dataKey="achieved"
+                      name="Achieved"
+                      fill={tenant.theme.accent}
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={44}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardContent>
+            </Card>
+          );
+        })()}
+
       {/* Filters */}
       <Card>
         <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -536,7 +717,7 @@ export const SalesTargetsPage: React.FC = () => {
             />
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            {targetScope !== 'own' && (
+            {activeTab === 'targets' && !isSalesManagerScope && targetScope !== 'own' && (
               <select
                 aria-label="Filter by Owner Type"
                 value={entityFilter}
@@ -547,21 +728,20 @@ export const SalesTargetsPage: React.FC = () => {
               >
                 <option value="all">All Types</option>
                 <option value="employee">Employees</option>
-                <option value="direct_reports">Direct Reports</option>
-                {targetScope !== 'direct_reports' && (
-                  <option value="store">Stores</option>
-                )}
+                <option value="direct_reports">Sales Managers</option>
+                <option value="store">Stores</option>
               </select>
             )}
             <select
               aria-label="Filter by Period"
               value={periodFilter}
-              onChange={(e) => setPeriodFilter(e.target.value as 'Monthly' | 'Daily' | 'all')}
+              onChange={(e) => setPeriodFilter(e.target.value as 'Monthly' | 'Daily' | 'Yearly' | 'all')}
               className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             >
+              <option value="all">All Periods</option>
+              <option value="Yearly">Yearly</option>
               <option value="Monthly">Monthly</option>
               <option value="Daily">Daily</option>
-              <option value="all">All Periods</option>
             </select>
             <select
               aria-label="Filter by Target Status"
@@ -570,10 +750,8 @@ export const SalesTargetsPage: React.FC = () => {
               className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             >
               <option value="all">All Statuses</option>
-              <option value="Approved">Approved</option>
-              <option value="Pending Approval">Pending Approval</option>
+              <option value="Approved">Active</option>
               <option value="Draft">Draft</option>
-              <option value="Rejected">Rejected</option>
               <option value="Closed">Closed</option>
             </select>
           </div>
@@ -592,28 +770,24 @@ export const SalesTargetsPage: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                   <th className="py-3 px-4">Target Owner</th>
-                  <th className="py-3 px-4">Type</th>
+                  {!isSalesManagerScope && !isOwnOnlyScope && (
+                    <th className="py-3 px-4">Type</th>
+                  )}
                   <th className="py-3 px-4">Period</th>
                   <th className="py-3 px-4 text-right">Target</th>
-                  <th className="py-3 px-4 text-right">Achieved</th>
-                  <th className="py-3 px-4 text-right">Remaining</th>
-                  <th className="py-3 px-4 min-w-[140px]">Progress</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((t) => {
-                  const achieved = computeTargetAchieved(t, settings);
-                  const remaining = Math.max(0, t.targetAmount - achieved);
-                  const pct = t.targetAmount > 0 ? Math.min(100, Math.round((achieved / t.targetAmount) * 100)) : 0;
                   const closed = isClosedTarget(t);
                   const effectiveStatus: SalesTargetStatus = closed
                     ? 'Closed'
                     : (t.status ?? 'Approved');
                   const typeLabel =
                     t.entityType === 'direct_reports'
-                      ? 'Direct Reports'
+                      ? 'Sales Manager'
                       : t.entityType === 'store'
                       ? 'Store'
                       : 'Employee';
@@ -621,43 +795,26 @@ export const SalesTargetsPage: React.FC = () => {
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
-                        {t.entityName}
+                        {formatTargetOwnerName(t.entityName)}
                       </td>
-                      <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
-                        {typeLabel}
-                      </td>
+                      {!isSalesManagerScope && !isOwnOnlyScope && (
+                        <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
+                          {typeLabel}
+                        </td>
+                      )}
                       <td className="py-3 px-4 whitespace-nowrap">
                         <span className="text-[13px] font-medium text-slate-800">{t.periodType}</span>
-                        <span className="ml-1.5 text-xs font-mono text-slate-500">{t.periodLabel}</span>
+                        <span className="mx-1.5 text-slate-400">·</span>
+                        <span className="text-[13px] text-slate-600">
+                          {formatTargetPeriodLabel(t.periodType, t.periodLabel)}
+                        </span>
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {fmt(t.targetAmount)}
                       </td>
-                      <td className="py-3 px-4 text-right tabular-nums font-bold text-accent-fg whitespace-nowrap">
-                        {fmt(achieved)}
-                      </td>
-                      <td className="py-3 px-4 text-right tabular-nums text-slate-600 whitespace-nowrap">
-                        {fmt(remaining)}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="font-bold tabular-nums text-slate-800">{pct}%</span>
-                          {settings.includeQuotations && (
-                            <span className="text-[11px] text-slate-400">
-                              Quotes: {fmt(t.quotationsValue)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-accent transition-all"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <StatusPill tone={targetStatusTone(effectiveStatus)} hideIcon>
-                          {effectiveStatus}
+                          {formatTargetStatusLabel(effectiveStatus)}
                         </StatusPill>
                       </td>
                       <td className="py-3 px-4 text-right">
@@ -719,15 +876,16 @@ export const SalesTargetsPage: React.FC = () => {
               const remaining = Math.max(0, t.targetAmount - achieved);
               const pct =
                 t.targetAmount > 0 ? Math.round((achieved / t.targetAmount) * 100) : 0;
+              const ownerName = formatTargetOwnerName(t.entityName);
               return {
                 id: t.id,
-                owner: t.entityName,
+                owner: ownerName,
                 shortName:
-                  t.entityName.length > 20
-                    ? `${t.entityName.slice(0, 18)}…`
-                    : t.entityName,
+                  ownerName.length > 20
+                    ? `${ownerName.slice(0, 18)}…`
+                    : ownerName,
                 entityType: t.entityType,
-                periodLabel: t.periodLabel,
+                periodLabel: formatTargetPeriodLabel(t.periodType, t.periodLabel),
                 target: t.targetAmount,
                 achieved,
                 remaining,
@@ -754,7 +912,7 @@ export const SalesTargetsPage: React.FC = () => {
                     >
                       <option value="all">All Types</option>
                       <option value="employee">Employees</option>
-                      <option value="direct_reports">Direct Reports</option>
+                      <option value="direct_reports">Sales Managers</option>
                       {targetScope !== 'direct_reports' && (
                         <option value="store">Stores</option>
                       )}
@@ -764,11 +922,12 @@ export const SalesTargetsPage: React.FC = () => {
                   <select
                     aria-label="Comparison Period"
                     value={compPeriod}
-                    onChange={(e) => setCompPeriod(e.target.value as 'Monthly' | 'Daily')}
+                    onChange={(e) => setCompPeriod(e.target.value as 'Monthly' | 'Daily' | 'Yearly')}
                     className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
                   >
                     <option value="Monthly">Monthly</option>
                     <option value="Daily">Daily</option>
+                    <option value="Yearly">Yearly</option>
                   </select>
 
                   <select
@@ -814,68 +973,6 @@ export const SalesTargetsPage: React.FC = () => {
                 />
               </div>
 
-              {/* Target vs Achieved Chart */}
-              {compRows.length > 0 && (
-                <Card>
-                  <CardHeader>
-                    <div>
-                      <CardTitle>Target vs Achieved ({compPeriod})</CardTitle>
-                      <CardDescription>
-                        Active approved targets compared by{' '}
-                        {compBasis === 'confirmed_orders'
-                          ? 'Confirmed Order Value'
-                          : compBasis === 'invoiced_value'
-                          ? 'Invoiced Value'
-                          : 'Collected Payment Value'}
-                      </CardDescription>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="h-72">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={compRows} margin={{ top: 10, right: 16, left: 8, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                        <XAxis
-                          dataKey="shortName"
-                          tick={{ fontSize: 12, fill: '#64748B' }}
-                          axisLine={false}
-                          tickLine={false}
-                        />
-                        <YAxis
-                          tickFormatter={(val: number) => fmt(val)}
-                          width={84}
-                          tick={{ fontSize: 11, fill: '#64748B' }}
-                          axisLine={false}
-                          tickLine={false}
-                        />
-                        <Tooltip
-                          formatter={(value) => fmt(Number(value ?? 0))}
-                          contentStyle={{
-                            borderRadius: '10px',
-                            border: '1px solid #E2E8F0',
-                            fontSize: '12px',
-                          }}
-                        />
-                        <Legend wrapperStyle={{ fontSize: '12px' }} />
-                        <Bar
-                          dataKey="target"
-                          name="Target"
-                          fill="#CBD5E1"
-                          radius={[6, 6, 0, 0]}
-                          maxBarSize={44}
-                        />
-                        <Bar
-                          dataKey="achieved"
-                          name="Achieved"
-                          fill={tenant.theme.accent}
-                          radius={[6, 6, 0, 0]}
-                          maxBarSize={44}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </CardContent>
-                </Card>
-              )}
-
               {/* Comparison Leaderboard Table */}
               <Card className="overflow-hidden">
                 {compRows.length === 0 ? (
@@ -912,12 +1009,12 @@ export const SalesTargetsPage: React.FC = () => {
                             </td>
                             <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
                               {row.entityType === 'direct_reports'
-                                ? 'Direct Reports'
+                                ? 'Sales Manager'
                                 : row.entityType === 'store'
                                 ? 'Store'
                                 : 'Employee'}
                             </td>
-                            <td className="py-3 px-4 text-xs font-mono text-slate-600 whitespace-nowrap">
+                            <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
                               {row.periodLabel}
                             </td>
                             <td className="py-3 px-4 text-right tabular-nums text-slate-800 whitespace-nowrap">
@@ -958,16 +1055,23 @@ export const SalesTargetsPage: React.FC = () => {
       <Drawer
         open={Boolean(historyTarget)}
         onClose={() => setHistoryTarget(null)}
-        title={historyTarget?.entityName ?? ''}
-        subtitle={historyTarget ? `${historyTarget.periodType} Target (${historyTarget.periodLabel})` : undefined}
+        title={historyTarget ? formatTargetOwnerName(historyTarget.entityName) : ''}
+        subtitle={
+          historyTarget
+            ? `${historyTarget.periodType} Target · ${formatTargetPeriodLabel(
+                historyTarget.periodType,
+                historyTarget.periodLabel
+              )}`
+            : undefined
+        }
       >
         {historyTarget && (
           <div className="space-y-4 text-sm">
             <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-1.5 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-semibold text-slate-700">Approval Status</span>
+                <span className="font-semibold text-slate-700">Status</span>
                 <StatusPill tone={targetStatusTone(isClosedTarget(historyTarget) ? 'Closed' : (historyTarget.status ?? 'Approved'))}>
-                  {isClosedTarget(historyTarget) ? 'Closed' : (historyTarget.status ?? 'Approved')}
+                  {formatTargetStatusLabel(isClosedTarget(historyTarget) ? 'Closed' : (historyTarget.status ?? 'Approved'))}
                 </StatusPill>
               </div>
               {historyTarget.effectiveFrom && historyTarget.effectiveTo && (
@@ -1052,73 +1156,39 @@ export const SalesTargetsPage: React.FC = () => {
 
             {(() => {
               const closed = isClosedTarget(historyTarget);
-              const effectiveStatus: SalesTargetStatus = closed
-                ? 'Closed'
-                : (historyTarget.status ?? 'Approved');
-              const showApprove =
-                canApprove &&
-                effectiveStatus === 'Pending Approval' &&
-                historyTarget.lastModifiedById !== user.id;
               const isOwnManagerTarget =
                 user.roleCategory === 'sales_manager' &&
                 historyTarget.entityType === 'direct_reports' &&
                 historyTarget.entityId === user.id;
               const canManageRow = canEdit && !closed && !isOwnManagerTarget;
 
-              if (!showApprove && !canManageRow) return null;
+              if (!canManageRow) return null;
 
               return (
                 <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 flex-wrap">
-                  {showApprove && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          approveSalesTarget(historyTarget.id, 'Rejected', 'Rejected by admin');
-                          setHistoryTarget(null);
-                        }}
-                      >
-                        <X className="w-3.5 h-3.5 text-rose-600" /> Reject
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          approveSalesTarget(historyTarget.id, 'Approved', 'Approved by admin');
-                          setHistoryTarget(null);
-                        }}
-                      >
-                        <Check className="w-3.5 h-3.5" /> Approve
-                      </Button>
-                    </>
-                  )}
-                  {canManageRow && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          const target = historyTarget;
-                          setHistoryTarget(null);
-                          setReassignTarget(target);
-                          setReassignOwnerId(target.entityId);
-                          setReassignReason('');
-                        }}
-                      >
-                        <UserCheck className="w-3.5 h-3.5" /> Reassign
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          const target = historyTarget;
-                          setHistoryTarget(null);
-                          openEdit(target);
-                        }}
-                      >
-                        <Edit3 className="w-3.5 h-3.5" /> Edit Target
-                      </Button>
-                    </>
-                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      const target = historyTarget;
+                      setHistoryTarget(null);
+                      setReassignTarget(target);
+                      setReassignOwnerId(target.entityId);
+                      setReassignReason('');
+                    }}
+                  >
+                    <UserCheck className="w-3.5 h-3.5" /> Reassign
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const target = historyTarget;
+                      setHistoryTarget(null);
+                      openEdit(target);
+                    }}
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> Edit Target
+                  </Button>
                 </div>
               );
             })()}
@@ -1204,7 +1274,7 @@ export const SalesTargetsPage: React.FC = () => {
                 }))
               : eligibleEmployees.map((e) => ({
                   value: e.id,
-                  label: form.entityType === 'direct_reports' ? `${e.name} — Direct Reports` : e.name,
+                  label: e.name,
                   sublabel: [e.designation, branchNameOf(e.branchId)].filter(Boolean).join(' • '),
                 }));
           const duplicateTarget = !editingTarget
@@ -1243,8 +1313,8 @@ export const SalesTargetsPage: React.FC = () => {
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white disabled:bg-slate-50"
                 >
                   {targetScope !== 'store' && <option value="employee">Employee</option>}
-                  {(isAdminActor || targetScope === 'direct_reports') && (
-                    <option value="direct_reports">Direct Reports</option>
+                  {isAdminActor && (
+                    <option value="direct_reports">Sales Manager</option>
                   )}
                   {(isAdminActor || targetScope === 'store') && (
                     <option value="store">Store</option>
@@ -1296,10 +1366,14 @@ export const SalesTargetsPage: React.FC = () => {
                   <select
                     value={form.periodType}
                     onChange={(e) => {
-                      const pt = e.target.value as 'Daily' | 'Monthly';
+                      const pt = e.target.value as 'Daily' | 'Monthly' | 'Yearly';
                       const synced = syncPeriodDates(
                         pt,
-                        pt === 'Daily' ? tenantToday : tenantToday.slice(0, 7)
+                        pt === 'Daily'
+                          ? tenantToday
+                          : pt === 'Yearly'
+                          ? tenantToday.slice(0, 4)
+                          : tenantToday.slice(0, 7)
                       );
                       setForm({
                         ...form,
@@ -1311,14 +1385,27 @@ export const SalesTargetsPage: React.FC = () => {
                   >
                     <option value="Monthly">Monthly</option>
                     <option value="Daily">Daily</option>
+                    <option value="Yearly">Yearly</option>
                   </select>
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    {form.periodType === 'Daily' ? 'Target Date' : 'Target Month'}
+                    {form.periodType === 'Daily'
+                      ? 'Target Date'
+                      : form.periodType === 'Yearly'
+                      ? 'Target Year'
+                      : 'Target Month'}
                   </label>
                   <input
-                    type={form.periodType === 'Daily' ? 'date' : 'month'}
+                    type={
+                      form.periodType === 'Daily'
+                        ? 'date'
+                        : form.periodType === 'Yearly'
+                        ? 'number'
+                        : 'month'
+                    }
+                    min={form.periodType === 'Yearly' ? 2020 : undefined}
+                    max={form.periodType === 'Yearly' ? 2099 : undefined}
                     required
                     value={form.periodLabel}
                     onChange={(e) => {
@@ -1406,7 +1493,9 @@ export const SalesTargetsPage: React.FC = () => {
                     ? 'Save Draft'
                     : isAdminActor
                       ? 'Save & Approve'
-                      : 'Submit for Approval'}
+                      : canDirectApprove
+                        ? 'Save Target'
+                        : 'Submit for Approval'}
                 </Button>
               </ModalActions>
             </form>

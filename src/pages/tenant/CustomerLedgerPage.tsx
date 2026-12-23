@@ -22,7 +22,7 @@ export const CustomerLedgerPage: React.FC = () => {
   const addToast = useAppStore((s) => s.addToast);
   const { tenant, can, canSeeSensitive } = usePermissions();
 
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(customers[0]?.id ?? 'all');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('all');
 
   const filteredWithRunningBalance = useMemo(() => {
     const base =
@@ -131,8 +131,10 @@ export const CustomerLedgerPage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Date & Customer</th>
-                  <th className="py-3 px-4">Type & Reference</th>
+                  <th className="py-3 px-4">Date</th>
+                  <th className="py-3 px-4">Customer</th>
+                  <th className="py-3 px-4">Type</th>
+                  <th className="py-3 px-4">Reference</th>
                   <th className="py-3 px-4">Particulars</th>
                   <th className="py-3 px-4 text-right">Debit</th>
                   <th className="py-3 px-4 text-right">Credit</th>
@@ -142,22 +144,28 @@ export const CustomerLedgerPage: React.FC = () => {
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredWithRunningBalance.map((e) => (
                   <tr key={e.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4">
-                      <p className="font-mono text-slate-600">{e.date}</p>
-                      <p className="font-semibold text-slate-900">{e.customerName}</p>
+                    <td className="py-3 px-4 font-mono text-[13px] text-slate-600 whitespace-nowrap">
+                      {e.date}
                     </td>
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
+                      {e.customerName}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
                       <StatusPill tone={e.type === 'Payment' ? 'success' : 'info'} hideIcon>{e.type}</StatusPill>
-                      <p className="font-mono text-[11px] text-slate-600 mt-1">{e.reference}</p>
                     </td>
-                    <td className="py-3 px-4 text-slate-600">{e.notes}</td>
-                    <td className="py-3 px-4 text-right tabular-nums font-medium text-slate-900">
+                    <td className="py-3 px-4 font-mono text-[13px] text-slate-700 whitespace-nowrap">
+                      {e.reference}
+                    </td>
+                    <td className="py-3 px-4 text-[13px] text-slate-600 max-w-[260px] truncate" title={e.notes}>
+                      {e.notes}
+                    </td>
+                    <td className="py-3 px-4 text-right tabular-nums font-medium text-slate-900 whitespace-nowrap">
                       {e.debit > 0 ? fmt(e.debit) : '—'}
                     </td>
-                    <td className="py-3 px-4 text-right tabular-nums font-medium text-emerald-700">
+                    <td className="py-3 px-4 text-right tabular-nums font-medium text-emerald-700 whitespace-nowrap">
                       {e.credit > 0 ? fmt(e.credit) : '—'}
                     </td>
-                    <td className="py-3 px-4 text-right tabular-nums font-bold text-slate-900">
+                    <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                       {fmt(e.runningBalance)}
                     </td>
                   </tr>
