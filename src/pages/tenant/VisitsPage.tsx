@@ -704,17 +704,12 @@ export const VisitsPage: React.FC = () => {
       )}
 
       {/* Summary KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard
           label="Today's Visits"
           value={filteredVisits.filter((v) => v.plannedDate === CRM_TODAY_DATE).length}
           subtitle={`${filteredVisits.length} total in scope (${visitScope ?? 'own'})`}
           icon={<MapPin className="w-4 h-4" />}
-        />
-        <StatCard
-          label="Planned"
-          value={filteredVisits.filter((v) => getEffectiveStatus(v) === 'Planned').length}
-          icon={<CalendarClock className="w-4 h-4" />}
         />
         <StatCard
           label="In Progress"

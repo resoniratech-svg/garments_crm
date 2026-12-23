@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Edit3,
+  Eye,
   History,
   Info,
   Lock,
@@ -86,6 +87,7 @@ export const SalesTargetsPage: React.FC = () => {
   const [compPeriod, setCompPeriod] = useState<'Monthly' | 'Daily'>('Monthly');
   const [compBasis, setCompBasis] = useState<TargetBasis>(settings.basis);
   const [historyTarget, setHistoryTarget] = useState<SalesTargetRecord | null>(null);
+  const [basisSettingsOpen, setBasisSettingsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingTarget, setEditingTarget] = useState<SalesTargetRecord | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -428,17 +430,25 @@ export const SalesTargetsPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         breadcrumbs={[{ label: tenant.name, to: '/dashboard' }, { label: 'Sales Management' }, { label: 'Sales Targets' }]}
-        title="Sales Targets & Achievement Basis"
+        title="Sales Targets"
         description="Track daily and monthly sales targets across employees, teams, and stores."
         badge={<StatusPill tone="accent">{overallPct}% {kpiPeriod}</StatusPill>}
         onNavigate={(to) => navigate(to)}
         actions={
-          canCreate && (
-            <Button size="sm" onClick={openCreate}>
-              <Plus className="w-3.5 h-3.5" />
-              Set Target
-            </Button>
-          )
+          <div className="flex items-center gap-2 flex-wrap">
+            {canConfigure && (
+              <Button size="sm" variant="outline" onClick={() => setBasisSettingsOpen(true)}>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Target Basis Settings
+              </Button>
+            )}
+            {canCreate && (
+              <Button size="sm" onClick={openCreate}>
+                <Plus className="w-3.5 h-3.5" />
+                Set Target
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -477,72 +487,6 @@ export const SalesTargetsPage: React.FC = () => {
 
       {activeTab === 'targets' ? (
         <>
-
-      {/* Configurable Target Basis Panel */}
-      <Card>
-        <CardHeader>
-          <div className="flex items-center gap-2.5">
-            <SlidersHorizontal className="w-4 h-4 text-accent" />
-            <div>
-              <CardTitle>Configurable Achievement Basis</CardTitle>
-              <CardDescription>
-                Choose which commercial milestone counts toward target achievement. Quotations are excluded by default.
-              </CardDescription>
-            </div>
-          </div>
-          {!canConfigure && <StatusPill tone="locked">Read-Only</StatusPill>}
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {basisOptions.map((opt) => {
-              const selected = settings.basis === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  disabled={!canConfigure}
-                  onClick={() => updateTargetSettings({ ...settings, basis: opt.key })}
-                  className={cn(
-                    'p-3.5 rounded-xl border text-left transition-all',
-                    selected
-                      ? 'bg-accent-soft/60 border-accent-border ring-1 ring-accent'
-                      : 'bg-white border-slate-200 hover:bg-slate-50',
-                    !canConfigure && 'opacity-75 cursor-not-allowed'
-                  )}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900">{opt.label}</span>
-                    {selected && <CheckCircle2 className="w-4 h-4 text-accent shrink-0" />}
-                  </div>
-                  <p className="text-[13px] text-slate-600 mt-1">{opt.desc}</p>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 text-xs">
-            <div className="flex items-center gap-2 text-slate-600">
-              <Info className="w-4 h-4 text-accent shrink-0" />
-              <span>
-                <strong>Business Rule:</strong> Quotations do not count as achieved sales by default.
-              </span>
-            </div>
-            <label className="inline-flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
-              <input
-                type="checkbox"
-                disabled={!canConfigure}
-                checked={settings.includeQuotations}
-                onChange={(e) =>
-                  updateTargetSettings({ ...settings, includeQuotations: e.target.checked })
-                }
-                className="rounded border-slate-300 text-accent"
-              />
-              Include accepted quotations in achievement
-            </label>
-          </div>
-        </CardContent>
-      </Card>
-
       {/* Non-Overlapping Summary KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard
@@ -578,67 +522,63 @@ export const SalesTargetsPage: React.FC = () => {
       </div>
 
       {/* Filters */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {(['all', 'employee', 'direct_reports', 'store'] as const).map((et) => (
-            <button
-              key={et}
-              type="button"
-              onClick={() => setEntityFilter(et)}
-              className={cn(
-                'px-3 py-1.5 rounded-lg text-xs font-medium border capitalize',
-                entityFilter === et
-                  ? 'bg-accent text-white border-accent'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-              )}
-            >
-              {et === 'all' ? 'All Targets' : et === 'direct_reports' ? 'Direct Reports' : `${et}s`}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+      <Card>
+        <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search owner or period..."
-              className="h-8 pl-8 pr-3 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 w-44 focus:outline-none focus:ring-1 focus:ring-accent"
+              aria-label="Search sales targets"
+              className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             />
           </div>
-          <select
-            aria-label="Filter by Target Status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | SalesTargetStatus)}
-            className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700"
-          >
-            <option value="all">All Statuses</option>
-            <option value="Approved">Approved</option>
-            <option value="Pending Approval">Pending Approval</option>
-            <option value="Draft">Draft</option>
-            <option value="Rejected">Rejected</option>
-            <option value="Closed">Closed</option>
-          </select>
-          <div className="flex items-center gap-1.5">
-            {(['Monthly', 'Daily', 'all'] as const).map((pt) => (
-              <button
-                key={pt}
-                type="button"
-                onClick={() => setPeriodFilter(pt)}
-                className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-medium border',
-                  periodFilter === pt
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                )}
+          <div className="flex items-center gap-2 flex-wrap">
+            {targetScope !== 'own' && (
+              <select
+                aria-label="Filter by Owner Type"
+                value={entityFilter}
+                onChange={(e) =>
+                  setEntityFilter(e.target.value as 'all' | 'employee' | 'direct_reports' | 'store')
+                }
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
               >
-                {pt === 'all' ? 'All Periods' : pt}
-              </button>
-            ))}
+                <option value="all">All Types</option>
+                <option value="employee">Employees</option>
+                <option value="direct_reports">Direct Reports</option>
+                {targetScope !== 'direct_reports' && (
+                  <option value="store">Stores</option>
+                )}
+              </select>
+            )}
+            <select
+              aria-label="Filter by Period"
+              value={periodFilter}
+              onChange={(e) => setPeriodFilter(e.target.value as 'Monthly' | 'Daily' | 'all')}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="Monthly">Monthly</option>
+              <option value="Daily">Daily</option>
+              <option value="all">All Periods</option>
+            </select>
+            <select
+              aria-label="Filter by Target Status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as 'all' | SalesTargetStatus)}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All Statuses</option>
+              <option value="Approved">Approved</option>
+              <option value="Pending Approval">Pending Approval</option>
+              <option value="Draft">Draft</option>
+              <option value="Rejected">Rejected</option>
+              <option value="Closed">Closed</option>
+            </select>
           </div>
-        </div>
-      </div>
+        </CardContent>
+      </Card>
 
       {/* Targets Table */}
       <Card className="overflow-hidden">
@@ -652,11 +592,13 @@ export const SalesTargetsPage: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                   <th className="py-3 px-4">Target Owner</th>
-                  <th className="py-3 px-4">Period & Status</th>
+                  <th className="py-3 px-4">Type</th>
+                  <th className="py-3 px-4">Period</th>
                   <th className="py-3 px-4 text-right">Target</th>
                   <th className="py-3 px-4 text-right">Achieved</th>
                   <th className="py-3 px-4 text-right">Remaining</th>
-                  <th className="py-3 px-4 min-w-[150px]">Progress</th>
+                  <th className="py-3 px-4 min-w-[140px]">Progress</th>
+                  <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -669,45 +611,42 @@ export const SalesTargetsPage: React.FC = () => {
                   const effectiveStatus: SalesTargetStatus = closed
                     ? 'Closed'
                     : (t.status ?? 'Approved');
-                  const showApprove =
-                    canApprove &&
-                    effectiveStatus === 'Pending Approval' &&
-                    t.lastModifiedById !== user.id;
+                  const typeLabel =
+                    t.entityType === 'direct_reports'
+                      ? 'Direct Reports'
+                      : t.entityType === 'store'
+                      ? 'Store'
+                      : 'Employee';
 
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <p className="font-semibold text-slate-900">{t.entityName}</p>
-                        <StatusPill tone="neutral" hideIcon className="mt-1">
-                          {t.entityType === 'direct_reports'
-                            ? 'Direct Reports'
-                            : t.entityType === 'store'
-                            ? 'Store'
-                            : 'Employee'}
-                        </StatusPill>
+                      <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                        {t.entityName}
                       </td>
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-slate-800">{t.periodType}</p>
-                        <p className="text-[11px] font-mono text-slate-500">{t.periodLabel}</p>
-                        <StatusPill tone={targetStatusTone(effectiveStatus)} hideIcon className="mt-1">
-                          {effectiveStatus}
-                        </StatusPill>
+                      <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
+                        {typeLabel}
                       </td>
-                      <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="text-[13px] font-medium text-slate-800">{t.periodType}</span>
+                        <span className="ml-1.5 text-xs font-mono text-slate-500">{t.periodLabel}</span>
+                      </td>
+                      <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {fmt(t.targetAmount)}
                       </td>
-                      <td className="py-3 px-4 text-right tabular-nums font-bold text-accent-fg">
+                      <td className="py-3 px-4 text-right tabular-nums font-bold text-accent-fg whitespace-nowrap">
                         {fmt(achieved)}
                       </td>
-                      <td className="py-3 px-4 text-right tabular-nums text-slate-600">
+                      <td className="py-3 px-4 text-right tabular-nums text-slate-600 whitespace-nowrap">
                         {fmt(remaining)}
                       </td>
                       <td className="py-3 px-4">
                         <div className="flex items-center justify-between mb-1">
                           <span className="font-bold tabular-nums text-slate-800">{pct}%</span>
-                          <span className="text-[10px] text-slate-400">
-                            Quotes: {fmt(t.quotationsValue)}
-                          </span>
+                          {settings.includeQuotations && (
+                            <span className="text-[11px] text-slate-400">
+                              Quotes: {fmt(t.quotationsValue)}
+                            </span>
+                          )}
                         </div>
                         <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
                           <div
@@ -716,49 +655,21 @@ export const SalesTargetsPage: React.FC = () => {
                           />
                         </div>
                       </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <StatusPill tone={targetStatusTone(effectiveStatus)} hideIcon>
+                          {effectiveStatus}
+                        </StatusPill>
+                      </td>
                       <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center justify-end gap-1 flex-wrap">
-                          {showApprove && (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => approveSalesTarget(t.id, 'Approved', 'Approved by admin')}
-                              >
-                                <Check className="w-3 h-3 text-emerald-600" /> Approve
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => approveSalesTarget(t.id, 'Rejected', 'Rejected by admin')}
-                              >
-                                <X className="w-3 h-3 text-rose-600" /> Reject
-                              </Button>
-                            </>
-                          )}
-                          {canEdit && !closed && (
-                            <>
-                              <Button variant="ghost" size="sm" onClick={() => openEdit(t)}>
-                                <Edit3 className="w-3.5 h-3.5" /> Edit
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => {
-                                  setReassignTarget(t);
-                                  setReassignOwnerId(t.entityId);
-                                  setReassignReason('');
-                                }}
-                              >
-                                <UserCheck className="w-3.5 h-3.5" /> Reassign
-                              </Button>
-                            </>
-                          )}
-                          <Button variant="ghost" size="sm" onClick={() => setHistoryTarget(t)}>
-                            <History className="w-3.5 h-3.5" />
-                            Details
-                          </Button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setHistoryTarget(t)}
+                          title="View Target Details"
+                          aria-label={`View target details for ${t.entityName}`}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
                       </td>
                     </tr>
                   );
@@ -829,64 +740,52 @@ export const SalesTargetsPage: React.FC = () => {
             <div className="space-y-5">
               {/* Comparison Filters */}
               <Card>
-                <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {(['all', 'employee', 'direct_reports', 'store'] as const).map((et) => (
-                      <button
-                        key={et}
-                        type="button"
-                        onClick={() => setCompEntityFilter(et)}
-                        className={cn(
-                          'px-3 py-1.5 rounded-lg text-xs font-medium border capitalize',
-                          compEntityFilter === et
-                            ? 'bg-accent text-white border-accent'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        )}
-                      >
-                        {et === 'all'
-                          ? 'All Scoped'
-                          : et === 'direct_reports'
-                          ? 'Direct Reports / Managers'
-                          : `${et}s`}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <div className="flex items-center gap-1">
-                      {(['Monthly', 'Daily'] as const).map((pt) => (
-                        <button
-                          key={pt}
-                          type="button"
-                          onClick={() => setCompPeriod(pt)}
-                          className={cn(
-                            'px-3 py-1.5 rounded-lg text-xs font-medium border',
-                            compPeriod === pt
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                          )}
-                        >
-                          {pt}
-                        </button>
-                      ))}
-                    </div>
-
+                <CardContent className="p-4 flex flex-wrap items-center justify-end gap-2">
+                  {targetScope !== 'own' && (
                     <select
-                      aria-label="Comparison Achievement Basis"
-                      value={compBasis}
-                      onChange={(e) => setCompBasis(e.target.value as TargetBasis)}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                      aria-label="Comparison Owner Type"
+                      value={compEntityFilter}
+                      onChange={(e) =>
+                        setCompEntityFilter(
+                          e.target.value as 'all' | 'employee' | 'direct_reports' | 'store'
+                        )
+                      }
+                      className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
                     >
-                      <option value="confirmed_orders">Confirmed Order Value</option>
-                      <option value="invoiced_value">Invoiced Value</option>
-                      <option value="collected_payments">Collected Payment Value</option>
+                      <option value="all">All Types</option>
+                      <option value="employee">Employees</option>
+                      <option value="direct_reports">Direct Reports</option>
+                      {targetScope !== 'direct_reports' && (
+                        <option value="store">Stores</option>
+                      )}
                     </select>
-                  </div>
+                  )}
+
+                  <select
+                    aria-label="Comparison Period"
+                    value={compPeriod}
+                    onChange={(e) => setCompPeriod(e.target.value as 'Monthly' | 'Daily')}
+                    className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+                  >
+                    <option value="Monthly">Monthly</option>
+                    <option value="Daily">Daily</option>
+                  </select>
+
+                  <select
+                    aria-label="Comparison Achievement Basis"
+                    value={compBasis}
+                    onChange={(e) => setCompBasis(e.target.value as TargetBasis)}
+                    className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+                  >
+                    <option value="confirmed_orders">Confirmed Order Value</option>
+                    <option value="invoiced_value">Invoiced Value</option>
+                    <option value="collected_payments">Collected Payment Value</option>
+                  </select>
                 </CardContent>
               </Card>
 
               {/* Comparison Summary KPIs */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <StatCard
                   label={`${compPeriod} Target`}
                   value={fmt(compSummary.totalTarget)}
@@ -913,12 +812,6 @@ export const SalesTargetsPage: React.FC = () => {
                   subtitle="Gap to active goal"
                   icon={<History className="w-4 h-4" />}
                 />
-                <StatCard
-                  label="Achievement %"
-                  value={`${compOverallPct}%`}
-                  subtitle={compEntityFilter === 'all' ? 'Non-overlapping rollup' : `${compEntityFilter.replace('_', ' ')} scope`}
-                  icon={<BarChart3 className="w-4 h-4" />}
-                />
               </div>
 
               {/* Target vs Achieved Chart */}
@@ -939,7 +832,7 @@ export const SalesTargetsPage: React.FC = () => {
                   </CardHeader>
                   <CardContent className="h-72">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={compRows} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                      <BarChart data={compRows} margin={{ top: 10, right: 16, left: 8, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                         <XAxis
                           dataKey="shortName"
@@ -948,7 +841,9 @@ export const SalesTargetsPage: React.FC = () => {
                           tickLine={false}
                         />
                         <YAxis
-                          tick={{ fontSize: 12, fill: '#64748B' }}
+                          tickFormatter={(val: number) => fmt(val)}
+                          width={84}
+                          tick={{ fontSize: 11, fill: '#64748B' }}
                           axisLine={false}
                           tickLine={false}
                         />
@@ -961,12 +856,19 @@ export const SalesTargetsPage: React.FC = () => {
                           }}
                         />
                         <Legend wrapperStyle={{ fontSize: '12px' }} />
-                        <Bar dataKey="target" name="Target" fill="#CBD5E1" radius={[6, 6, 0, 0]} />
+                        <Bar
+                          dataKey="target"
+                          name="Target"
+                          fill="#CBD5E1"
+                          radius={[6, 6, 0, 0]}
+                          maxBarSize={44}
+                        />
                         <Bar
                           dataKey="achieved"
                           name="Achieved"
                           fill={tenant.theme.accent}
                           radius={[6, 6, 0, 0]}
+                          maxBarSize={44}
                         />
                       </BarChart>
                     </ResponsiveContainer>
@@ -991,38 +893,40 @@ export const SalesTargetsPage: React.FC = () => {
                         <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                           <th className="py-3 px-4">Rank</th>
                           <th className="py-3 px-4">Owner</th>
-                          <th className="py-3 px-4">Scope Type</th>
+                          <th className="py-3 px-4">Type</th>
                           <th className="py-3 px-4">Period</th>
                           <th className="py-3 px-4 text-right">Target</th>
                           <th className="py-3 px-4 text-right">Achieved</th>
                           <th className="py-3 px-4 text-right">Remaining</th>
-                          <th className="py-3 px-4 min-w-[160px]">Achievement %</th>
+                          <th className="py-3 px-4 min-w-[160px]">Progress</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-sm">
                         {compRows.map((row, idx) => (
                           <tr key={row.id} className="hover:bg-slate-50/70">
-                            <td className="py-3 px-4 font-mono text-xs font-bold text-slate-500">
+                            <td className="py-3 px-4 font-mono text-xs font-bold text-slate-500 whitespace-nowrap">
                               #{idx + 1}
                             </td>
-                            <td className="py-3 px-4 font-semibold text-slate-900">{row.owner}</td>
-                            <td className="py-3 px-4">
-                              <StatusPill tone="neutral">
-                                {row.entityType === 'direct_reports'
-                                  ? 'Direct Reports'
-                                  : row.entityType === 'store'
-                                  ? 'Store'
-                                  : 'Employee'}
-                              </StatusPill>
+                            <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                              {row.owner}
                             </td>
-                            <td className="py-3 px-4 text-xs text-slate-600">{row.periodLabel}</td>
-                            <td className="py-3 px-4 text-right tabular-nums text-slate-800">
+                            <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
+                              {row.entityType === 'direct_reports'
+                                ? 'Direct Reports'
+                                : row.entityType === 'store'
+                                ? 'Store'
+                                : 'Employee'}
+                            </td>
+                            <td className="py-3 px-4 text-xs font-mono text-slate-600 whitespace-nowrap">
+                              {row.periodLabel}
+                            </td>
+                            <td className="py-3 px-4 text-right tabular-nums text-slate-800 whitespace-nowrap">
                               {fmt(row.target)}
                             </td>
-                            <td className="py-3 px-4 text-right tabular-nums font-bold text-accent-fg">
+                            <td className="py-3 px-4 text-right tabular-nums font-bold text-accent-fg whitespace-nowrap">
                               {fmt(row.achieved)}
                             </td>
-                            <td className="py-3 px-4 text-right tabular-nums text-slate-600">
+                            <td className="py-3 px-4 text-right tabular-nums text-slate-600 whitespace-nowrap">
                               {fmt(row.remaining)}
                             </td>
                             <td className="py-3 px-4">
@@ -1145,8 +1049,137 @@ export const SalesTargetsPage: React.FC = () => {
                 ))
               )}
             </div>
+
+            {(() => {
+              const closed = isClosedTarget(historyTarget);
+              const effectiveStatus: SalesTargetStatus = closed
+                ? 'Closed'
+                : (historyTarget.status ?? 'Approved');
+              const showApprove =
+                canApprove &&
+                effectiveStatus === 'Pending Approval' &&
+                historyTarget.lastModifiedById !== user.id;
+              const isOwnManagerTarget =
+                user.roleCategory === 'sales_manager' &&
+                historyTarget.entityType === 'direct_reports' &&
+                historyTarget.entityId === user.id;
+              const canManageRow = canEdit && !closed && !isOwnManagerTarget;
+
+              if (!showApprove && !canManageRow) return null;
+
+              return (
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 flex-wrap">
+                  {showApprove && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          approveSalesTarget(historyTarget.id, 'Rejected', 'Rejected by admin');
+                          setHistoryTarget(null);
+                        }}
+                      >
+                        <X className="w-3.5 h-3.5 text-rose-600" /> Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          approveSalesTarget(historyTarget.id, 'Approved', 'Approved by admin');
+                          setHistoryTarget(null);
+                        }}
+                      >
+                        <Check className="w-3.5 h-3.5" /> Approve
+                      </Button>
+                    </>
+                  )}
+                  {canManageRow && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const target = historyTarget;
+                          setHistoryTarget(null);
+                          setReassignTarget(target);
+                          setReassignOwnerId(target.entityId);
+                          setReassignReason('');
+                        }}
+                      >
+                        <UserCheck className="w-3.5 h-3.5" /> Reassign
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          const target = historyTarget;
+                          setHistoryTarget(null);
+                          openEdit(target);
+                        }}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Edit Target
+                      </Button>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
+      </Drawer>
+
+      {/* Target Basis Settings Modal (Admin / Super Admin) */}
+      <Drawer
+        open={basisSettingsOpen && canConfigure}
+        onClose={() => setBasisSettingsOpen(false)}
+        title="Configurable Achievement Basis"
+        subtitle="Choose which commercial milestone counts toward target achievement"
+        size="md"
+      >
+        <div className="space-y-4 text-sm">
+          <div className="space-y-2.5">
+            {basisOptions.map((opt) => {
+              const selected = settings.basis === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => updateTargetSettings({ ...settings, basis: opt.key })}
+                  className={cn(
+                    'w-full p-3.5 rounded-xl border text-left transition-all',
+                    selected
+                      ? 'bg-accent-soft/60 border-accent-border ring-1 ring-accent'
+                      : 'bg-white border-slate-200 hover:bg-slate-50'
+                  )}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900">{opt.label}</span>
+                    {selected && <CheckCircle2 className="w-4 h-4 text-accent shrink-0" />}
+                  </div>
+                  <p className="text-[13px] text-slate-600 mt-1">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
+            <div className="flex items-center gap-2 text-slate-600">
+              <Info className="w-4 h-4 text-accent shrink-0" />
+              <span>
+                <strong>Business Rule:</strong> Quotations do not count as achieved sales by default.
+              </span>
+            </div>
+            <label className="inline-flex items-center gap-2 font-medium text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.includeQuotations}
+                onChange={(e) =>
+                  updateTargetSettings({ ...settings, includeQuotations: e.target.checked })
+                }
+                className="rounded border-slate-300 text-accent"
+              />
+              Include accepted quotations in achievement
+            </label>
+          </div>
+        </div>
       </Drawer>
 
       {/* Set / Edit Sales Target Drawer */}

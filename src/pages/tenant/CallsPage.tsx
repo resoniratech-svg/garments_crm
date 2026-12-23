@@ -151,33 +151,21 @@ export const CallsPage: React.FC = () => {
         <StatCard
           label="Total Calls Logged"
           value={callMetrics.total}
-          delta={dateFilter ? dateFilter : 'All Dates'}
-          deltaTone="neutral"
-          subtitle="Filtered communication logs"
           icon={<PhoneCall className="w-4 h-4" />}
         />
         <StatCard
           label="Connected Calls"
           value={callMetrics.connected}
-          delta={`${callMetrics.connectRate}% Connect Rate`}
-          deltaTone={callMetrics.connectRate >= 50 ? 'positive' : 'neutral'}
-          subtitle="Successful prospect & client conversations"
           icon={<PhoneIncoming className="w-4 h-4" />}
         />
         <StatCard
           label="Not Connected / Missed"
           value={callMetrics.missed}
-          delta="Retry via Leads or Customers"
-          deltaTone={callMetrics.missed > 0 ? 'warning' : 'neutral'}
-          subtitle="Not connected, unreachable, or busy"
           icon={<PhoneMissed className="w-4 h-4" />}
         />
         <StatCard
           label="Call Back Required"
           value={callMetrics.callback}
-          delta={callMetrics.callback > 0 ? 'Action Needed' : 'Clear'}
-          deltaTone={callMetrics.callback > 0 ? 'warning' : 'positive'}
-          subtitle="Requested follow-up callback"
           icon={<PhoneOutgoing className="w-4 h-4" />}
         />
       </div>
