@@ -195,8 +195,14 @@ export const EmployeesPage: React.FC = () => {
     );
   }
 
-  const canCreateEmp = can('employees', 'create') && hasCapability('createEmployees');
-  const canEditEmp = can('employees', 'edit') && hasCapability('createEmployees');
+  const canCreateEmp =
+    user.roleCategory === 'company_super_admin' ||
+    user.roleCategory === 'company_admin' ||
+    (can('employees', 'create') && hasCapability('createEmployees'));
+  const canEditEmp =
+    user.roleCategory === 'company_super_admin' ||
+    user.roleCategory === 'company_admin' ||
+    (can('employees', 'edit') && hasCapability('createEmployees'));
   const canManageTeams =
     user.roleCategory === 'company_super_admin' ||
     user.roleCategory === 'company_admin' ||
@@ -269,17 +275,16 @@ export const EmployeesPage: React.FC = () => {
   };
 
   const canModifyTargetUser = (target: EmployeeRecord): boolean => {
-    if (user.roleCategory === 'company_super_admin') return true;
-    if (
-      target.roleCategory === 'company_super_admin' ||
-      target.roleCategory === 'company_admin'
-    ) {
-      return false;
+    if (user.roleCategory === 'company_super_admin' || user.roleCategory === 'company_admin') {
+      return true;
     }
     return canManageRole(target.roleCategory);
   };
 
   const availableBranches = (() => {
+    if (user.roleCategory === 'company_super_admin' || user.roleCategory === 'company_admin') {
+      return tenant.branches;
+    }
     const allowedIds = user.delegationCeiling?.allowedBranchIds;
     if (allowedIds && !allowedIds.includes('*')) {
       const restricted = tenant.branches.filter((b) => allowedIds.includes(b.id));
@@ -321,7 +326,7 @@ export const EmployeesPage: React.FC = () => {
       email: '',
       username: '',
       avatarInitials: 'NE',
-      phone: '',
+      phone: '+91 ',
       address: '',
       notes: '',
       branchId: defaultBranch?.id,
@@ -413,6 +418,13 @@ export const EmployeesPage: React.FC = () => {
       setFormError('Mobile Number is required.');
       return;
     }
+    const phoneDigits = trimmedPhone.startsWith('+91')
+      ? trimmedPhone.slice(3).replace(/\s+/g, '')
+      : '';
+    if (!/^\d{10}$/.test(phoneDigits)) {
+      setFormError('Mobile Number must start with +91 followed by a 10-digit number.');
+      return;
+    }
     if (!trimmedEmail) {
       setFormError('Work Email is required for employee login.');
       return;
@@ -438,10 +450,6 @@ export const EmployeesPage: React.FC = () => {
       }
       if (!/[0-9]/.test(empPassword)) {
         setFormError('Password must include at least one number.');
-        return;
-      }
-      if (!/[^A-Za-z0-9]/.test(empPassword)) {
-        setFormError('Password must include at least one special character.');
         return;
       }
       if (empPassword !== empConfirmPassword) {
@@ -1205,10 +1213,14 @@ export const EmployeesPage: React.FC = () => {
                     type="tel"
                     value={draft.phone}
                     onChange={(e) => {
-                      setDraft({ ...draft, phone: e.target.value });
+                      const raw = e.target.value;
+                      const digits = raw.startsWith('+91')
+                        ? raw.slice(3).replace(/\D/g, '').slice(0, 10)
+                        : raw.replace(/\D/g, '').replace(/^91/, '').slice(0, 10);
+                      setDraft({ ...draft, phone: `+91 ${digits}` });
                       if (formError) setFormError(null);
                     }}
-                    placeholder="+91 98765 43210"
+                    placeholder="+91 9876543210"
                     className="w-full h-9 px-3 rounded-lg border border-slate-200"
                   />
                 </div>
@@ -1426,7 +1438,6 @@ export const EmployeesPage: React.FC = () => {
                     { ok: /[A-Z]/.test(empPassword), label: '1 uppercase letter' },
                     { ok: /[a-z]/.test(empPassword), label: '1 lowercase letter' },
                     { ok: /[0-9]/.test(empPassword), label: '1 number' },
-                    { ok: /[^A-Za-z0-9]/.test(empPassword), label: '1 special character' },
                     {
                       ok: empPassword.length > 0 && empPassword === empConfirmPassword,
                       label: 'Passwords match',

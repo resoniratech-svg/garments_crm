@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Download,
   Edit3,
+  Eye,
   ImagePlus,
   Lock,
   Package,
@@ -852,104 +853,116 @@ export const ProductCataloguePage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Product & Model Code</th>
-                  <th className="py-3 px-4">Category & Brand</th>
-                  <th className="py-3 px-4">Colour / Size Variants</th>
-                  <th className="py-3 px-4 text-right">Selling Price</th>
-                  {showCostPrice && <th className="py-3 px-4 text-right">Cost Price</th>}
-                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Code</th>
+                  <th className="py-3 px-3">Product</th>
+                  <th className="py-3 px-3">Category</th>
+                  <th className="py-3 px-3">Brand</th>
+                  <th className="py-3 px-3">Variants</th>
+                  <th className="py-3 px-3 text-right">Selling Price</th>
+                  {showCostPrice && <th className="py-3 px-3 text-right">Cost Price</th>}
+                  <th className="py-3 px-3">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((p) => {
                   const firstVar = p.variants[0];
-                  const coloursCount = new Set(
-                    p.variants.map((v) => v.colour ?? v.attributes.Colour).filter(Boolean)
-                  ).size;
-                  const sizesCount = new Set(
-                    p.variants.map((v) => v.size ?? v.attributes.Size).filter(Boolean)
-                  ).size;
 
                   return (
                     <tr key={p.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => setDetailProductId(p.id)}
-                          className="flex items-center gap-3 text-left group"
+                          className="flex items-center gap-2.5 text-left group"
                         >
                           {p.imageUrl ? (
                             <img
                               src={p.imageUrl}
                               alt={p.name}
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
+                              className="w-8 h-8 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
                             />
                           ) : (
-                            <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 shrink-0">
+                            <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-500 shrink-0">
                               <Package className="w-4 h-4" />
                             </div>
                           )}
-                          <div>
-                            <p className="font-semibold text-slate-900 group-hover:text-accent">
-                              {p.name}
-                            </p>
-                            <p className="text-[13px] text-slate-600 font-mono">{p.code}</p>
-                          </div>
+                          <span className="font-mono text-[13px] font-semibold text-slate-800 group-hover:text-accent">
+                            {p.code}
+                          </span>
                         </button>
                       </td>
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-slate-800">{p.categoryName}</p>
-                        <p className="text-[13px] text-slate-600">{p.brand || 'House Label'}</p>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setDetailProductId(p.id)}
+                          className="font-semibold text-slate-900 hover:text-accent text-left"
+                        >
+                          {p.name}
+                        </button>
                       </td>
-                      <td className="py-3 px-4">
-                        <StatusPill tone="info" hideIcon>
-                          {p.variants.length} Variant(s)
-                        </StatusPill>
-                        <p className="text-[12.5px] text-slate-600 mt-1">
-                          {coloursCount > 0 || sizesCount > 0
-                            ? `${coloursCount} Colour(s) • ${sizesCount} Size(s)`
-                            : firstVar?.sku}
-                        </p>
+                      <td className="py-3 px-3 text-[13px] text-slate-700 whitespace-nowrap">
+                        {p.categoryName}
                       </td>
-                      <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900">
+                      <td className="py-3 px-3 text-[13px] text-slate-600 whitespace-nowrap">
+                        {p.brand || 'House Label'}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setDetailProductId(p.id)}
+                          className="hover:opacity-85 transition-opacity"
+                        >
+                          <StatusPill tone="info" hideIcon>
+                            {p.variants.length} Variant(s)
+                          </StatusPill>
+                        </button>
+                      </td>
+                      <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {firstVar ? fmt(firstVar.sellingPrice) : '—'}
                       </td>
                       {showCostPrice && (
-                        <td className="py-3 px-4 text-right tabular-nums font-medium text-slate-700">
+                        <td className="py-3 px-3 text-right tabular-nums font-medium text-slate-700 whitespace-nowrap">
                           {firstVar ? fmt(firstVar.costPrice) : '—'}
                         </td>
                       )}
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-3 whitespace-nowrap">
                         <StatusPill tone={p.status === 'Active' ? 'success' : 'danger'}>
                           {p.status}
                         </StatusPill>
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <Button variant="ghost" size="sm" onClick={() => setDetailProductId(p.id)}>
-                            Variants
-                          </Button>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDetailProductId(p.id)}
+                            title="View product & variants"
+                            aria-label={`View ${p.name}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
                           {canEdit && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`Edit ${p.name}`}
+                            <button
+                              type="button"
                               onClick={() => openEdit(p)}
+                              title={`Edit ${p.name}`}
+                              aria-label={`Edit ${p.name}`}
+                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
-                            </Button>
+                            </button>
                           )}
                           {canDelete && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`Delete ${p.name}`}
+                            <button
+                              type="button"
                               onClick={() => setDeleteConfirmProduct(p)}
-                              className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+                              title={`Delete ${p.name}`}
+                              aria-label={`Delete ${p.name}`}
+                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-rose-600 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                            </Button>
+                            </button>
                           )}
                         </div>
                       </td>

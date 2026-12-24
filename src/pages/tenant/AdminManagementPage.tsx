@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Check,
   CheckCircle2,
   Edit3,
+  Eye,
+  EyeOff,
   Lock,
-  LogIn,
   Plus,
   Shield,
   ShieldAlert,
@@ -28,9 +30,6 @@ import {
   Button,
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Drawer,
   EmptyState,
   ModalActions,
@@ -240,10 +239,15 @@ export const AdminManagementPage: React.FC = () => {
   const activeTenantId = useAppStore((s) => s.activeTenantId);
   const tenantEmployees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const upsertCompanyAdmin = useAppStore((s) => s.upsertCompanyAdmin);
-  const loginAsEmployee = useAppStore((s) => s.loginAsEmployee);
 
   const { user, tenant, can } = usePermissions();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [viewAdmin, setViewAdmin] = useState<EmployeeRecord | null>(null);
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [showAdminConfirmPassword, setShowAdminConfirmPassword] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const defaultBranchId = tenant?.branches[0]?.id ?? `${activeTenantId}-b1`;
 
@@ -327,101 +331,76 @@ export const AdminManagementPage: React.FC = () => {
       allowedBranchIds: ['*'],
       manageableRoles: ['field_sales_executive', 'store_sales_executive'],
     });
+    setAdminPassword('');
+    setAdminConfirmPassword('');
+    setShowAdminPassword(false);
+    setShowAdminConfirmPassword(false);
+    setFormError(null);
     setDrawerOpen(true);
   };
 
   const openEditAdmin = (emp: EmployeeRecord) => {
     setDraft(draftFromExisting(emp, defaultBranchId));
+    setAdminPassword('');
+    setAdminConfirmPassword('');
+    setShowAdminPassword(false);
+    setShowAdminConfirmPassword(false);
+    setFormError(null);
     setDrawerOpen(true);
-  };
-
-  const applyPreset = (
-    preset: 'full_ops' | 'no_sales_finance' | 'no_delegation' | 'sales_exec_only'
-  ) => {
-    if (preset === 'full_ops') {
-      setDraft((d) => ({
-        ...d,
-        roleLabel: 'Company Admin (Full Ops)',
-        manageEmployees: true,
-        delegatePermissions: true,
-        manageTasks: true,
-        monitorWork: true,
-        manageAttendance: true,
-        manageCustomers: true,
-        manageInventory: true,
-        manageSalesOps: true,
-        salesReportsAccess: true,
-        financialAccess: true,
-        maxScope: 'company',
-        manageableRoles: ASSIGNABLE_ROLE_OPTIONS.map((r) => r.category),
-      }));
-    } else if (preset === 'no_sales_finance') {
-      setDraft((d) => ({
-        ...d,
-        roleLabel: 'Company Admin (No Sales/Finance)',
-        manageEmployees: true,
-        delegatePermissions: true,
-        manageTasks: true,
-        monitorWork: true,
-        manageAttendance: true,
-        manageCustomers: true,
-        manageInventory: false,
-        manageSalesOps: false,
-        salesReportsAccess: false,
-        financialAccess: false,
-        maxScope: 'company',
-        manageableRoles: ['field_sales_executive', 'store_sales_executive', 'inventory_staff', 'billing_staff'],
-      }));
-    } else if (preset === 'no_delegation') {
-      setDraft((d) => ({
-        ...d,
-        roleLabel: 'Company Admin (No Delegation)',
-        manageEmployees: true,
-        delegatePermissions: false,
-        manageTasks: true,
-        monitorWork: true,
-        manageAttendance: true,
-        manageCustomers: true,
-        manageInventory: true,
-        manageSalesOps: true,
-        salesReportsAccess: true,
-        financialAccess: false,
-        maxScope: 'branch',
-        manageableRoles: [],
-      }));
-    } else {
-      setDraft((d) => ({
-        ...d,
-        roleLabel: 'Company Admin (Sales Execs Only)',
-        manageEmployees: true,
-        delegatePermissions: true,
-        manageTasks: true,
-        monitorWork: true,
-        manageAttendance: true,
-        manageCustomers: true,
-        manageInventory: false,
-        manageSalesOps: true,
-        salesReportsAccess: true,
-        financialAccess: false,
-        maxScope: 'direct_reports',
-        manageableRoles: ['field_sales_executive', 'store_sales_executive'],
-      }));
-    }
   };
 
   const handleSaveAdmin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.name.trim() || !draft.username.trim()) return;
+    const trimmedName = draft.name.trim();
+    const trimmedEmail = draft.email.trim();
+    const derivedUsername =
+      draft.username.trim() ||
+      trimmedEmail.split('@')[0] ||
+      trimmedName.toLowerCase().replace(/\s+/g, '.');
+    if (!trimmedName) {
+      setFormError('Full Name is required.');
+      return;
+    }
+    if (!trimmedEmail || !/\S+@\S+\.\S+/.test(trimmedEmail)) {
+      setFormError('A valid Work Email is required.');
+      return;
+    }
+    const mustValidatePassword =
+      !draft.id || adminPassword.length > 0 || adminConfirmPassword.length > 0;
+    if (mustValidatePassword) {
+      if (adminPassword.length < 8) {
+        setFormError('Password must be at least 8 characters.');
+        return;
+      }
+      if (!/[A-Z]/.test(adminPassword)) {
+        setFormError('Password must include at least one uppercase letter.');
+        return;
+      }
+      if (!/[a-z]/.test(adminPassword)) {
+        setFormError('Password must include at least one lowercase letter.');
+        return;
+      }
+      if (!/[0-9]/.test(adminPassword)) {
+        setFormError('Password must include at least one number.');
+        return;
+      }
+      if (adminPassword !== adminConfirmPassword) {
+        setFormError('Passwords do not match.');
+        return;
+      }
+    }
+    setFormError(null);
     const { permissions, delegationCeiling } = buildProfileFromDraft(draft);
     upsertCompanyAdmin({
       id: draft.id,
-      name: draft.name,
-      email: draft.email,
-      username: draft.username,
+      name: trimmedName,
+      email: trimmedEmail,
+      username: derivedUsername,
       employeeCode: draft.employeeCode,
       designation: draft.designation,
       branchId: draft.branchId,
       roleLabel: draft.roleLabel,
+      password: adminPassword ? adminPassword : draft.id ? undefined : undefined,
       permissions,
       delegationCeiling,
     });
@@ -475,83 +454,224 @@ export const AdminManagementPage: React.FC = () => {
         </span>
       </div>
 
-      {/* Company Admins Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {admins.map((adm) => {
-          const cap = adm.permissions.specialCapabilities;
-          const canSales = cap.viewSalesReports;
-          const canFinance = cap.viewFinancialInfo;
-          const canDelegate = cap.delegatePermissions;
-          const managedRoles = adm.delegationCeiling?.manageableRoleCategories ?? [];
+      {/* Company Admins Table */}
+      <Card className="overflow-hidden">
+        {admins.length === 0 ? (
+          <CardContent className="p-6">
+            <EmptyState
+              icon={<UserCog className="w-6 h-6" />}
+              title="No Company Admins yet"
+              description="Create a Company Admin to delegate operational authority."
+            />
+          </CardContent>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                  <th className="py-3 px-4">Employee Code</th>
+                  <th className="py-3 px-3">Admin</th>
+                  <th className="py-3 px-3">Work Email</th>
+                  <th className="py-3 px-3">Branch</th>
+                  <th className="py-3 px-3">Status</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {admins.map((adm) => {
+                  return (
+                    <tr key={adm.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 font-mono text-[13px] font-semibold text-slate-800 whitespace-nowrap">
+                        {adm.employeeCode}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setViewAdmin(adm)}
+                          className="font-semibold text-slate-900 hover:text-accent text-left"
+                        >
+                          {adm.name}
+                        </button>
+                      </td>
+                      <td className="py-3 px-3 text-[13px] text-slate-600 whitespace-nowrap">
+                        {adm.email}
+                      </td>
+                      <td className="py-3 px-3 text-[13px] text-slate-700 whitespace-nowrap">
+                        {adm.branchName || 'All Branches'}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <StatusPill tone={adm.status === 'active' ? 'success' : 'danger'}>
+                          {adm.status === 'active' ? 'Active' : 'Inactive'}
+                        </StatusPill>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setViewAdmin(adm)}
+                            title="View delegation details"
+                            aria-label={`View ${adm.name}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditAdmin(adm)}
+                            title="Edit delegation"
+                            aria-label={`Edit delegation for ${adm.name}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* View Admin Delegation Details Modal */}
+      <Drawer
+        open={Boolean(viewAdmin)}
+        onClose={() => setViewAdmin(null)}
+        title="View Admin"
+        subtitle="Saved administrator identity, scope, and delegated permissions."
+        size="lg"
+        footer={
+          <div className="flex justify-end w-full">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setViewAdmin(null)}
+            >
+              Close
+            </Button>
+          </div>
+        }
+      >
+        {viewAdmin && (() => {
+          const parsed = draftFromExisting(viewAdmin, defaultBranchId);
+          const allowedBranchLabels =
+            parsed.allowedBranchIds.includes('*')
+              ? 'All Branches'
+              : parsed.allowedBranchIds
+                  .map((id) => tenant.branches.find((b) => b.id === id)?.name ?? id)
+                  .join(', ');
+          const scopeLabel =
+            parsed.maxScope === 'company'
+              ? 'Entire Company'
+              : parsed.maxScope === 'branch'
+              ? 'Selected Branch'
+              : 'Direct Reports';
+          const capabilities: Array<[string, boolean]> = [
+            ['Employee Management', parsed.manageEmployees],
+            ['Role & Permission Delegation', parsed.delegatePermissions],
+            ['Task Management', parsed.manageTasks],
+            ['Work & Activity Monitoring', parsed.monitorWork],
+            ['Attendance & Field Visits', parsed.manageAttendance],
+            ['Customer CRM', parsed.manageCustomers],
+            ['Inventory Operations', parsed.manageInventory],
+            ['Sales Operations', parsed.manageSalesOps],
+            ['Sales Reports & Revenue', parsed.salesReportsAccess],
+            ['Financial Access & Cost/Profit', parsed.financialAccess],
+          ];
+          const managedRoles = parsed.manageableRoles;
 
           return (
-            <Card key={adm.id} className="flex flex-col justify-between">
-              <CardHeader>
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-accent text-white font-bold text-sm flex items-center justify-center shrink-0">
-                    {adm.avatarInitials}
+            <div className="space-y-5 text-sm">
+              {/* Basic Information */}
+              <div className="space-y-2.5">
+                <h3 className="text-[12px] font-semibold uppercase tracking-wider text-slate-500">
+                  Identity & Assignment
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div>
+                    <p className="text-xs text-slate-500">Full Name</p>
+                    <p className="font-semibold text-slate-900 mt-0.5">{viewAdmin.name}</p>
                   </div>
-                  <div className="min-w-0">
-                    <CardTitle className="truncate">{adm.name}</CardTitle>
-                    <CardDescription className="truncate">
-                      {adm.designation} • {adm.employeeCode} • @{adm.username}
-                    </CardDescription>
+                  <div>
+                    <p className="text-xs text-slate-500">Employee Code</p>
+                    <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                      {viewAdmin.employeeCode}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Work Email</p>
+                    <p className="font-medium text-slate-800 mt-0.5">{viewAdmin.email}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Account Status</p>
+                    <div className="mt-0.5">
+                      <StatusPill tone={viewAdmin.status === 'active' ? 'success' : 'danger'}>
+                        {viewAdmin.status === 'active' ? 'Active' : 'Inactive'}
+                      </StatusPill>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Primary Branch</p>
+                    <p className="font-medium text-slate-800 mt-0.5">
+                      {viewAdmin.branchName || 'All Branches'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Data & Branch Scope</p>
+                    <p className="font-medium text-slate-800 mt-0.5">
+                      {scopeLabel} • {allowedBranchLabels}
+                    </p>
                   </div>
                 </div>
-                <StatusPill tone={adm.status === 'active' ? 'success' : 'danger'}>
-                  {adm.status === 'active' ? 'Active' : 'Inactive'}
-                </StatusPill>
-              </CardHeader>
+              </div>
 
-              <CardContent className="space-y-4 text-sm">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <StatusPill tone="accent" hideIcon>{adm.roleLabel}</StatusPill>
-                  <StatusPill tone={canSales ? 'success' : 'locked'}>
-                    Sales Reports: {canSales ? 'Granted' : 'Blocked'}
-                  </StatusPill>
-                  <StatusPill tone={canFinance ? 'success' : 'locked'}>
-                    Financials: {canFinance ? 'Granted' : 'Blocked'}
-                  </StatusPill>
-                  <StatusPill tone={canDelegate ? 'info' : 'locked'}>
-                    Delegate: {canDelegate ? 'Allowed' : 'Disabled'}
-                  </StatusPill>
+              {/* Delegated Responsibilities */}
+              <div className="space-y-2.5">
+                <h3 className="text-[12px] font-semibold uppercase tracking-wider text-slate-500">
+                  Delegated Responsibilities & Sensitive Access
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {capabilities.map(([label, enabled]) => (
+                    <div
+                      key={label}
+                      className="px-3 py-2 rounded-lg border border-slate-200/80 bg-white flex items-center justify-between gap-2"
+                    >
+                      <span className="text-xs font-medium text-slate-800">{label}</span>
+                      <StatusPill tone={enabled ? 'success' : 'locked'} hideIcon>
+                        {enabled ? 'Granted' : 'Blocked'}
+                      </StatusPill>
+                    </div>
+                  ))}
                 </div>
+              </div>
 
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5">
-                  <p className="font-semibold text-slate-800">Delegation Ceiling Summary</p>
-                  <p className="text-slate-600">{adm.delegationCeiling?.note}</p>
-                  <p className="text-[13px] text-slate-600">
-                    Manageable roles:{' '}
-                    <strong className="text-slate-700">
-                      {managedRoles.length > 0
-                        ? managedRoles.map((r) => r.replace(/_/g, ' ')).join(', ')
-                        : 'None (delegation disabled)'}
-                    </strong>
-                  </p>
+              {/* Manageable Roles */}
+              <div className="space-y-2">
+                <h3 className="text-[12px] font-semibold uppercase tracking-wider text-slate-500">
+                  Manageable Role Types
+                </h3>
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-wrap gap-1.5">
+                  {managedRoles.length > 0 ? (
+                    managedRoles.map((r) => (
+                      <span
+                        key={r}
+                        className="px-2.5 py-1 rounded-md bg-white border border-slate-200 text-xs font-medium text-slate-700 capitalize"
+                      >
+                        {r.replace(/_/g, ' ')}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-xs text-slate-500">None (delegation disabled)</span>
+                  )}
                 </div>
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 flex-wrap">
-                  <Button variant="outline" size="sm" onClick={() => openEditAdmin(adm)}>
-                    <Edit3 className="w-3.5 h-3.5" />
-                    Edit Delegation
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      loginAsEmployee(adm.id, tenant.id);
-                      navigate('/dashboard');
-                    }}
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    Test Workspace as Admin (Demo)
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
+              </div>
+            </div>
           );
-        })}
-      </div>
+        })()}
+      </Drawer>
 
       {/* Create / Edit Admin Delegation Modal */}
       <Drawer
@@ -562,28 +682,13 @@ export const AdminManagementPage: React.FC = () => {
         size="lg"
       >
         <form onSubmit={handleSaveAdmin} className="space-y-6">
-          {/* Quick Presets */}
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              Apply Authority Preset (Section 5 Delegation Examples)
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => applyPreset('full_ops')}>
-                1. Full Operational Admin
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => applyPreset('no_sales_finance')}>
-                2. Admin Without Sales/Finance
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => applyPreset('no_delegation')}>
-                3. Admin Without Delegation
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => applyPreset('sales_exec_only')}>
-                4. Sales-Executive-Only Admin
-              </Button>
+          {formError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+              {formError}
             </div>
-          </div>
+          )}
 
-          {/* Identity Fields */}
+          {/* Identity & Credentials */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Full Name *</label>
@@ -591,39 +696,115 @@ export const AdminManagementPage: React.FC = () => {
                 required
                 type="text"
                 value={draft.name}
-                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                onChange={(e) => {
+                  setDraft({ ...draft, name: e.target.value });
+                  if (formError) setFormError(null);
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Username *</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Employee Code</label>
+              <input
+                type="text"
+                readOnly
+                value={draft.employeeCode}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 text-xs font-mono cursor-default"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Work Email *</label>
               <input
                 required
-                type="text"
-                value={draft.username}
-                onChange={(e) => setDraft({ ...draft, username: e.target.value })}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Work Email</label>
-              <input
                 type="email"
                 value={draft.email}
-                onChange={(e) => setDraft({ ...draft, email: e.target.value })}
+                onChange={(e) => {
+                  setDraft({ ...draft, email: e.target.value });
+                  if (formError) setFormError(null);
+                }}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Admin Label</label>
-              <input
-                type="text"
-                value={draft.roleLabel}
-                onChange={(e) => setDraft({ ...draft, roleLabel: e.target.value })}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
-              />
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {draft.id ? 'New Password (Optional)' : 'Password *'}
+              </label>
+              <div className="relative">
+                <input
+                  type={showAdminPassword ? 'text' : 'password'}
+                  value={adminPassword}
+                  onChange={(e) => {
+                    setAdminPassword(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder={draft.id ? 'Leave blank to keep current password' : 'Create login password'}
+                  className="w-full h-9 pl-3 pr-9 rounded-lg border border-slate-200 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdminPassword((v) => !v)}
+                  aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {draft.id ? 'Confirm New Password' : 'Confirm Password *'}
+              </label>
+              <div className="relative">
+                <input
+                  type={showAdminConfirmPassword ? 'text' : 'password'}
+                  value={adminConfirmPassword}
+                  onChange={(e) => {
+                    setAdminConfirmPassword(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder="Re-enter password"
+                  className="w-full h-9 pl-3 pr-9 rounded-lg border border-slate-200 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdminConfirmPassword((v) => !v)}
+                  aria-label={showAdminConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  {showAdminConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
           </div>
+
+          {(!draft.id || adminPassword.length > 0 || adminConfirmPassword.length > 0) && (
+            <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/80 grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11.5px]">
+              {[
+                { ok: adminPassword.length >= 8, label: 'At least 8 characters' },
+                { ok: /[A-Z]/.test(adminPassword), label: '1 uppercase letter' },
+                { ok: /[a-z]/.test(adminPassword), label: '1 lowercase letter' },
+                { ok: /[0-9]/.test(adminPassword), label: '1 number' },
+                {
+                  ok: adminPassword.length > 0 && adminPassword === adminConfirmPassword,
+                  label: 'Passwords match',
+                },
+              ].map((rule) => (
+                <span
+                  key={rule.label}
+                  className={`inline-flex items-center gap-1.5 ${
+                    rule.ok ? 'text-emerald-700 font-medium' : 'text-slate-500'
+                  }`}
+                >
+                  <Check
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      rule.ok ? 'text-emerald-600' : 'text-slate-300'
+                    }`}
+                  />
+                  {rule.label}
+                </span>
+              ))}
+            </div>
+          )}
 
           {/* Grouped Delegation Toggles */}
           <div>
@@ -674,8 +855,8 @@ export const AdminManagementPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Scope & Role Type Limits */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Scope & Branch Assignment */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Maximum Data Scope
@@ -706,55 +887,23 @@ export const AdminManagementPage: React.FC = () => {
                 ))}
               </select>
             </div>
-          </div>
-
-          {/* Branch Scope Picker */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Branch Scope (Allowed Branches)
-            </label>
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                aria-pressed={draft.allowedBranchIds.includes('*')}
-                onClick={() => setDraft({ ...draft, allowedBranchIds: ['*'] })}
-                className={cn(
-                  'px-2.5 py-1 rounded-lg text-xs border',
-                  draft.allowedBranchIds.includes('*')
-                    ? 'bg-accent text-white border-accent'
-                    : 'bg-white border-slate-200 text-slate-600'
-                )}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Branch Scope (Allowed Branches)
+              </label>
+              <select
+                aria-label="Branch Scope (Allowed Branches)"
+                value={draft.allowedBranchIds.includes('*') ? '*' : draft.allowedBranchIds[0] ?? '*'}
+                onChange={(e) => setDraft({ ...draft, allowedBranchIds: [e.target.value] })}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
               >
-                All Branches
-              </button>
-              {tenant.branches.map((b) => {
-                const selected = draft.allowedBranchIds.includes(b.id);
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => {
-                      const base = draft.allowedBranchIds.filter((x) => x !== '*');
-                      const next = selected
-                        ? base.filter((x) => x !== b.id)
-                        : [...base, b.id];
-                      setDraft({
-                        ...draft,
-                        allowedBranchIds: next.length === 0 ? ['*'] : next,
-                      });
-                    }}
-                    className={cn(
-                      'px-2.5 py-1 rounded-lg text-xs border',
-                      selected
-                        ? 'bg-accent-soft border-accent-border text-accent-fg font-semibold'
-                        : 'bg-white border-slate-200 text-slate-600'
-                    )}
-                  >
+                <option value="*">All Branches</option>
+                {tenant.branches.map((b) => (
+                  <option key={b.id} value={b.id}>
                     {b.name}
-                  </button>
-                );
-              })}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 

@@ -6,8 +6,6 @@ import {
   Edit3,
   Eye,
   GitBranch,
-  LayoutGrid,
-  List,
   Lock,
   Mail,
   MapPin,
@@ -26,9 +24,6 @@ import {
   Button,
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Drawer,
   EmptyState,
   ModalActions,
@@ -76,23 +71,20 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
   const [editingStore, setEditingStore] = useState<OrgStore | null>(null);
   const [editingWarehouse, setEditingWarehouse] = useState<OrgWarehouse | null>(null);
 
-  // Branch search, filter, and Card/Table view toggle
+  // Branch search & filter
   const [branchSearch, setBranchSearch] = useState('');
   const [branchStatusFilter, setBranchStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [branchView, setBranchView] = useState<'cards' | 'table'>('cards');
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Store search, filter, and Card/Table view toggle
+  // Store search & filter
   const [storeSearch, setStoreSearch] = useState('');
   const [storeBranchFilter, setStoreBranchFilter] = useState('all');
   const [storeStatusFilter, setStoreStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [storeView, setStoreView] = useState<'cards' | 'table'>('cards');
 
-  // Warehouse search, filter, and Card/Table view toggle
+  // Warehouse search & filter
   const [whSearch, setWhSearch] = useState('');
   const [whBranchFilter, setWhBranchFilter] = useState('all');
   const [whStatusFilter, setWhStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [whView, setWhView] = useState<'cards' | 'table'>('cards');
 
   // Production Warehouse form state
   const [customWhTypesByTenant, setCustomWhTypesByTenant] = useState<Record<string, string[]>>({});
@@ -753,31 +745,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                   <option value="inactive">Inactive</option>
                 </select>
               </div>
-
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setBranchView('cards')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    branchView === 'cards'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" /> Cards
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBranchView('table')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    branchView === 'table'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <List className="w-3.5 h-3.5" /> Table
-                </button>
-              </div>
             </CardContent>
           </Card>
 
@@ -791,91 +758,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                 />
               </CardContent>
             </Card>
-          ) : branchView === 'cards' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredBranches.map((b) => {
-                const linkedStoresCount = stores.filter((s) => s.branchId === b.id).length;
-                const linkedWhCount = warehouses.filter((w) => w.branchId === b.id).length;
-                const staffCount = getBranchStaffCount(b);
-                const isActive = b.status === 'active';
-
-                return (
-                  <Card
-                    key={b.id}
-                    className="cursor-pointer hover:border-accent-border transition-colors"
-                    onClick={() => setDetailId(b.id)}
-                  >
-                    <CardHeader className="pb-3">
-                      <div className="flex items-start justify-between gap-2 w-full">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-9 h-9 rounded-lg bg-accent-soft text-accent-fg border border-accent-border flex items-center justify-center shrink-0">
-                            <GitBranch className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <CardTitle className="truncate">{b.name}</CardTitle>
-                            <CardDescription className="font-mono truncate">
-                              {b.code} • {b.city}
-                              {b.state ? `, ${b.state}` : ''}
-                            </CardDescription>
-                          </div>
-                        </div>
-                        <StatusPill tone={isActive ? 'success' : 'neutral'}>
-                          {isActive ? 'Active' : 'Inactive'}
-                        </StatusPill>
-                      </div>
-                    </CardHeader>
-                    <CardContent className="space-y-2.5 text-[13px]">
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Type</span>
-                        <span className="font-medium text-slate-800">{b.branchType ?? 'Regional Branch'}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Branch Manager</span>
-                        <span className="font-semibold text-slate-900">{b.managerName}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Staff Assigned</span>
-                        <span className="font-semibold text-slate-900 tabular-nums">{staffCount}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Linked Units</span>
-                        <span className="text-slate-700 font-medium tabular-nums">
-                          {linkedStoresCount} {linkedStoresCount === 1 ? 'Store' : 'Stores'} • {linkedWhCount}{' '}
-                          {linkedWhCount === 1 ? 'Warehouse' : 'Warehouses'}
-                        </span>
-                      </div>
-
-                      <div className="pt-2.5 mt-1 border-t border-slate-100 flex items-center justify-end gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDetailId(b.id);
-                          }}
-                        >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </Button>
-                        {canEdit && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openEditBranch(b);
-                            }}
-                          >
-                            <Edit3 className="w-3.5 h-3.5" /> Edit
-                          </Button>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
           ) : (
             <Card className="overflow-hidden">
               <div className="overflow-x-auto">
@@ -983,31 +865,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                   <option value="inactive">Inactive</option>
                 </select>
               </div>
-
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setStoreView('cards')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    storeView === 'cards'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" /> Cards
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStoreView('table')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    storeView === 'table'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <List className="w-3.5 h-3.5" /> Table
-                </button>
-              </div>
             </CardContent>
           </Card>
 
@@ -1021,95 +878,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                 />
               </CardContent>
             </Card>
-          ) : storeView === 'cards' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredStores.map((s) => {
-                const isActive = s.status === 'active';
-                const staffCount = getStoreStaffCount(s);
-
-                return (
-                  <Card
-                    key={s.id}
-                    className="cursor-pointer hover:border-accent-border transition-colors"
-                    onClick={() => setDetailId(s.id)}
-                  >
-                    <CardHeader className="pb-3">
-                      <div className="flex items-start justify-between gap-2 w-full">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-9 h-9 rounded-lg bg-accent-soft text-accent-fg border border-accent-border flex items-center justify-center shrink-0">
-                            <Store className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <CardTitle className="truncate">{s.name}</CardTitle>
-                            <CardDescription className="font-mono truncate">
-                              {s.code} • {s.branchName}
-                            </CardDescription>
-                          </div>
-                        </div>
-                        <StatusPill tone={isActive ? 'success' : 'neutral'}>
-                          {isActive ? 'Active' : 'Inactive'}
-                        </StatusPill>
-                      </div>
-                    </CardHeader>
-                    <CardContent className="space-y-2.5 text-[13px]">
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Type</span>
-                        <span className="font-medium text-slate-800">{s.storeType ?? 'Retail Outlet'}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Store Manager</span>
-                        <span className="font-semibold text-slate-900">{s.managerName}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500 flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5" /> Hours
-                        </span>
-                        <span className="text-slate-700 font-medium">{s.workingHours}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Staff Assigned</span>
-                        <span className="font-semibold text-slate-900 tabular-nums">{staffCount}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500 flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5" /> Location
-                        </span>
-                        <span className="text-slate-700 truncate max-w-[185px]">
-                          {s.city ? `${s.city}${s.state ? `, ${s.state}` : ''}` : s.address}
-                        </span>
-                      </div>
-
-                      <div className="pt-2.5 mt-1 border-t border-slate-100 flex items-center justify-end gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDetailId(s.id);
-                          }}
-                        >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </Button>
-                        {canEdit && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openEditStore(s);
-                            }}
-                          >
-                            <Edit3 className="w-3.5 h-3.5" /> Edit
-                          </Button>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
           ) : (
             <Card className="overflow-hidden">
               <div className="overflow-x-auto">
@@ -1209,31 +977,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                   <option value="inactive">Inactive</option>
                 </select>
               </div>
-
-              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => setWhView('cards')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    whView === 'cards'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" /> Cards
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWhView('table')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    whView === 'table'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <List className="w-3.5 h-3.5" /> Table
-                </button>
-              </div>
             </CardContent>
           </Card>
 
@@ -1247,92 +990,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                 />
               </CardContent>
             </Card>
-          ) : whView === 'cards' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredWarehouses.map((w) => {
-                const isActive = w.status === 'active';
-                const stockInfo = getWarehouseStockSummary(w.id);
-
-                return (
-                  <Card
-                    key={w.id}
-                    className="cursor-pointer hover:border-accent-border transition-colors"
-                    onClick={() => setDetailId(w.id)}
-                  >
-                    <CardHeader className="pb-3">
-                      <div className="flex items-start justify-between gap-2 w-full">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-9 h-9 rounded-lg bg-accent-soft text-accent-fg border border-accent-border flex items-center justify-center shrink-0">
-                            <Warehouse className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <CardTitle className="truncate">{w.name}</CardTitle>
-                            <CardDescription className="font-mono truncate">
-                              {w.code} • {w.branchName}
-                            </CardDescription>
-                          </div>
-                        </div>
-                        <StatusPill tone={isActive ? 'success' : 'neutral'}>
-                          {isActive ? 'Active' : 'Inactive'}
-                        </StatusPill>
-                      </div>
-                    </CardHeader>
-                    <CardContent className="space-y-2.5 text-[13px]">
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Type</span>
-                        <span className="font-medium text-slate-800">{w.warehouseType ?? 'Regional Depot'}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Supervisor</span>
-                        <span className="font-semibold text-slate-900">{w.supervisorName}</span>
-                      </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-500">Zones / Stock</span>
-                        <span className="text-slate-700 font-medium tabular-nums">
-                          {w.zonesCount} Zones • {stockInfo.totalUnits.toLocaleString()} Units
-                        </span>
-                      </div>
-                      <div>
-                        <div className="flex justify-between mb-1">
-                          <span className="text-slate-500">Capacity Utilization</span>
-                          <span className="font-semibold tabular-nums">{w.utilizationPct}%</span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                          <div className="h-full bg-accent rounded-full" style={{ width: `${w.utilizationPct}%` }} />
-                        </div>
-                      </div>
-
-                      <div className="pt-2.5 mt-1 border-t border-slate-100 flex items-center justify-end gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDetailId(w.id);
-                          }}
-                        >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </Button>
-                        {canEdit && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openEditWarehouse(w);
-                            }}
-                          >
-                            <Edit3 className="w-3.5 h-3.5" /> Edit
-                          </Button>
-                        )}
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
           ) : (
             <Card className="overflow-hidden">
               <div className="overflow-x-auto">

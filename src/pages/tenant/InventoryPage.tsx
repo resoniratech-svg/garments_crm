@@ -2,17 +2,16 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
-  ArrowDownToLine,
-  ArrowUpFromLine,
   Boxes,
   Check,
   ClipboardCheck,
+  Edit3,
   Eye,
   Lock,
   Package,
+  Plus,
   QrCode,
   Search,
-  Sliders,
   Wallet,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
@@ -398,20 +397,9 @@ export const InventoryPage: React.FC = () => {
         onNavigate={(to) => navigate(to)}
         actions={
           canOperate ? (
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <Button size="sm" onClick={() => openOperation('Receipt')}>
-                <ArrowDownToLine className="w-3.5 h-3.5" /> Receipt
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => openOperation('Issue')}>
-                <ArrowUpFromLine className="w-3.5 h-3.5" /> Issue
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => openOperation('Cycle Count')}>
-                <ClipboardCheck className="w-3.5 h-3.5" /> Stock Count
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => openOperation('Adjustment')}>
-                <Sliders className="w-3.5 h-3.5" /> Adjustment
-              </Button>
-            </div>
+            <Button size="sm" onClick={() => openOperation('Receipt')}>
+              <Plus className="w-3.5 h-3.5" /> Record Stock Movement
+            </Button>
           ) : undefined
         }
       />
@@ -537,7 +525,8 @@ export const InventoryPage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Product & Variant</th>
+                  <th className="py-3 px-4">SKU</th>
+                  <th className="py-3 px-3">Product</th>
                   <th className="py-3 px-3">Warehouse / Store</th>
                   <th className="py-3 px-3 text-right">On-Hand</th>
                   <th className="py-3 px-3 text-right">Available</th>
@@ -559,40 +548,34 @@ export const InventoryPage: React.FC = () => {
 
                   return (
                     <tr key={b.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <div className="flex items-center gap-2.5">
                           {matchedProd?.imageUrl ? (
                             <img
                               src={matchedProd.imageUrl}
                               alt={b.productName}
-                              className="w-9 h-9 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
+                              className="w-8 h-8 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
                             />
                           ) : (
-                            <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                            <div className="w-8 h-8 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
                               <Package className="w-4 h-4" />
                             </div>
                           )}
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-900 truncate">
-                              {b.productName}
-                            </p>
-                            <p className="text-[12.5px] text-slate-600 truncate">
-                              <span className="font-mono font-semibold text-slate-800">{b.sku}</span>
-                              {' • '}
-                              {colour} / {size}
-                            </p>
-                          </div>
+                          <span className="font-mono text-[13px] font-semibold text-slate-800">
+                            {b.sku}
+                          </span>
                         </div>
                       </td>
-                      <td className="py-3 px-3 text-slate-700">{b.warehouseName}</td>
-                      <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900">
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span className="font-semibold text-slate-900">{b.productName}</span>
+                        <span className="text-xs text-slate-500 ml-1.5">• {colour} / {size}</span>
+                      </td>
+                      <td className="py-3 px-3 text-slate-700 whitespace-nowrap">{b.warehouseName}</td>
+                      <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {b.onHand}
                       </td>
-                      <td className="py-3 px-3 text-right tabular-nums">
-                        <span className="font-bold text-slate-900">{avail}</span>
-                        {b.reserved > 0 && (
-                          <p className="text-[11px] text-sky-700">Res: {b.reserved}</p>
-                        )}
+                      <td className="py-3 px-3 text-right tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                        {avail}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         {isOut ? (
@@ -615,16 +598,18 @@ export const InventoryPage: React.FC = () => {
                         </td>
                       )}
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <Button
-                          variant="outline"
-                          size="sm"
+                        <button
+                          type="button"
                           onClick={() => {
                             setReorderDraft(b.reorderLevel);
                             setViewBalanceId(b.id);
                           }}
+                          title="View stock details"
+                          aria-label={`View stock for ${b.sku}`}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
                         >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </Button>
+                          <Eye className="w-4 h-4" />
+                        </button>
                       </td>
                     </tr>
                   );
@@ -1446,77 +1431,30 @@ export const InventoryPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Quick Actions for this SKU & Location */}
-              {canOperate && (
-                <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => {
-                        setViewBalanceId(null);
-                        openOperation('Receipt', viewBalance);
-                      }}
-                    >
-                      <ArrowDownToLine className="w-3.5 h-3.5" /> Receipt
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setViewBalanceId(null);
-                        openOperation('Issue', viewBalance);
-                      }}
-                    >
-                      <ArrowUpFromLine className="w-3.5 h-3.5" /> Issue
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setViewBalanceId(null);
-                        openOperation('Cycle Count', viewBalance);
-                      }}
-                    >
-                      Stock Count
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setViewBalanceId(null);
-                        openOperation('Adjustment', viewBalance);
-                      }}
-                    >
-                      Adjust
-                    </Button>
-                    {can('transfers', 'create') && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setViewBalanceId(null);
-                          navigate('/transfers');
-                        }}
-                      >
-                        Transfer
-                      </Button>
-                    )}
-                  </div>
+              {/* Footer Actions */}
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                {canOperate && (
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
-                    onClick={() => setViewBalanceId(null)}
+                    onClick={() => {
+                      setViewBalanceId(null);
+                      openOperation('Adjustment', viewBalance);
+                    }}
                   >
-                    Close
+                    <Edit3 className="w-3.5 h-3.5" /> Edit
                   </Button>
-                </div>
-              )}
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setViewBalanceId(null)}
+                >
+                  Close
+                </Button>
+              </div>
             </div>
           );
         })()}

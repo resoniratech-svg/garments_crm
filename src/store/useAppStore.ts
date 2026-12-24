@@ -300,6 +300,7 @@ interface AppState {
     designation: string;
     branchId: string;
     roleLabel: string;
+    password?: string;
     permissions: PermissionProfile;
     delegationCeiling: DelegationCeiling;
   }) => EmployeeRecord;
@@ -1588,6 +1589,7 @@ export const useAppStore = create<AppState>()(
           branchId: branch?.id,
           branchName: branch?.name,
           roleLabel: params.roleLabel,
+          password: params.password ?? existing.password,
           permissions: params.permissions,
           delegationCeiling: params.delegationCeiling,
           avatarInitials: initials || existing.avatarInitials,
@@ -1609,6 +1611,7 @@ export const useAppStore = create<AppState>()(
           roleCategory: 'company_admin',
           roleLabel: params.roleLabel,
           assignedRoles: [params.roleLabel],
+          password: params.password,
           permissions: params.permissions,
           delegationCeiling: params.delegationCeiling,
           status: 'active',

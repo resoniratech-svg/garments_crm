@@ -109,14 +109,8 @@ export function canManageRoleCategory(
   targetCategory: RoleCategory
 ): boolean {
   if (!actor) return false;
-  if (actor.roleCategory === 'company_super_admin') {
+  if (actor.roleCategory === 'company_super_admin' || actor.roleCategory === 'company_admin') {
     return targetCategory !== 'platform_super_admin';
-  }
-  if (actor.roleCategory === 'company_admin') {
-    if (targetCategory === 'company_super_admin' || targetCategory === 'company_admin') {
-      return false; // Cannot create/modify peers or Super Admin unless explicitly delegated
-    }
-    return actor.delegationCeiling?.manageableRoleCategories.includes(targetCategory) ?? false;
   }
   return false;
 }

@@ -271,14 +271,17 @@ export const StockMovementsPage: React.FC = () => {
 
       {/* Search & Multi-Criteria Filters */}
       <Card>
-        <CardContent className="p-4 space-y-3">
-          <div className="flex flex-col md:flex-row md:items-center gap-3">
-            <div className="relative flex-1">
+        <CardContent className="p-3.5 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[220px]">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 placeholder="Search reference, SKU, product, reason, or created by..."
                 className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm text-slate-900 bg-white"
               />
@@ -288,74 +291,80 @@ export const StockMovementsPage: React.FC = () => {
                 type="date"
                 aria-label="Date from"
                 value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white font-mono"
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white font-mono text-slate-700"
               />
               <span className="text-slate-400">to</span>
               <input
                 type="date"
                 aria-label="Date to"
                 value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white font-mono"
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white font-mono text-slate-700"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <select
-              aria-label="Filter by location"
-              value={whFilter}
-              onChange={(e) => {
-                setWhFilter(e.target.value);
-                setPage(1);
-              }}
-              className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
-            >
-              <option value="all">All Locations</option>
-              {allLocations.map((loc) => (
-                <option key={loc.id} value={loc.id}>
-                  {loc.name}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Filter by movement type"
-              value={typeFilter}
-              onChange={(e) => {
-                setTypeFilter(e.target.value);
-                setPage(1);
-              }}
-              className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
-            >
-              <option value="all">All Operation Types</option>
-              {MOVEMENT_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Filter by approval status"
-              value={approvalFilter}
-              onChange={(e) => {
-                setApprovalFilter(e.target.value);
-                setPage(1);
-              }}
-              className="h-9 px-2.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800"
-            >
-              <option value="all">All Approval Statuses</option>
-              <option value="Approved">Approved</option>
-              <option value="Pending Approval">Pending Approval</option>
-              <option value="Not Required">Draft / Not Required</option>
-              <option value="Rejected">Rejected</option>
-            </select>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 flex-wrap pt-1 text-xs">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
             <div className="flex items-center gap-2 flex-wrap">
+              <select
+                aria-label="Filter by location"
+                value={whFilter}
+                onChange={(e) => {
+                  setWhFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+              >
+                <option value="all">All Locations</option>
+                {allLocations.map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by movement type"
+                value={typeFilter}
+                onChange={(e) => {
+                  setTypeFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+              >
+                <option value="all">All Operation Types</option>
+                {MOVEMENT_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Filter by approval status"
+                value={approvalFilter}
+                onChange={(e) => {
+                  setApprovalFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+              >
+                <option value="all">All Approval Statuses</option>
+                <option value="Approved">Approved</option>
+                <option value="Pending Approval">Pending Approval</option>
+                <option value="Not Required">Draft / Not Required</option>
+                <option value="Rejected">Rejected</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2.5 flex-wrap text-xs">
               <span className="text-slate-500">
                 Showing <strong className="text-slate-800">{filtered.length}</strong> of{' '}
                 {movements.length} entries
@@ -378,16 +387,16 @@ export const StockMovementsPage: React.FC = () => {
                   Pending Approval ({pendingCount})
                 </button>
               )}
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="font-semibold text-accent-fg hover:underline"
+                >
+                  Clear Filters
+                </button>
+              )}
             </div>
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="font-semibold text-accent-fg hover:underline"
-              >
-                Clear Filters
-              </button>
-            )}
           </div>
         </CardContent>
       </Card>
@@ -406,17 +415,17 @@ export const StockMovementsPage: React.FC = () => {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/90 text-[12px] font-semibold text-slate-700">
-                  <th className="py-3 px-3.5">Movement Ref & Time</th>
-                  <th className="py-3 px-3">Product & SKU</th>
-                  <th className="py-3 px-3">Warehouse / Store</th>
+                <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
+                  <th className="py-3 px-4">Reference</th>
+                  <th className="py-3 px-3">Date & Time</th>
+                  <th className="py-3 px-3">SKU</th>
+                  <th className="py-3 px-3">Product</th>
+                  <th className="py-3 px-3">Location</th>
                   <th className="py-3 px-3">Operation</th>
-                  <th className="py-3 px-3 text-right">Qty Change</th>
-                  <th className="py-3 px-3 text-right">Balance After</th>
-                  <th className="py-3 px-3">Reason</th>
-                  <th className="py-3 px-3">Created By</th>
+                  <th className="py-3 px-3 text-right">Qty</th>
+                  <th className="py-3 px-3 text-right">Balance</th>
                   <th className="py-3 px-3">Status</th>
-                  <th className="py-3 px-3.5 text-right">Actions</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -425,46 +434,47 @@ export const StockMovementsPage: React.FC = () => {
                   const postStatus = m.postedStatus ?? 'Posted';
                   return (
                     <tr key={m.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-3.5 whitespace-nowrap">
-                        <p className="font-mono font-semibold text-slate-900 text-xs">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openViewModal(m)}
+                          className="font-mono text-[13px] font-semibold text-accent hover:underline"
+                        >
                           {m.reference}
-                        </p>
-                        <p className="text-xs text-slate-500">{m.timestamp}</p>
+                        </button>
                       </td>
-                      <td className="py-3 px-3">
-                        <p className="font-semibold text-slate-900 text-[13px]">{m.productName}</p>
-                        <p className="text-xs text-slate-600">
-                          <span className="font-mono font-semibold">{m.sku}</span>
-                          {(m.colour || m.size) && (
-                            <span>
-                              {' '}
-                              • {m.colour ?? '—'} / {m.size ?? '—'}
-                            </span>
-                          )}
-                        </p>
+                      <td className="py-3 px-3 text-[13px] text-slate-600 whitespace-nowrap">
+                        {m.timestamp}
                       </td>
-                      <td className="py-3 px-3 text-xs text-slate-700">{m.warehouseName}</td>
+                      <td className="py-3 px-3 font-mono text-[13px] font-semibold text-slate-800 whitespace-nowrap">
+                        {m.sku}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <span className="font-medium text-slate-900">{m.productName}</span>
+                        {(m.colour || m.size) && (
+                          <span className="text-xs text-slate-500 ml-1.5">
+                            • {m.colour ?? '—'} / {m.size ?? '—'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-[13px] text-slate-700 whitespace-nowrap">
+                        {m.warehouseName}
+                      </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <StatusPill tone={toneForType(m.type)} hideIcon>
                           {m.type}
                         </StatusPill>
                       </td>
-                      <td className="py-3 px-3 text-right tabular-nums font-bold">
+                      <td className="py-3 px-3 text-right tabular-nums font-bold whitespace-nowrap">
                         <span className={m.quantityDelta >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
                           {m.quantityDelta >= 0 ? `+${m.quantityDelta}` : m.quantityDelta}
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900">
+                      <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {m.balanceAfter}
                       </td>
-                      <td className="py-3 px-3 text-xs text-slate-700 max-w-[200px] truncate">
-                        {m.reason}
-                      </td>
-                      <td className="py-3 px-3 text-xs text-slate-700 whitespace-nowrap">
-                        {m.actorName}
-                      </td>
                       <td className="py-3 px-3 whitespace-nowrap">
-                        <div className="flex flex-col gap-1 items-start">
+                        <div className="inline-flex items-center gap-1.5">
                           <StatusPill
                             tone={
                               postStatus === 'Posted'
@@ -478,20 +488,22 @@ export const StockMovementsPage: React.FC = () => {
                             {postStatus}
                           </StatusPill>
                           {appStatus === 'Pending Approval' && (
-                            <span className="text-[11px] font-semibold text-amber-700">
-                              Pending Approval
-                            </span>
+                            <StatusPill tone="warning" hideIcon>
+                              Pending
+                            </StatusPill>
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-3.5 text-right whitespace-nowrap">
-                        <Button
-                          variant="outline"
-                          size="sm"
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
                           onClick={() => openViewModal(m)}
+                          title="View movement details"
+                          aria-label={`View movement ${m.reference}`}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
                         >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </Button>
+                          <Eye className="w-4 h-4" />
+                        </button>
                       </td>
                     </tr>
                   );
