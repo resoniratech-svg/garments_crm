@@ -143,9 +143,15 @@ export const PlatformCompaniesPage: React.FC = () => {
                     <td className="py-3 px-4"><StatusPill tone={statusTone(co.status)}>{co.status}</StatusPill></td>
                     <td className="py-3 px-4 text-right">
                       <div className="inline-flex items-center gap-1.5">
-                        <Button variant="ghost" size="sm" onClick={() => setInspectCo(co)}>
-                          <Eye className="w-3.5 h-3.5" /> Metadata
-                        </Button>
+                        <button
+                          type="button"
+                          onClick={() => setInspectCo(co)}
+                          title={`Inspect ${co.name} metadata`}
+                          aria-label={`Inspect ${co.name}`}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
                         <Button
                           variant="outline"
                           size="sm"

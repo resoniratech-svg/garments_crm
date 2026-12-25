@@ -43,10 +43,26 @@ export const ResoniraLogoMark: React.FC<{ className?: string; size?: number }> =
  * Tenant-specific placeholder emblem — dynamically themed with tenant accent colour.
  */
 export const TenantLogoMark: React.FC<{
-  tenant: Pick<TenantConfig, 'logoVariant' | 'theme' | 'name'>;
+  tenant: Pick<TenantConfig, 'logoVariant' | 'logoUrl' | 'theme' | 'name'>;
   size?: number;
   className?: string;
 }> = ({ tenant, size = 34, className }) => {
+  if (tenant.logoUrl) {
+    return (
+      <img
+        src={tenant.logoUrl}
+        alt={`${tenant.name} logo`}
+        width={size}
+        height={size}
+        style={{ width: size, height: size }}
+        className={cn(
+          'rounded-[10px] object-cover border border-white/15 bg-white shrink-0',
+          className
+        )}
+      />
+    );
+  }
+
   const { accent, accentHover } = tenant.theme;
 
   return (

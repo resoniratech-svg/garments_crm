@@ -100,29 +100,40 @@ export const AuditLogsPage: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                   <th className="py-3 px-4">Date & Time</th>
-                  <th className="py-3 px-4">User & Role</th>
-                  <th className="py-3 px-4">Module & Record</th>
-                  <th className="py-3 px-4">Action & Summary</th>
+                  <th className="py-3 px-3">User</th>
+                  <th className="py-3 px-3">Role</th>
+                  <th className="py-3 px-3">Module</th>
+                  <th className="py-3 px-3">Record</th>
+                  <th className="py-3 px-3">Action</th>
+                  <th className="py-3 px-3">Summary</th>
                   <th className="py-3 px-4">Outcome</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((a) => (
                   <tr key={a.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4 text-slate-500 whitespace-nowrap">{a.timestamp}</td>
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-slate-900">{a.userName}</p>
-                      <p className="text-[13px] text-slate-600">{a.userRole}</p>
+                    <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
+                      {a.timestamp}
                     </td>
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-3 font-medium text-slate-900 whitespace-nowrap">
+                      {a.userName}
+                    </td>
+                    <td className="py-3 px-3 text-[13px] text-slate-600 whitespace-nowrap">
+                      {a.userRole}
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
                       <StatusPill tone="neutral" hideIcon>{a.module}</StatusPill>
-                      <p className="font-mono text-[11px] text-slate-700 mt-1">{a.recordRef}</p>
                     </td>
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-slate-900">{a.action}</p>
-                      <p className="text-slate-600">{a.changeSummary}</p>
+                    <td className="py-3 px-3 font-mono text-[13px] text-slate-700 whitespace-nowrap">
+                      {a.recordRef}
                     </td>
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-3 font-medium text-slate-900 whitespace-nowrap">
+                      {a.action}
+                    </td>
+                    <td className="py-3 px-3 text-[13px] text-slate-600 max-w-[280px] truncate" title={a.changeSummary}>
+                      {a.changeSummary}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
                       <StatusPill
                         tone={
                           a.outcome === 'Blocked'

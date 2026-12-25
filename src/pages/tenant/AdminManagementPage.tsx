@@ -8,7 +8,6 @@ import {
   EyeOff,
   Lock,
   Plus,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   UserCog,
@@ -433,16 +432,10 @@ export const AdminManagementPage: React.FC = () => {
         badge={<StatusPill tone="accent">Owner Control</StatusPill>}
         onNavigate={(to) => navigate(to)}
         actions={
-          <>
-            <Button variant="outline" size="sm" onClick={() => navigate('/roles-permissions')}>
-              <Shield className="w-3.5 h-3.5" />
-              Access Simulator
-            </Button>
-            <Button size="sm" onClick={openCreateAdmin}>
-              <Plus className="w-3.5 h-3.5" />
-              Create Company Admin
-            </Button>
-          </>
+          <Button size="sm" onClick={openCreateAdmin}>
+            <Plus className="w-3.5 h-3.5" />
+            Create Company Admin
+          </Button>
         }
       />
 

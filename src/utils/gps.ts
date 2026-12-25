@@ -31,11 +31,36 @@ export function isFieldStaffCheckInRole(roleCategory?: RoleCategory | null): boo
   return Boolean(roleCategory && FIELD_STAFF_CHECKIN_ROLES.includes(roleCategory));
 }
 
+export function calculateDistanceKm(
+  a?: GeoCoordinates | null,
+  b?: GeoCoordinates | null
+): number {
+  if (!a || !b) return 0;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h =
+    sinLat * sinLat +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
+  return Number((2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h))).toFixed(2));
+}
+
+export function diffMinutesHHMM(start?: string, end?: string): number {
+  if (!start || !end) return 0;
+  const [sh, sm] = start.split(':').map(Number);
+  const [eh, em] = end.split(':').map(Number);
+  if ([sh, sm, eh, em].some((n) => Number.isNaN(n))) return 0;
+  return Math.max(0, eh * 60 + em - (sh * 60 + sm));
+}
+
 /**
  * Captures current browser GPS coordinates with a short timeout.
  * Distinguishes real GPS verification from permission denied or unavailable hardware/browser GPS.
  */
-export function captureBrowserGps(timeoutMs = 3500): Promise<GpsCaptureResult> {
+export function captureBrowserGps(timeoutMs = 4000): Promise<GpsCaptureResult> {
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
     return Promise.resolve({
       coordinates: undefined,
@@ -43,27 +68,42 @@ export function captureBrowserGps(timeoutMs = 3500): Promise<GpsCaptureResult> {
       unavailable: true,
     });
   }
+  const toResult = (pos: GeolocationPosition): GpsCaptureResult => ({
+    coordinates: {
+      lat: Number(pos.coords.latitude.toFixed(5)),
+      lng: Number(pos.coords.longitude.toFixed(5)),
+    },
+    permissionDenied: false,
+    unavailable: false,
+  });
+
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        resolve({
-          coordinates: {
-            lat: Number(pos.coords.latitude.toFixed(5)),
-            lng: Number(pos.coords.longitude.toFixed(5)),
-          },
-          permissionDenied: false,
-          unavailable: false,
-        });
-      },
+      (pos) => resolve(toResult(pos)),
       (err) => {
-        const denied = err.code === err.PERMISSION_DENIED;
-        resolve({
-          coordinates: undefined,
-          permissionDenied: denied,
-          unavailable: !denied,
-        });
+        if (err.code === err.PERMISSION_DENIED) {
+          resolve({
+            coordinates: undefined,
+            permissionDenied: true,
+            unavailable: false,
+          });
+          return;
+        }
+        // Fallback to network/Wi-Fi location when high-accuracy GPS times out on desktop/indoor
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve(toResult(pos)),
+          (fallbackErr) => {
+            const denied = fallbackErr.code === fallbackErr.PERMISSION_DENIED;
+            resolve({
+              coordinates: undefined,
+              permissionDenied: denied,
+              unavailable: !denied,
+            });
+          },
+          { enableHighAccuracy: false, timeout: 5000, maximumAge: 300000 }
+        );
       },
-      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 60000 }
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 120000 }
     );
   });
 }

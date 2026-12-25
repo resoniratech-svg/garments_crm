@@ -120,6 +120,79 @@ export const FieldMapPanel: React.FC = () => {
       });
     }
     routeVisits.forEach((v) => {
+      if (v.stops && v.stops.length > 0) {
+        if (v.startLocationName && v.startedAt) {
+          stops.push({
+            id: `${v.id}-origin`,
+            kind: 'visit',
+            time: v.startedAt,
+            title: `Departed: ${v.startLocationName}`,
+            subtitle: `${v.customerName} • Route Origin`,
+            statusLabel: 'Departed',
+            statusTone: 'info',
+            coords: v.startCoordinates ?? v.coordinates ?? fallbackCoordsFromZone(22, 34),
+            mapX: 24,
+            mapY: 36,
+          });
+        }
+        v.stops.forEach((st, idx) => {
+          const baseX = Math.min(82, 34 + idx * 16);
+          const baseY = idx % 2 === 0 ? 48 : 62;
+          const stCoords =
+            st.arrivalCoordinates ??
+            st.departureCoordinates ??
+            v.coordinates ??
+            fallbackCoordsFromZone(baseX, baseY);
+          const timeInfo = st.completedAt ?? st.arrivedAt ?? st.departedAt ?? v.plannedTime;
+          const legParts = [
+            st.taskTitle ? `Task: ${st.taskTitle}` : null,
+            st.departedAt ? `Dep: ${st.departedAt}` : null,
+            st.arrivedAt ? `Arr: ${st.arrivedAt}` : null,
+            st.completedAt ? `Done: ${st.completedAt}` : null,
+            st.distanceKm !== undefined ? `${st.distanceKm} km` : null,
+            st.travelMinutes !== undefined ? `Travel ${st.travelMinutes}m` : null,
+            st.onSiteMinutes !== undefined ? `On-site ${st.onSiteMinutes}m` : null,
+            st.outcome ? st.outcome : null,
+          ]
+            .filter(Boolean)
+            .join(' • ');
+          stops.push({
+            id: `${v.id}-${st.id}`,
+            kind: 'visit',
+            time: timeInfo,
+            title: `Stop ${st.sequence}: ${st.locationName}`,
+            subtitle: legParts || `${v.customerName} • ${v.purpose}`,
+            statusLabel: st.status,
+            statusTone:
+              st.status === 'Completed'
+                ? 'success'
+                : st.status === 'Arrived'
+                  ? 'info'
+                  : st.status === 'In Transit'
+                    ? 'warning'
+                    : 'neutral',
+            coords: stCoords,
+            mapX: baseX,
+            mapY: baseY,
+          });
+        });
+        (v.breaks ?? []).forEach((b) => {
+          stops.push({
+            id: `${v.id}-${b.id}`,
+            kind: 'visit',
+            time: b.startedAt,
+            title: `Break: ${b.label}`,
+            subtitle: `${b.startedAt} – ${b.endedAt ?? 'Active'}${b.durationMinutes !== undefined ? ` (${b.durationMinutes}m)` : ''}`,
+            statusLabel: b.endedAt ? 'Completed' : 'Active',
+            statusTone: b.endedAt ? 'neutral' : 'warning',
+            coords: b.coordinates ?? v.coordinates ?? fallbackCoordsFromZone(50, 50),
+            mapX: 50,
+            mapY: 72,
+          });
+        });
+        return;
+      }
+
       const visitCoords =
         v.coordinates ?? fallbackCoordsFromZone(v.mapZone.x, v.mapZone.y);
       stops.push({

@@ -99,54 +99,75 @@ export const SalesHistoryPage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Bill # & Time</th>
-                  <th className="py-3 px-4">Store & Cashier</th>
-                  <th className="py-3 px-4">Customer & Items</th>
-                  <th className="py-3 px-4">Method</th>
-                  <th className="py-3 px-4 text-right">Net Total</th>
-                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Bill #</th>
+                  <th className="py-3 px-3">Time</th>
+                  <th className="py-3 px-3">Store</th>
+                  <th className="py-3 px-3">Cashier</th>
+                  <th className="py-3 px-3">Customer</th>
+                  <th className="py-3 px-3">Items</th>
+                  <th className="py-3 px-3">Method</th>
+                  <th className="py-3 px-3 text-right">Net Total</th>
+                  <th className="py-3 px-3">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((s) => (
                   <tr key={s.id} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4">
-                      <p className="font-mono font-bold text-slate-900">{s.billNumber}</p>
-                      <p className="text-[13px] text-slate-600">{s.timestamp}</p>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSale(s)}
+                        className="font-mono text-[13px] font-semibold text-accent hover:underline"
+                      >
+                        {s.billNumber}
+                      </button>
                     </td>
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-slate-800">{s.storeName}</p>
-                      <p className="text-[13px] text-slate-600">{s.cashierName}</p>
+                    <td className="py-3 px-3 text-[13px] text-slate-600 whitespace-nowrap">
+                      {s.timestamp}
                     </td>
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-slate-800">{s.customerName}</p>
-                      <p className="text-[13px] text-slate-600">
-                        {s.lines.map((l) => `${l.quantity}x ${l.sku}`).join(', ')}
-                      </p>
+                    <td className="py-3 px-3 text-[13px] font-medium text-slate-800 whitespace-nowrap">
+                      {s.storeName}
                     </td>
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-3 text-[13px] text-slate-600 whitespace-nowrap">
+                      {s.cashierName}
+                    </td>
+                    <td className="py-3 px-3 font-medium text-slate-800 whitespace-nowrap">
+                      {s.customerName}
+                    </td>
+                    <td className="py-3 px-3 text-[13px] text-slate-600 max-w-[160px] truncate">
+                      {s.lines.map((l) => `${l.quantity}x ${l.sku}`).join(', ')}
+                    </td>
+                    <td className="py-3 px-3 whitespace-nowrap">
                       <StatusPill tone="neutral" hideIcon>{s.paymentMethod}</StatusPill>
                     </td>
-                    <td className="py-3 px-4 text-right tabular-nums font-bold text-slate-900">
+                    <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                       {fmt(s.grandTotal)}
                     </td>
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-3 whitespace-nowrap">
                       <StatusPill tone={s.status === 'Completed' ? 'success' : 'warning'}>{s.status}</StatusPill>
                     </td>
-                    <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <Button variant="ghost" size="sm" onClick={() => setSelectedSale(s)}>
-                          <Printer className="w-3.5 h-3.5" /> Receipt
-                        </Button>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSale(s)}
+                          title="View / Print Receipt"
+                          aria-label={`View receipt ${s.billNumber}`}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                        </button>
                         {can('returns_exchanges', 'create') && (
-                          <Button
-                            variant="outline"
-                            size="sm"
+                          <button
+                            type="button"
                             onClick={() => navigate(`/returns-exchanges?bill=${encodeURIComponent(s.billNumber)}`)}
+                            title="Initiate Return"
+                            aria-label={`Initiate return for ${s.billNumber}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
                           >
-                            <RefreshCw className="w-3.5 h-3.5" /> Return
-                          </Button>
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          </button>
                         )}
                       </div>
                     </td>

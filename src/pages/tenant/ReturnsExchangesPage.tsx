@@ -191,57 +191,54 @@ export const ReturnsExchangesPage: React.FC = () => {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                    <th className="py-3 px-4">Return # & Bill</th>
-                    <th className="py-3 px-4">Item & Qty</th>
-                    <th className="py-3 px-4">Resolution</th>
-                    <th className="py-3 px-4 text-right">Value</th>
-                    <th className="py-3 px-4">Inspection & Stock</th>
+                    <th className="py-3 px-4">Return #</th>
+                    <th className="py-3 px-3">Source Bill</th>
+                    <th className="py-3 px-3">Customer</th>
+                    <th className="py-3 px-3">Item</th>
+                    <th className="py-3 px-3">Resolution</th>
+                    <th className="py-3 px-3 text-right">Value</th>
+                    <th className="py-3 px-3">Status</th>
                     <th className="py-3 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {returns.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <p className="font-mono font-bold text-slate-900">{r.returnNumber}</p>
-                        <p className="text-[13px] text-slate-600">
-                          From <span className="font-mono">{r.sourceBillNumber}</span> • {r.customerName}
-                        </p>
+                      <td className="py-3 px-4 font-mono text-[13px] font-semibold text-slate-900 whitespace-nowrap">
+                        {r.returnNumber}
                       </td>
-                      <td className="py-3 px-4">
-                        <p className="font-semibold text-slate-900">{r.quantity}x {r.productName}</p>
-                        <p className="text-[13px] text-slate-600 font-mono">{r.sku} — {r.reason}</p>
+                      <td className="py-3 px-3 font-mono text-[13px] text-slate-600 whitespace-nowrap">
+                        {r.sourceBillNumber}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-3 font-medium text-slate-800 whitespace-nowrap">
+                        {r.customerName}
+                      </td>
+                      <td className="py-3 px-3 text-[13px] text-slate-800 max-w-[220px] truncate" title={`${r.quantity}x ${r.productName} (${r.sku}) — ${r.reason}`}>
+                        <span className="font-medium">{r.quantity}x {r.productName}</span>
+                        <span className="font-mono text-xs text-slate-500 ml-1.5">({r.sku})</span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
                         <StatusPill tone="accent" hideIcon>{r.resolution}</StatusPill>
-                        {r.creditNoteNumber && (
-                          <p className="text-[11px] font-mono text-emerald-700 mt-1">{r.creditNoteNumber}</p>
-                        )}
                       </td>
-                      <td className="py-3 px-4 text-right tabular-nums font-bold text-slate-900">
+                      <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {fmt(r.refundAmount)}
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="space-y-1">
-                          <StatusPill
-                            tone={
-                              r.status === 'Approved & Settled'
-                                ? 'success'
-                                : r.status === 'Rejected'
-                                ? 'danger'
-                                : r.status === 'Inspected - Accepted'
-                                ? 'info'
-                                : 'warning'
-                            }
-                          >
-                            {r.status}
-                          </StatusPill>
-                          <p className="text-[13px] text-slate-600">
-                            {r.stockRestored ? 'Stock Restored (Sellable)' : 'Held Non-Sellable'}
-                          </p>
-                        </div>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <StatusPill
+                          tone={
+                            r.status === 'Approved & Settled'
+                              ? 'success'
+                              : r.status === 'Rejected'
+                              ? 'danger'
+                              : r.status === 'Inspected - Accepted'
+                              ? 'info'
+                              : 'warning'
+                          }
+                        >
+                          {r.status}
+                        </StatusPill>
                       </td>
-                      <td className="py-3 px-4 text-right">
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
                           {r.status === 'Pending Inspection' && (
                             <Button
@@ -289,21 +286,30 @@ export const ReturnsExchangesPage: React.FC = () => {
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                       <th className="py-2.5 px-4">Credit Note #</th>
-                      <th className="py-2.5 px-4">Customer</th>
-                      <th className="py-2.5 px-4">Resolution</th>
+                      <th className="py-2.5 px-3">Return #</th>
+                      <th className="py-2.5 px-3">Customer</th>
+                      <th className="py-2.5 px-3">Resolution</th>
                       <th className="py-2.5 px-4 text-right">Amount</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {creditNotes.map((cn) => (
-                      <tr key={cn.id}>
-                        <td className="py-3 px-4 font-mono font-bold text-slate-900">
+                      <tr key={cn.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 font-mono font-semibold text-slate-900 whitespace-nowrap">
                           {cn.creditNoteNumber}
-                          <p className="text-[11px] font-normal text-slate-400">{cn.returnNumber}</p>
                         </td>
-                        <td className="py-3 px-4 font-semibold text-slate-800">{cn.customerName}</td>
-                        <td className="py-3 px-4"><StatusPill tone="success" hideIcon>{cn.resolution}</StatusPill></td>
-                        <td className="py-3 px-4 text-right tabular-nums font-bold text-emerald-700">{fmt(cn.amount)}</td>
+                        <td className="py-3 px-3 font-mono text-slate-600 whitespace-nowrap">
+                          {cn.returnNumber}
+                        </td>
+                        <td className="py-3 px-3 font-medium text-slate-800 whitespace-nowrap">
+                          {cn.customerName}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <StatusPill tone="success" hideIcon>{cn.resolution}</StatusPill>
+                        </td>
+                        <td className="py-3 px-4 text-right tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
+                          {fmt(cn.amount)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

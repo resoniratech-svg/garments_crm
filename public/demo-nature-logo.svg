@@ -1,0 +1,68 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="leaf-main" x1="28" y1="20" x2="104" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="55%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#047857" />
+    </linearGradient>
+    <linearGradient id="leaf-accent" x1="24" y1="42" x2="72" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6EE7B7" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+    <linearGradient id="sun-glow" x1="82" y1="18" x2="108" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+
+  <!-- Warm organic sun / dew drop accent -->
+  <circle cx="94" cy="31" r="11" fill="url(#sun-glow)" opacity="0.95" />
+
+  <!-- Secondary sprouting leaf (left) -->
+  <path
+    d="M61 92C41 90 25 75 24 53C44 52 59 64 63 84"
+    fill="url(#leaf-accent)"
+  />
+  <path
+    d="M32 61C43 69 53 79 61 91"
+    stroke="#ECFDF5"
+    stroke-width="2.5"
+    stroke-linecap="round"
+    opacity="0.7"
+  />
+
+  <!-- Primary botanical leaf (right / center) -->
+  <path
+    d="M64 106C64 106 52 72 67 45C79 24 104 20 104 20C104 20 108 49 95 73C83 95 64 106 64 106Z"
+    fill="url(#leaf-main)"
+  />
+
+  <!-- Central midrib & organic veins -->
+  <path
+    d="M63 108C63 86 73 59 95 33"
+    stroke="#ECFDF5"
+    stroke-width="3.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M71 78C80 75 86 70 91 63"
+    stroke="#ECFDF5"
+    stroke-width="2.2"
+    stroke-linecap="round"
+    opacity="0.75"
+  />
+  <path
+    d="M76 61C84 58 89 53 94 47"
+    stroke="#ECFDF5"
+    stroke-width="2.2"
+    stroke-linecap="round"
+    opacity="0.75"
+  />
+  <path
+    d="M68 89C62 84 58 78 55 71"
+    stroke="#ECFDF5"
+    stroke-width="2.2"
+    stroke-linecap="round"
+    opacity="0.75"
+  />
+</svg>

@@ -144,15 +144,15 @@ export const PlatformDashboardPage: React.FC = () => {
                       <StatusPill tone={statusTone(co.status)}>{co.status}</StatusPill>
                     </td>
                     <td className="py-3 px-3 text-right">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="whitespace-nowrap"
+                      <button
+                        type="button"
                         onClick={() => setSelectedCompany(co)}
+                        title={`Inspect ${co.name} metadata`}
+                        aria-label={`Inspect ${co.name}`}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
                       >
-                        <Eye className="w-3.5 h-3.5" />
-                        Metadata
-                      </Button>
+                        <Eye className="w-4 h-4" />
+                      </button>
                     </td>
                   </tr>
                 ))}

@@ -166,6 +166,7 @@ export interface TenantConfig {
   legalName: string;
   sectorDescriptor: string;
   logoVariant: 'hex' | 'prism' | 'orbit';
+  logoUrl?: string;
   theme: TenantTheme;
   currency: string;
   currencySymbol: string;
@@ -670,6 +671,36 @@ export interface FieldVisitAuditEntry {
   details?: string;
 }
 
+export interface FieldVisitStop {
+  id: string;
+  sequence: number;
+  locationName: string;
+  taskTitle?: string;
+  customerId?: string;
+  customerName?: string;
+  departedAt?: string;
+  departureCoordinates?: { lat: number; lng: number };
+  arrivedAt?: string;
+  arrivalCoordinates?: { lat: number; lng: number };
+  completedAt?: string;
+  completionCoordinates?: { lat: number; lng: number };
+  distanceKm?: number;
+  travelMinutes?: number;
+  onSiteMinutes?: number;
+  outcome?: string;
+  remarks?: string;
+  status: 'Pending' | 'In Transit' | 'Arrived' | 'Completed';
+}
+
+export interface FieldVisitBreak {
+  id: string;
+  label: string;
+  startedAt: string;
+  endedAt?: string;
+  durationMinutes?: number;
+  coordinates?: { lat: number; lng: number };
+}
+
 export interface FieldVisitRecord {
   id: string;
   entityType?: 'customer' | 'lead';
@@ -685,6 +716,9 @@ export interface FieldVisitRecord {
   instructions?: string;
   plannedDate: string;
   plannedTime: string;
+  startLocationName?: string;
+  stops?: FieldVisitStop[];
+  breaks?: FieldVisitBreak[];
   startedAt?: string;
   startCoordinates?: { lat: number; lng: number };
   actualTime?: string;
@@ -1064,7 +1098,9 @@ export interface QuotationRecord {
   discountTotal: number;
   taxTotal: number;
   grandTotal: number;
+  quoteDate?: string;
   validUntil: string;
+  deliveryTimeline?: string;
   terms: string;
   notes: string;
   status: QuotationStatus;

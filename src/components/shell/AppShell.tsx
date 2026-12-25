@@ -11,7 +11,6 @@ import {
   Menu,
   Search,
   ShieldCheck,
-  Sparkles,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -22,15 +21,12 @@ import { ResoniraLogoMark, TenantLogoMark, cn } from '@/components/branding/Logo
 import { StatusPill } from '@/components/ui/primitives';
 import { CommandSearchModal } from '@/components/shell/CommandSearchModal';
 import { NotificationsDrawer } from '@/components/shell/NotificationsDrawer';
-import { TenantId } from '@/types/erp';
 import { captureBrowserGps, getTodayIsoDate, isFieldStaffCheckInRole } from '@/utils/gps';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const currentUser = useAppStore((s) => s.currentUser);
   const environment = useAppStore((s) => s.environment);
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const tenants = useAppStore((s) => s.tenants);
-  const tenantList = Object.values(tenants);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const mobileMenuOpen = useAppStore((s) => s.mobileMenuOpen);
   const notificationsOpen = useAppStore((s) => s.notificationsDrawerOpen);
@@ -43,7 +39,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const setMobileMenuOpen = useAppStore((s) => s.setMobileMenuOpen);
   const setCommandSearchOpen = useAppStore((s) => s.setCommandSearchOpen);
   const setNotificationsDrawerOpen = useAppStore((s) => s.setNotificationsDrawerOpen);
-  const switchTenantDemo = useAppStore((s) => s.switchTenantDemo);
   const signOut = useAppStore((s) => s.signOut);
 
   const { can, hasCapability, tenant } = usePermissions();
@@ -53,27 +48,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const notifWrapperRef = useRef<HTMLDivElement | null>(null);
-  const notifOpenedByRef = useRef<'hover' | 'click' | null>(null);
-  const hoverOpenedAtRef = useRef(0);
-  const hoverCloseTimerRef = useRef<number | null>(null);
-
-  const clearNotifCloseTimer = () => {
-    if (hoverCloseTimerRef.current !== null) {
-      window.clearTimeout(hoverCloseTimerRef.current);
-      hoverCloseTimerRef.current = null;
-    }
-  };
 
   useEffect(() => {
-    if (!notificationsOpen) {
-      notifOpenedByRef.current = null;
-      return;
-    }
+    if (!notificationsOpen) return;
 
     const handleOutsidePointerDown = (e: PointerEvent) => {
       if (notifWrapperRef.current && !notifWrapperRef.current.contains(e.target as Node)) {
-        clearNotifCloseTimer();
-        notifOpenedByRef.current = null;
         setNotificationsDrawerOpen(false);
       }
     };
@@ -83,10 +63,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
     };
   }, [notificationsOpen, setNotificationsDrawerOpen]);
-
-  useEffect(() => {
-    return () => clearNotifCloseTimer();
-  }, []);
 
   if (!currentUser) return null;
 
@@ -116,12 +92,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       : tenantNotifications[activeTenantId].filter(
           (n) => !n.read && (!n.requiredModule || can(n.requiredModule, 'view'))
         ).length;
-
-  const handleTenantSwitch = (tid: TenantId) => {
-    switchTenantDemo(tid);
-    setProfileMenuOpen(false);
-    navigate('/dashboard');
-  };
 
   const renderSidebarContent = (isMobile = false) => {
     const labelVisClass = isMobile
@@ -379,50 +349,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               </kbd>
             </button>
 
-            <div
-              ref={notifWrapperRef}
-              className="relative"
-              onPointerEnter={(e) => {
-                if (e.pointerType !== 'mouse') return;
-                clearNotifCloseTimer();
-                if (!notificationsOpen) {
-                  setProfileMenuOpen(false);
-                  notifOpenedByRef.current = 'hover';
-                  hoverOpenedAtRef.current = Date.now();
-                  setNotificationsDrawerOpen(true);
-                }
-              }}
-              onPointerLeave={(e) => {
-                if (e.pointerType !== 'mouse') return;
-                clearNotifCloseTimer();
-                if (notifOpenedByRef.current === 'hover') {
-                  hoverCloseTimerRef.current = window.setTimeout(() => {
-                    notifOpenedByRef.current = null;
-                    setNotificationsDrawerOpen(false);
-                  }, 200);
-                }
-              }}
-            >
+            <div ref={notifWrapperRef} className="relative">
               <button
                 type="button"
                 onClick={() => {
-                  clearNotifCloseTimer();
                   setProfileMenuOpen(false);
-                  if (
-                    notificationsOpen &&
-                    notifOpenedByRef.current === 'hover' &&
-                    Date.now() - hoverOpenedAtRef.current < 650
-                  ) {
-                    notifOpenedByRef.current = 'click';
-                    return;
-                  }
-                  if (notificationsOpen) {
-                    notifOpenedByRef.current = null;
-                    setNotificationsDrawerOpen(false);
-                  } else {
-                    notifOpenedByRef.current = 'click';
-                    setNotificationsDrawerOpen(true);
-                  }
+                  setNotificationsDrawerOpen(!notificationsOpen);
                 }}
                 aria-expanded={notificationsOpen}
                 aria-haspopup="true"
@@ -505,31 +437,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                           {currentUser.branchName ? ` • ${currentUser.branchName}` : ''}
                         </span>
                       </div>
-
-                      {environment === 'tenant' && (
-                        <div className="mt-1 pt-1 border-t border-slate-100">
-                          <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                            <Sparkles className="w-3 h-3" /> Demo: Switch Tenant
-                          </p>
-                          <div className="grid grid-cols-3 gap-1 px-1.5 py-1">
-                            {tenantList.map((t) => (
-                              <button
-                                key={t.id}
-                                type="button"
-                                onClick={() => handleTenantSwitch(t.id)}
-                                className={cn(
-                                  'px-2 py-1.5 rounded-lg text-[11px] font-medium border text-center transition-colors',
-                                  t.id === activeTenantId
-                                    ? 'bg-accent-soft border-accent-border text-accent-fg font-semibold'
-                                    : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                                )}
-                              >
-                                {t.name.replace('Company ', '')}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
 
                       <div className="mt-1 pt-1 border-t border-slate-100">
                         <button

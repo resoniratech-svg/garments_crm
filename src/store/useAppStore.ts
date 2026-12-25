@@ -279,7 +279,7 @@ interface AppState {
   onboardNewTenant: (payload: OnboardTenantPayload) => { tenantId: string; adminUsername: string };
   updateTenantBranding: (
     tenantId: string,
-    updates: Pick<TenantConfig, 'name' | 'legalName' | 'sectorDescriptor' | 'logoVariant' | 'theme'>
+    updates: Pick<TenantConfig, 'name' | 'legalName' | 'sectorDescriptor' | 'logoVariant' | 'logoUrl' | 'theme'>
   ) => void;
   upsertEmployee: (employee: EmployeeRecord, isNew: boolean) => void;
   upsertTeam: (team: TeamRecord, isNew: boolean) => { ok: boolean; error?: string };
@@ -4736,7 +4736,22 @@ export const useAppStore = create<AppState>()(
       updatedAt: nowLabel(),
     };
 
+    const nextBalances =
+      initialStatus === 'Approved'
+        ? balances.map((b) => {
+            if (b.warehouseId !== sourceWarehouseId) return b;
+            const match = items.find((i) => i.variantId === b.variantId);
+            return match
+              ? { ...b, reserved: b.reserved + match.quantity, lastUpdated: nowLabel() }
+              : b;
+          })
+        : balances;
+
     set((s) => ({
+      tenantStockBalances:
+        initialStatus === 'Approved'
+          ? { ...s.tenantStockBalances, [tid]: nextBalances }
+          : s.tenantStockBalances,
       tenantStockTransfers: {
         ...s.tenantStockTransfers,
         [tid]: [trf, ...(s.tenantStockTransfers[tid] ?? [])],
@@ -4753,7 +4768,7 @@ export const useAppStore = create<AppState>()(
                   timestamp: nowLabel(),
                   read: false,
                   category: 'approval',
-                  targetRoute: '/transfers',
+                  targetRoute: '/inventory?tab=transfers',
                   requiredModule: 'transfers',
                 },
                 ...(s.tenantNotifications[tid] ?? []),
@@ -4761,6 +4776,14 @@ export const useAppStore = create<AppState>()(
             }
           : s.tenantNotifications,
     }));
+
+    get().logTenantAudit({
+      action: `Created Transfer ${trf.transferNumber} (${initialStatus})`,
+      module: 'Inventory',
+      recordRef: trf.transferNumber,
+      outcome: 'Success',
+      changeSummary: `${srcWh.name} → ${dstWh.name} • ${items.length} SKU(s)`,
+    });
 
     get().addToast({
       title: `${trf.transferNumber} ${saveAsDraft ? 'saved as draft' : 'created'}`,
@@ -4796,7 +4819,20 @@ export const useAppStore = create<AppState>()(
       if (trf.status === 'In Transit' || trf.status === 'Received' || trf.status === 'Completed') {
         return { ok: false, error: 'Cannot cancel a transfer after dispatch.' };
       }
+      if (trf.status === 'Approved') {
+        balances = balances.map((b) => {
+          if (b.warehouseId !== trf.sourceWarehouseId) return b;
+          const match = trf.items.find((i) => i.variantId === b.variantId);
+          return match
+            ? { ...b, reserved: Math.max(0, b.reserved - match.quantity), lastUpdated: nowLabel() }
+            : b;
+        });
+      }
       set((s) => ({
+        tenantStockBalances:
+          trf.status === 'Approved'
+            ? { ...s.tenantStockBalances, [tid]: balances }
+            : s.tenantStockBalances,
         tenantStockTransfers: {
           ...s.tenantStockTransfers,
           [tid]: transfers.map((t) =>
@@ -4804,13 +4840,33 @@ export const useAppStore = create<AppState>()(
           ),
         },
       }));
+      get().logTenantAudit({
+        action: `Cancelled Transfer ${trf.transferNumber}`,
+        module: 'Inventory',
+        recordRef: trf.transferNumber,
+        outcome: 'Success',
+        changeSummary: `${trf.sourceWarehouseName} → ${trf.destWarehouseName}`,
+      });
       get().addToast({ title: `${trf.transferNumber} cancelled`, tone: 'warning' });
       return { ok: true };
     }
 
     if (action === 'submit') {
       const nextStatus: TransferStatus = trf.requiresApproval ? 'Pending Approval' : 'Approved';
+      if (nextStatus === 'Approved') {
+        balances = balances.map((b) => {
+          if (b.warehouseId !== trf.sourceWarehouseId) return b;
+          const match = trf.items.find((i) => i.variantId === b.variantId);
+          return match
+            ? { ...b, reserved: b.reserved + match.quantity, lastUpdated: nowLabel() }
+            : b;
+        });
+      }
       set((s) => ({
+        tenantStockBalances:
+          nextStatus === 'Approved'
+            ? { ...s.tenantStockBalances, [tid]: balances }
+            : s.tenantStockBalances,
         tenantStockTransfers: {
           ...s.tenantStockTransfers,
           [tid]: transfers.map((t) =>
@@ -4825,6 +4881,13 @@ export const useAppStore = create<AppState>()(
           ),
         },
       }));
+      get().logTenantAudit({
+        action: `Submitted Transfer ${trf.transferNumber}`,
+        module: 'Inventory',
+        recordRef: trf.transferNumber,
+        outcome: 'Success',
+        changeSummary: `Status → ${nextStatus}`,
+      });
       get().addToast({
         title: `${trf.transferNumber} submitted`,
         description: nextStatus === 'Approved' ? 'Ready for dispatch.' : 'Queued for approval.',
@@ -4839,7 +4902,15 @@ export const useAppStore = create<AppState>()(
         get().addToast({ title: 'Approval blocked', description: error, tone: 'error' });
         return { ok: false, error };
       }
+      balances = balances.map((b) => {
+        if (b.warehouseId !== trf.sourceWarehouseId) return b;
+        const match = trf.items.find((i) => i.variantId === b.variantId);
+        return match
+          ? { ...b, reserved: b.reserved + match.quantity, lastUpdated: nowLabel() }
+          : b;
+      });
       set((s) => ({
+        tenantStockBalances: { ...s.tenantStockBalances, [tid]: balances },
         tenantStockTransfers: {
           ...s.tenantStockTransfers,
           [tid]: transfers.map((t) =>
@@ -4854,6 +4925,13 @@ export const useAppStore = create<AppState>()(
           ),
         },
       }));
+      get().logTenantAudit({
+        action: `Approved Transfer ${trf.transferNumber}`,
+        module: 'Inventory',
+        recordRef: trf.transferNumber,
+        outcome: 'Success',
+        changeSummary: `Reserved source stock at ${trf.sourceWarehouseName}`,
+      });
       get().addToast({ title: `${trf.transferNumber} approved for dispatch`, tone: 'success' });
       return { ok: true };
     }
@@ -4863,16 +4941,19 @@ export const useAppStore = create<AppState>()(
         const srcBal = balances.find(
           (b) => b.variantId === item.variantId && b.warehouseId === trf.sourceWarehouseId
         );
-        const avail = srcBal ? computeAvailableStock(srcBal) : 0;
-        if (!srcBal || item.quantity > avail) {
+        const dispatchable = srcBal ? Math.max(0, srcBal.onHand - srcBal.damaged) : 0;
+        if (!srcBal || item.quantity > dispatchable) {
           return {
             ok: false,
-            error: `Cannot dispatch ${item.sku}: insufficient available stock (${avail}).`,
+            error: `Cannot dispatch ${item.sku}: insufficient stock (${dispatchable} usable on-hand).`,
           };
         }
         const nextOnHand = srcBal.onHand - item.quantity;
+        const nextReserved = Math.max(0, srcBal.reserved - item.quantity);
         balances = balances.map((b) =>
-          b.id === srcBal.id ? { ...b, onHand: nextOnHand, lastUpdated: nowLabel() } : b
+          b.id === srcBal.id
+            ? { ...b, onHand: nextOnHand, reserved: nextReserved, lastUpdated: nowLabel() }
+            : b
         );
         newMovements.push({
           id: `${tid}-mv-${Date.now().toString(36)}-${item.sku}`,
@@ -4920,6 +5001,13 @@ export const useAppStore = create<AppState>()(
           ),
         },
       }));
+      get().logTenantAudit({
+        action: `Dispatched Transfer ${trf.transferNumber}`,
+        module: 'Inventory',
+        recordRef: trf.transferNumber,
+        outcome: 'Success',
+        changeSummary: `${trf.sourceWarehouseName} → ${trf.destWarehouseName}${carrierRef?.trim() ? ` • Ref: ${carrierRef.trim()}` : ''}`,
+      });
       get().addToast({
         title: `${trf.transferNumber} dispatched`,
         description: `Stock deducted from ${trf.sourceWarehouseName} and placed in transit.`,
@@ -4929,19 +5017,28 @@ export const useAppStore = create<AppState>()(
     }
 
     if (action === 'receive') {
-      const updatedItems = trf.items.map((item) => ({
-        ...item,
-        receivedQuantity: receivedQuantities?.[item.variantId] ?? item.quantity,
-      }));
+      const updatedItems = trf.items.map((item) => {
+        const prevReceived = item.receivedQuantity ?? 0;
+        const remaining = Math.max(0, item.quantity - prevReceived);
+        const receivingNow = Math.max(
+          0,
+          Math.min(remaining, receivedQuantities?.[item.variantId] ?? remaining)
+        );
+        return {
+          item,
+          receivingNow,
+          nextReceivedTotal: prevReceived + receivingNow,
+        };
+      });
 
-      for (const item of updatedItems) {
-        const recvQty = item.receivedQuantity ?? item.quantity;
+      for (const { item, receivingNow } of updatedItems) {
+        if (receivingNow <= 0) continue;
         const dstBal = balances.find(
           (b) => b.variantId === item.variantId && b.warehouseId === trf.destWarehouseId
         );
         const prod = products.find((p) => p.id === item.productId);
         const variant = prod?.variants.find((v) => v.id === item.variantId);
-        const nextOnHand = (dstBal?.onHand ?? 0) + recvQty;
+        const nextOnHand = (dstBal?.onHand ?? 0) + receivingNow;
 
         const colour = variant?.colour ?? variant?.attributes.Colour;
         const size = variant?.size ?? variant?.attributes.Size;
@@ -4994,7 +5091,7 @@ export const useAppStore = create<AppState>()(
           warehouseName: trf.destWarehouseName,
           type: 'Transfer In',
           previousOnHand: dstBal?.onHand ?? 0,
-          quantityDelta: recvQty,
+          quantityDelta: receivingNow,
           balanceAfter: nextOnHand,
           reason: `Received from ${trf.sourceWarehouseName}`,
           remarks: receiptRemarks?.trim() || undefined,
@@ -5005,7 +5102,11 @@ export const useAppStore = create<AppState>()(
         });
       }
 
-      const isPartialReceipt = updatedItems.some(
+      const finalItems = updatedItems.map(({ item, nextReceivedTotal }) => ({
+        ...item,
+        receivedQuantity: nextReceivedTotal,
+      }));
+      const isPartialReceipt = finalItems.some(
         (i) => (i.receivedQuantity ?? 0) < i.quantity
       );
 
@@ -5021,7 +5122,7 @@ export const useAppStore = create<AppState>()(
             t.id === transferId
               ? {
                   ...t,
-                  items: updatedItems,
+                  items: finalItems,
                   status: isPartialReceipt ? 'Partially Received' : 'Received',
                   receiptRemarks: receiptRemarks?.trim() || t.receiptRemarks,
                   receivedBy: actor?.name ?? 'Receiving Staff',
@@ -5031,6 +5132,13 @@ export const useAppStore = create<AppState>()(
           ),
         },
       }));
+      get().logTenantAudit({
+        action: `${isPartialReceipt ? 'Partially Received' : 'Received'} Transfer ${trf.transferNumber}`,
+        module: 'Inventory',
+        recordRef: trf.transferNumber,
+        outcome: 'Success',
+        changeSummary: `Received at ${trf.destWarehouseName}`,
+      });
       get().addToast({
         title: `${trf.transferNumber} ${isPartialReceipt ? 'partially received' : 'received'} at ${trf.destWarehouseName}`,
         description: 'Destination balances updated. Ready for final confirmation.',
@@ -5067,6 +5175,13 @@ export const useAppStore = create<AppState>()(
           ),
         },
       }));
+      get().logTenantAudit({
+        action: `Confirmed & Completed Transfer ${trf.transferNumber}`,
+        module: 'Inventory',
+        recordRef: trf.transferNumber,
+        outcome: 'Success',
+        changeSummary: `Reconciled balances for ${trf.sourceWarehouseName} → ${trf.destWarehouseName}`,
+      });
       get().addToast({
         title: `${trf.transferNumber} confirmed & completed`,
         description: 'All warehouse balances and movements reconciled.',

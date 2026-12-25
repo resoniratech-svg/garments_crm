@@ -1,7 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Check,
   FileText,
   Globe,
   Lock,
@@ -9,11 +8,14 @@ import {
   Save,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { TenantConfig, TenantExtendedSettings, TenantTheme } from '@/types/erp';
 import { TenantLogoMark, cn } from '@/components/branding/Logos';
+import { BrandColorPicker } from '@/components/branding/BrandColorPicker';
 import {
   Button,
   Card,
@@ -49,6 +51,34 @@ const BRAND_PALETTES: Array<{ label: string; theme: TenantTheme }> = [
   },
 ];
 
+function mixHex(hex: string, target: string, weight: number): string {
+  const clean = hex.replace('#', '');
+  const tgt = target.replace('#', '');
+  const parse = (h: string) => [
+    parseInt(h.slice(0, 2), 16),
+    parseInt(h.slice(2, 4), 16),
+    parseInt(h.slice(4, 6), 16),
+  ];
+  const [r1, g1, b1] = parse(clean);
+  const [r2, g2, b2] = parse(tgt);
+  const ch = (a: number, b: number) =>
+    Math.round(a * (1 - weight) + b * weight)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${ch(r1, r2)}${ch(g1, g2)}${ch(b1, b2)}`.toUpperCase();
+}
+
+function buildThemeFromHex(hex: string): TenantTheme {
+  const normalized = hex.toUpperCase();
+  return {
+    accent: normalized,
+    accentHover: mixHex(normalized, '#000000', 0.16),
+    accentSoft: mixHex(normalized, '#FFFFFF', 0.9),
+    accentBorder: mixHex(normalized, '#FFFFFF', 0.72),
+    accentFg: mixHex(normalized, '#000000', 0.32),
+  };
+}
+
 export const CompanySettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
@@ -61,9 +91,12 @@ export const CompanySettingsPage: React.FC = () => {
   const [name, setName] = useState(tenant?.name ?? '');
   const [legalName, setLegalName] = useState(tenant?.legalName ?? '');
   const [sectorDescriptor, setSectorDescriptor] = useState(tenant?.sectorDescriptor ?? '');
-  const [logoVariant, setLogoVariant] = useState<TenantConfig['logoVariant']>(
+  const [logoVariant] = useState<TenantConfig['logoVariant']>(
     tenant?.logoVariant ?? 'hex'
   );
+  const [logoUrl, setLogoUrl] = useState<string | undefined>(tenant?.logoUrl);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [theme, setTheme] = useState<TenantTheme>(tenant?.theme ?? BRAND_PALETTES[0].theme);
 
   const [currency, setCurrency] = useState(tenant?.currency ?? 'INR');
@@ -76,7 +109,8 @@ export const CompanySettingsPage: React.FC = () => {
     setName(tenant.name);
     setLegalName(tenant.legalName);
     setSectorDescriptor(tenant.sectorDescriptor);
-    setLogoVariant(tenant.logoVariant);
+    setLogoUrl(tenant.logoUrl);
+    setLogoError(null);
     setTheme(tenant.theme);
     setCurrency(tenant.currency);
     setTimezone(tenant.timezone);
@@ -115,6 +149,30 @@ export const CompanySettingsPage: React.FC = () => {
     );
   }
 
+  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'];
+    if (!allowed.includes(file.type)) {
+      setLogoError('Please upload a PNG, JPG, WEBP, or SVG image.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setLogoError('Logo image must be smaller than 2 MB.');
+      e.target.value = '';
+      return;
+    }
+    setLogoError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLogoUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSaveBranding = (e: React.FormEvent) => {
     e.preventDefault();
     updateTenantBranding(tenant.id, {
@@ -122,6 +180,7 @@ export const CompanySettingsPage: React.FC = () => {
       legalName: legalName.trim() || tenant.legalName,
       sectorDescriptor: sectorDescriptor.trim() || tenant.sectorDescriptor,
       logoVariant,
+      logoUrl,
       theme,
     });
   };
@@ -231,25 +290,68 @@ export const CompanySettingsPage: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-2">
-                    Tenant Logo Mark
+                    Company Logo
                   </label>
-                  <div className="grid grid-cols-3 gap-3">
-                    {(['hex', 'prism', 'orbit'] as const).map((variant) => (
-                      <button
-                        key={variant}
-                        type="button"
-                        onClick={() => setLogoVariant(variant)}
-                        className={cn(
-                          'p-3 rounded-xl border flex items-center gap-2.5 transition-all',
-                          logoVariant === variant
-                            ? 'border-accent bg-accent-soft/45 ring-1 ring-accent'
-                            : 'border-slate-200 hover:bg-slate-50'
+                  <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div className="flex items-center gap-3">
+                        <div className="w-11 h-11 rounded-xl bg-navy-900 flex items-center justify-center border border-slate-200 shrink-0">
+                          <TenantLogoMark tenant={{ name, logoVariant, logoUrl, theme }} size={34} />
+                        </div>
+                        <div className="text-xs">
+                          <p className="font-semibold text-slate-800">
+                            {logoUrl ? 'Custom Company Logo Uploaded' : 'Default Emblem Active'}
+                          </p>
+                          <p className="text-slate-500">
+                            Shown at top-left of the navigation sidebar
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={logoInputRef}
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                          onChange={handleLogoFileChange}
+                          className="hidden"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => logoInputRef.current?.click()}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          {logoUrl ? 'Change Logo' : 'Upload Logo'}
+                        </Button>
+                        {logoUrl && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setLogoUrl(undefined);
+                              setLogoError(null);
+                              if (logoInputRef.current) logoInputRef.current.value = '';
+                            }}
+                            className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Remove
+                          </Button>
                         )}
-                      >
-                        <TenantLogoMark tenant={{ name, logoVariant: variant, theme }} size={30} />
-                        <span className="text-xs font-semibold capitalize">{variant}</span>
-                      </button>
-                    ))}
+                      </div>
+                    </div>
+                    {logoError && (
+                      <p className="text-xs font-medium text-rose-600">{logoError}</p>
+                    )}
+                    <div className="pt-2 border-t border-slate-200/80 text-[12px] text-slate-600 space-y-0.5">
+                      <p>
+                        <strong>Recommended size:</strong> 128 × 128 px (1:1 square) — automatically fitted to the <strong>34 × 34 px</strong> top-left sidebar logo slot.
+                      </p>
+                      <p>
+                        <strong>Accepted formats:</strong> PNG, SVG, JPG, or WEBP (transparent background recommended) • Max file size: 2 MB.
+                      </p>
+                    </div>
                   </div>
                 </div>
 
@@ -257,32 +359,10 @@ export const CompanySettingsPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-700 mb-2">
                     Brand Accent Colour
                   </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                    {BRAND_PALETTES.map((pal) => {
-                      const active = theme.accent === pal.theme.accent;
-                      return (
-                        <button
-                          key={pal.label}
-                          type="button"
-                          onClick={() => setTheme(pal.theme)}
-                          className={cn(
-                            'p-2.5 rounded-xl border text-left transition-all',
-                            active ? 'border-slate-900 ring-1 ring-slate-900' : 'border-slate-200'
-                          )}
-                        >
-                          <div
-                            className="h-5 rounded-md mb-1.5 flex items-center justify-end pr-1"
-                            style={{ backgroundColor: pal.theme.accent }}
-                          >
-                            {active && <Check className="w-3 h-3 text-white" />}
-                          </div>
-                          <span className="text-[11px] font-medium text-slate-700 block truncate">
-                            {pal.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <BrandColorPicker
+                    value={theme.accent}
+                    onChange={(hex) => setTheme(buildThemeFromHex(hex))}
+                  />
                 </div>
 
                 <div className="pt-2 flex justify-end">
@@ -306,7 +386,7 @@ export const CompanySettingsPage: React.FC = () => {
               <div className="rounded-xl border border-slate-200 overflow-hidden shadow-sm">
                 <div className="bg-navy-900 p-4 text-white flex items-center justify-between">
                   <div className="flex items-center gap-3">
-                    <TenantLogoMark tenant={{ name, logoVariant, theme }} size={34} />
+                    <TenantLogoMark tenant={{ name, logoVariant, logoUrl, theme }} size={34} />
                     <div>
                       <p className="text-sm font-bold">{name}</p>
                       <p className="text-[13px] text-slate-600">{tenant.code} • {tenant.plan}</p>

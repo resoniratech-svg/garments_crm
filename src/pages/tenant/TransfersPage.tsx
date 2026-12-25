@@ -8,6 +8,7 @@ import {
   Lock,
   PackageCheck,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   Trash2,
@@ -17,6 +18,7 @@ import {
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { computeAvailableStock } from '@/data/inventoryData';
+import { getTodayIsoDate } from '@/utils/gps';
 import { StockTransferItem, StockTransferRecord, TransferStatus } from '@/types/erp';
 import {
   Button,
@@ -76,7 +78,7 @@ export const TransfersPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [sourceWhId, setSourceWhId] = useState(warehouses[0]?.id ?? '');
   const [destWhId, setDestWhId] = useState(warehouses[1]?.id ?? stores[0]?.id ?? '');
-  const [transferDate, setTransferDate] = useState('2026-12-14');
+  const [transferDate, setTransferDate] = useState(getTodayIsoDate);
   const [expectedArrivalDate, setExpectedArrivalDate] = useState('');
   const [reason, setReason] = useState(TRANSFER_REASONS[0]);
   const [requiresApproval, setRequiresApproval] = useState(true);
@@ -199,6 +201,100 @@ export const TransfersPage: React.FC = () => {
   const canReceiveTransfer = (trf: StockTransferRecord) =>
     canEditTransfer && (isCompanyScoped || userLocationIds.has(trf.destWarehouseId));
 
+  const scopedBaseTransfers = isCompanyScoped
+    ? transfers
+    : transfers.filter(
+        (t) => userLocationIds.has(t.sourceWarehouseId) || userLocationIds.has(t.destWarehouseId)
+      );
+
+  const scopedFilteredTransfers = isCompanyScoped
+    ? filteredTransfers
+    : filteredTransfers.filter(
+        (t) => userLocationIds.has(t.sourceWarehouseId) || userLocationIds.has(t.destWarehouseId)
+      );
+
+  const printTransferChallan = (trf: StockTransferRecord) => {
+    const win = window.open('', '_blank', 'width=900,height=760');
+    if (!win) return;
+    const rowsHtml = trf.items
+      .map((item) => {
+        const meta = getItemMeta(item);
+        return `
+          <tr>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-weight:600;">${item.sku}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">${item.productName}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">${meta.colour} / ${meta.size}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${item.quantity}</td>
+            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${item.receivedQuantity ?? '—'}</td>
+          </tr>
+        `;
+      })
+      .join('');
+    win.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <title>Stock Transfer Challan — ${trf.transferNumber}</title>
+          <style>
+            body { font-family: Inter, system-ui, -apple-system, sans-serif; color: #0f172a; padding: 28px; margin: 0; }
+            .header { display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #0f172a; padding-bottom:14px; margin-bottom:18px; }
+            .badge { display:inline-block; padding:4px 10px; border-radius:999px; background:#f1f5f9; font-size:12px; font-weight:600; }
+            .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:12px; margin-bottom:18px; font-size:12px; }
+            .card { border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; background:#f8fafc; }
+            table { width:100%; border-collapse:collapse; font-size:12px; margin-bottom:20px; }
+            th { background:#f1f5f9; text-align:left; padding:8px 10px; border-bottom:1px solid #cbd5e1; font-weight:600; }
+            .signoff { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:28px; font-size:11px; color:#475569; }
+            .signoff div { border-top:1px solid #cbd5e1; padding-top:6px; }
+            @media print { body { padding: 12px; } }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <p style="margin:0;font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#64748b;">${tenant.name}</p>
+              <h1 style="margin:4px 0 0;font-size:20px;">Stock Transfer Challan</h1>
+              <p style="margin:4px 0 0;font-size:12px;font-family:monospace;color:#334155;">${trf.transferNumber}</p>
+            </div>
+            <div style="text-align:right;">
+              <span class="badge">${trf.status}</span>
+              <p style="margin:6px 0 0;font-size:12px;color:#475569;">Date: ${trf.transferDate ?? trf.createdAt}</p>
+              ${trf.carrierRef ? `<p style="margin:2px 0 0;font-size:12px;font-family:monospace;">Carrier: ${trf.carrierRef}</p>` : ''}
+            </div>
+          </div>
+          <div class="grid">
+            <div class="card"><strong>From (Source):</strong><br/>${trf.sourceWarehouseName}</div>
+            <div class="card"><strong>To (Destination):</strong><br/>${trf.destWarehouseName}</div>
+            <div class="card"><strong>Reason:</strong> ${trf.reason ?? 'Store Replenishment'}</div>
+            <div class="card"><strong>Expected Arrival:</strong> ${trf.expectedArrivalDate ?? '—'}</div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Product</th>
+                <th>Colour / Size</th>
+                <th style="text-align:right;">Dispatched</th>
+                <th style="text-align:right;">Received</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+          ${trf.notes ? `<p style="font-size:12px;"><strong>Notes:</strong> ${trf.notes}</p>` : ''}
+          ${trf.receiptRemarks ? `<p style="font-size:12px;"><strong>Receipt Remarks:</strong> ${trf.receiptRemarks}</p>` : ''}
+          <div class="signoff">
+            <div><strong>Requested By</strong><br/>${trf.requestedBy}</div>
+            <div><strong>Approved By</strong><br/>${trf.approvedBy ?? '—'}</div>
+            <div><strong>Dispatched By</strong><br/>${trf.dispatchedBy ?? '—'}</div>
+            <div><strong>Received By</strong><br/>${trf.receivedBy ?? '—'}</div>
+          </div>
+        </body>
+      </html>
+    `);
+    win.document.close();
+    win.focus();
+    win.print();
+  };
+
   const getItemMeta = (item: StockTransferItem) => {
     const prod = products.find((p) => p.id === item.productId);
     const variant = prod?.variants.find((v) => v.id === item.variantId);
@@ -213,7 +309,7 @@ export const TransfersPage: React.FC = () => {
     const firstBal = balances.find((b) => b.warehouseId === src && computeAvailableStock(b) > 0);
     setSourceWhId(src);
     setDestWhId(dst);
-    setTransferDate('2026-12-14');
+    setTransferDate(getTodayIsoDate());
     setExpectedArrivalDate('');
     setReason(TRANSFER_REASONS[0]);
     setSkuSearch('');
@@ -376,8 +472,8 @@ export const TransfersPage: React.FC = () => {
           </div>
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>
-              Showing <strong className="text-slate-800">{filteredTransfers.length}</strong> of{' '}
-              {transfers.length} transfer{transfers.length === 1 ? '' : 's'}
+              Showing <strong className="text-slate-800">{scopedFilteredTransfers.length}</strong> of{' '}
+              {scopedBaseTransfers.length} transfer{scopedBaseTransfers.length === 1 ? '' : 's'}
             </span>
             {hasActiveFilters && (
               <button
@@ -398,7 +494,7 @@ export const TransfersPage: React.FC = () => {
 
       {/* Compact Transfers Table */}
       <Card className="overflow-hidden">
-        {filteredTransfers.length === 0 ? (
+        {scopedFilteredTransfers.length === 0 ? (
           <CardContent className="p-6">
             <EmptyState
               icon={<RefreshCw className="w-6 h-6" />}
@@ -410,69 +506,83 @@ export const TransfersPage: React.FC = () => {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/90 text-[12px] font-semibold text-slate-700">
-                  <th className="py-3 px-4">Transfer # & Date</th>
-                  <th className="py-3 px-3">Route (From → To)</th>
-                  <th className="py-3 px-3">Items & Qty</th>
-                  <th className="py-3 px-3">Reason</th>
-                  <th className="py-3 px-3">Requested By</th>
-                  <th className="py-3 px-3">Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
+                <tr className="border-b border-slate-200 bg-slate-50/90 text-[12px] font-semibold text-slate-600">
+                  <th className="py-3 px-4 whitespace-nowrap">Transfer # & Date</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Route (From → To)</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Items & Qty</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Reason</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Requested By</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Status</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredTransfers.map((trf) => {
+                {scopedFilteredTransfers.map((trf) => {
                   const totalQty = trf.items.reduce((s, i) => s + i.quantity, 0);
                   const firstItem = trf.items[0];
                   return (
-                    <tr key={trf.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 whitespace-nowrap">
+                    <tr key={trf.id} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-3.5 px-4 whitespace-nowrap align-middle">
                         <p className="font-mono font-semibold text-slate-900 text-xs">
                           {trf.transferNumber}
                         </p>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-[11px] text-slate-500 mt-0.5">
                           {trf.transferDate ? `${trf.transferDate} • ` : ''}
                           {trf.createdAt}
                         </p>
                       </td>
-                      <td className="py-3 px-3">
-                        <div className="flex items-center gap-1.5 text-xs font-medium text-slate-800 flex-wrap">
-                          <span>{trf.sourceWarehouseName}</span>
-                          <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span>{trf.destWarehouseName}</span>
-                        </div>
+                      <td className="py-3.5 px-3 align-middle min-w-[200px]">
+                        <p className="text-xs font-medium text-slate-800 truncate max-w-[240px]" title={trf.sourceWarehouseName}>
+                          {trf.sourceWarehouseName}
+                        </p>
+                        <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5 truncate max-w-[240px]" title={trf.destWarehouseName}>
+                          <ArrowRight className="w-3 h-3 text-indigo-500 shrink-0" />
+                          <span className="truncate font-medium text-slate-700">{trf.destWarehouseName}</span>
+                        </p>
                       </td>
-                      <td className="py-3 px-3">
+                      <td className="py-3.5 px-3 whitespace-nowrap align-middle">
                         <p className="font-semibold text-slate-900 text-xs">
                           {trf.items.length} SKU{trf.items.length === 1 ? '' : 's'} • {totalQty} units
                         </p>
                         {firstItem && (
-                          <p className="text-[11.5px] font-mono text-slate-500 truncate max-w-[180px]">
+                          <p className="text-[11px] font-mono text-slate-500 mt-0.5 truncate max-w-[180px]">
                             {firstItem.sku}
                             {trf.items.length > 1 ? ` +${trf.items.length - 1} more` : ''}
                           </p>
                         )}
                       </td>
-                      <td className="py-3 px-3 text-xs text-slate-700">
+                      <td className="py-3.5 px-3 text-xs text-slate-700 whitespace-nowrap align-middle">
                         {trf.reason ?? 'Store Replenishment'}
                       </td>
-                      <td className="py-3 px-3 text-xs text-slate-700 whitespace-nowrap">
+                      <td className="py-3.5 px-3 text-xs text-slate-700 whitespace-nowrap align-middle">
                         {trf.requestedBy}
                       </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
+                      <td className="py-3.5 px-3 whitespace-nowrap align-middle">
                         <StatusPill tone={statusTone(trf.status)} hideIcon>
                           {trf.status}
                         </StatusPill>
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap align-middle">
+                        <div className="inline-flex items-center justify-end gap-1.5">
                           <Button
                             variant="outline"
                             size="sm"
+                            aria-label={`View ${trf.transferNumber}`}
+                            title="View transfer details"
                             onClick={() => setViewTrfId(trf.id)}
                           >
-                            <Eye className="w-3.5 h-3.5" /> View
+                            <Eye className="w-3.5 h-3.5" />
                           </Button>
+                          {trf.status === 'Draft' && canCreate && (
+                            <Button
+                              size="sm"
+                              onClick={() =>
+                                advanceStockTransfer({ transferId: trf.id, action: 'submit' })
+                              }
+                            >
+                              Submit
+                            </Button>
+                          )}
                           {trf.status === 'Pending Approval' &&
                             (canApproveTransfer(trf) ? (
                               <Button
@@ -513,7 +623,10 @@ export const TransfersPage: React.FC = () => {
                                   setReceiptRemarks(trf.receiptRemarks ?? '');
                                   const init: Record<string, number> = {};
                                   trf.items.forEach((i) => {
-                                    init[i.variantId] = i.receivedQuantity ?? i.quantity;
+                                    init[i.variantId] = Math.max(
+                                      0,
+                                      i.quantity - (i.receivedQuantity ?? 0)
+                                    );
                                   });
                                   setReceivedQtys(init);
                                 }}
@@ -525,6 +638,16 @@ export const TransfersPage: React.FC = () => {
                                 Awaiting {trf.destWarehouseName} receipt
                               </span>
                             ) : null)}
+                          {trf.status === 'Received' && canEditTransfer && (
+                            <Button
+                              size="sm"
+                              onClick={() =>
+                                advanceStockTransfer({ transferId: trf.id, action: 'confirm' })
+                              }
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Confirm
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -957,7 +1080,7 @@ export const TransfersPage: React.FC = () => {
                         setReceiptRemarks(viewTrf.receiptRemarks ?? '');
                         const init: Record<string, number> = {};
                         viewTrf.items.forEach((i) => {
-                          init[i.variantId] = i.receivedQuantity ?? i.quantity;
+                          init[i.variantId] = Math.max(0, i.quantity - (i.receivedQuantity ?? 0));
                         });
                         setReceivedQtys(init);
                       }}
@@ -994,9 +1117,14 @@ export const TransfersPage: React.FC = () => {
                   </Button>
                 )}
               </div>
-              <Button variant="outline" size="sm" onClick={() => setViewTrfId(null)}>
-                Close
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={() => printTransferChallan(viewTrf)}>
+                  <Printer className="w-3.5 h-3.5" /> Print Challan
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setViewTrfId(null)}>
+                  Close
+                </Button>
+              </div>
             </div>
           </div>
         )}
@@ -1067,6 +1195,8 @@ export const TransfersPage: React.FC = () => {
             <div className="space-y-2">
               {receivingTrf.items.map((item) => {
                 const meta = getItemMeta(item);
+                const alreadyReceived = item.receivedQuantity ?? 0;
+                const remaining = Math.max(0, item.quantity - alreadyReceived);
                 return (
                   <div
                     key={item.variantId}
@@ -1077,19 +1207,25 @@ export const TransfersPage: React.FC = () => {
                       <p className="text-xs text-slate-600">
                         {item.productName} ({meta.colour} / {meta.size}) • Dispatched:{' '}
                         <strong>{item.quantity}</strong>
+                        {alreadyReceived > 0 && (
+                          <span>
+                            {' '}• Received: <strong>{alreadyReceived}</strong> • Remaining:{' '}
+                            <strong>{remaining}</strong>
+                          </span>
+                        )}
                       </p>
                     </div>
                     <input
                       type="number"
                       min={0}
-                      max={item.quantity}
-                      value={receivedQtys[item.variantId] ?? item.quantity}
+                      max={remaining}
+                      value={receivedQtys[item.variantId] ?? remaining}
                       onChange={(e) =>
                         setReceivedQtys({
                           ...receivedQtys,
                           [item.variantId]: Math.max(
                             0,
-                            Math.min(item.quantity, Number(e.target.value))
+                            Math.min(remaining, Number(e.target.value))
                           ),
                         })
                       }
