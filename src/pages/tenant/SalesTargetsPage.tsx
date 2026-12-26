@@ -11,7 +11,6 @@ import {
   Lock,
   Plus,
   Search,
-  SlidersHorizontal,
   Target,
   TrendingUp,
   UserCheck,
@@ -526,12 +525,6 @@ export const SalesTargetsPage: React.FC = () => {
         onNavigate={(to) => navigate(to)}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
-            {canConfigure && (
-              <Button size="sm" variant="outline" onClick={() => setBasisSettingsOpen(true)}>
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                Target Basis Settings
-              </Button>
-            )}
             {canCreate && (
               <Button size="sm" onClick={openCreate}>
                 <Plus className="w-3.5 h-3.5" />

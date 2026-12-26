@@ -29,7 +29,7 @@ import { cn } from '@/components/branding/Logos';
 
 export const ReturnsExchangesPage: React.FC = () => {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const returns = useAppStore((s) => s.tenantReturns[s.activeTenantId] ?? []);
   const creditNotes = useAppStore((s) => s.tenantCreditNotes[s.activeTenantId] ?? []);
   const storeCredits = useAppStore((s) => s.tenantStoreCredits[s.activeTenantId] ?? {});
@@ -62,10 +62,12 @@ export const ReturnsExchangesPage: React.FC = () => {
       if (matched) {
         setSelectedSaleId(matched.id);
         setCreateOpen(true);
-        navigate('/returns-exchanges', { replace: true });
+        const next = new URLSearchParams(searchParams);
+        next.delete('bill');
+        setSearchParams(next, { replace: true });
       }
     }
-  }, [searchParams, posSales, navigate]);
+  }, [searchParams, posSales, setSearchParams]);
 
   if (!tenant || !user) return null;
 

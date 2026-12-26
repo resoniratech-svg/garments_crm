@@ -12,6 +12,8 @@ interface LineItemsEditorProps {
   products: ProductRecord[];
   balances?: StockBalanceRecord[];
   warehouseId?: string;
+  locations?: Array<{ id: string; name: string; kind?: string }>;
+  onSelectLocation?: (locationId: string) => void;
   tenant: TenantConfig;
 }
 
@@ -21,6 +23,8 @@ export const LineItemsEditor: React.FC<LineItemsEditorProps> = ({
   products,
   balances,
   warehouseId,
+  locations,
+  onSelectLocation,
   tenant,
 }) => {
   const flatVariants = products.flatMap((p) =>
@@ -96,11 +100,20 @@ export const LineItemsEditor: React.FC<LineItemsEditorProps> = ({
                   onChange={(e) => updateSku(idx, e.target.value)}
                   className="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white font-medium"
                 >
-                  {flatVariants.map(({ product, variant }) => (
-                    <option key={variant.id} value={variant.id}>
-                      {variant.sku} — {product.name} ({fmt(variant.sellingPrice)})
-                    </option>
-                  ))}
+                  {flatVariants.map(({ product, variant }) => {
+                    const skuAvail = getAvailable(variant.id);
+                    const stockText =
+                      skuAvail === null
+                        ? ''
+                        : skuAvail > 0
+                          ? ` • Avail: ${skuAvail}`
+                          : ' • Out of Stock (0)';
+                    return (
+                      <option key={variant.id} value={variant.id}>
+                        {variant.sku} — {product.name} ({fmt(variant.sellingPrice)}){stockText}
+                      </option>
+                    );
+                  })}
                 </select>
                 {lines.length > 1 && (
                   <button
@@ -167,6 +180,52 @@ export const LineItemsEditor: React.FC<LineItemsEditorProps> = ({
                   </div>
                 </div>
               </div>
+
+              {avail !== null && (avail === 0 || line.quantity > avail) && (() => {
+                const altStocks = (balances ?? [])
+                  .filter(
+                    (b) =>
+                      b.variantId === line.variantId &&
+                      b.warehouseId !== warehouseId &&
+                      computeAvailableStock(b) > 0
+                  )
+                  .map((b) => {
+                    const loc = locations?.find((l) => l.id === b.warehouseId);
+                    return {
+                      id: b.warehouseId,
+                      name: loc?.name ?? b.warehouseName,
+                      kind: loc?.kind,
+                      avail: computeAvailableStock(b),
+                    };
+                  });
+                return (
+                  <div className="p-2.5 rounded-lg border border-amber-200 bg-amber-50/80 text-[11px] text-amber-900 space-y-1.5">
+                    <p className="font-semibold">
+                      {avail === 0
+                        ? 'Out of stock at the selected fulfilment location.'
+                        : `Only ${avail} available at the selected location (requested ${line.quantity}).`}
+                    </p>
+                    {altStocks.length > 0 ? (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-amber-800">Available at:</span>
+                        {altStocks.map((alt) => (
+                          <button
+                            key={alt.id}
+                            type="button"
+                            onClick={() => onSelectLocation?.(alt.id)}
+                            className="px-2 py-0.5 rounded-md bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100 transition-colors"
+                          >
+                            {alt.name}
+                            {alt.kind ? ` (${alt.kind})` : ''} • {alt.avail} avail
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-rose-700">No stock available at any other warehouse or store.</p>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           );
         })}

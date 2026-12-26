@@ -4,6 +4,7 @@ import { History, Lock, Printer, RefreshCw, Search } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
+import { printPosReceiptHtml } from '@/utils/posPrint';
 import { PosSaleRecord } from '@/types/erp';
 import {
   Button,
@@ -18,7 +19,6 @@ import {
 export const SalesHistoryPage: React.FC = () => {
   const navigate = useNavigate();
   const sales = useAppStore((s) => s.tenantPosSales[s.activeTenantId] ?? []);
-  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can } = usePermissions();
 
   const [search, setSearch] = useState('');
@@ -58,13 +58,6 @@ export const SalesHistoryPage: React.FC = () => {
         description={`Completed POS bills, cashier audit trail, receipts, and return initiation in ${tenant.name}.`}
         badge={<StatusPill tone="accent">{sales.length} Bills</StatusPill>}
         onNavigate={(to) => navigate(to)}
-        actions={
-          can('pos_billing', 'create') && (
-            <Button size="sm" onClick={() => navigate('/pos-billing')}>
-              Open POS Counter
-            </Button>
-          )
-        }
       />
 
       <Card>
@@ -102,7 +95,6 @@ export const SalesHistoryPage: React.FC = () => {
                   <th className="py-3 px-4">Bill #</th>
                   <th className="py-3 px-3">Time</th>
                   <th className="py-3 px-3">Store</th>
-                  <th className="py-3 px-3">Cashier</th>
                   <th className="py-3 px-3">Customer</th>
                   <th className="py-3 px-3">Items</th>
                   <th className="py-3 px-3">Method</th>
@@ -129,9 +121,6 @@ export const SalesHistoryPage: React.FC = () => {
                     <td className="py-3 px-3 text-[13px] font-medium text-slate-800 whitespace-nowrap">
                       {s.storeName}
                     </td>
-                    <td className="py-3 px-3 text-[13px] text-slate-600 whitespace-nowrap">
-                      {s.cashierName}
-                    </td>
                     <td className="py-3 px-3 font-medium text-slate-800 whitespace-nowrap">
                       {s.customerName}
                     </td>
@@ -145,7 +134,9 @@ export const SalesHistoryPage: React.FC = () => {
                       {fmt(s.grandTotal)}
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap">
-                      <StatusPill tone={s.status === 'Completed' ? 'success' : 'warning'}>{s.status}</StatusPill>
+                      <StatusPill tone={s.status === 'Completed' ? 'success' : 'warning'}>
+                        {s.status === 'Partially Returned' ? 'Returned' : s.status}
+                      </StatusPill>
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
@@ -158,10 +149,12 @@ export const SalesHistoryPage: React.FC = () => {
                         >
                           <Printer className="w-3.5 h-3.5" />
                         </button>
-                        {can('returns_exchanges', 'create') && (
+                        {s.status === 'Completed' && can('returns_exchanges', 'create') && (
                           <button
                             type="button"
-                            onClick={() => navigate(`/returns-exchanges?bill=${encodeURIComponent(s.billNumber)}`)}
+                            onClick={() =>
+                              navigate(`/sales-history?tab=returns&bill=${encodeURIComponent(s.billNumber)}`)
+                            }
                             title="Initiate Return"
                             aria-label={`Initiate return for ${s.billNumber}`}
                             className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
@@ -186,7 +179,15 @@ export const SalesHistoryPage: React.FC = () => {
         footer={
           <Button
             size="sm"
-            onClick={() => addToast({ title: `Printed ${selectedSale?.billNumber}`, tone: 'info' })}
+            onClick={() =>
+              selectedSale &&
+              printPosReceiptHtml({
+                sale: selectedSale,
+                tenant,
+                formatMoney: fmt,
+                documentTitle: 'Store Tax Receipt (Duplicate Copy)',
+              })
+            }
           >
             <Printer className="w-3.5 h-3.5" /> Print Copy
           </Button>

@@ -15,6 +15,7 @@ import {
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
+import { printPosReceiptHtml } from '@/utils/posPrint';
 import { computeDocumentTotals } from '@/data/salesBillingData';
 import { computeAvailableStock } from '@/data/inventoryData';
 import { CommercialLineItem, PosPaymentMethod, PosSaleRecord } from '@/types/erp';
@@ -187,6 +188,9 @@ export const PosBillingPage: React.FC = () => {
     }
   };
 
+  const printPosReceipt = (sale: PosSaleRecord) =>
+    printPosReceiptHtml({ sale, tenant, formatMoney: fmt });
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -206,11 +210,6 @@ export const PosBillingPage: React.FC = () => {
                 <option key={s.id} value={s.id}>{s.name}</option>
               ))}
             </select>
-            {can('sales_history', 'view') && (
-              <Button variant="outline" size="sm" onClick={() => navigate('/sales-history')}>
-                Sales History
-              </Button>
-            )}
           </div>
         }
       />
@@ -522,12 +521,7 @@ export const PosBillingPage: React.FC = () => {
         footer={
           <Button
             size="sm"
-            onClick={() =>
-              addToast({
-                title: `Receipt ${receiptSale?.billNumber} sent to thermal printer`,
-                tone: 'info',
-              })
-            }
+            onClick={() => receiptSale && printPosReceipt(receiptSale)}
           >
             <Printer className="w-3.5 h-3.5" /> Print Receipt
           </Button>

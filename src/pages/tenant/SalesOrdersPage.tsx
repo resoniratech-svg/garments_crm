@@ -9,6 +9,7 @@ import {
   Plus,
   Receipt,
   Search,
+  Trash2,
   Truck,
   X,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import { formatTenantCurrency } from '@/data/tenants';
 import { getTenantTodayDate } from '@/utils/date';
 import { CommercialLineItem, SalesOrderRecord, SalesOrderStatus } from '@/types/erp';
 import { LineItemsEditor } from '@/components/sales/LineItemsEditor';
+import { computeAvailableStock } from '@/data/inventoryData';
 import {
   Button,
   Card,
@@ -37,11 +39,13 @@ export const SalesOrdersPage: React.FC = () => {
   const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
   const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
   const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
+  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
   const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
 
   const createDirectOrder = useAppStore((s) => s.createDirectOrder);
   const confirmSalesOrder = useAppStore((s) => s.confirmSalesOrder);
   const cancelSalesOrder = useAppStore((s) => s.cancelSalesOrder);
+  const deleteSalesOrder = useAppStore((s) => s.deleteSalesOrder);
   const createInvoice = useAppStore((s) => s.createInvoice);
   const addToast = useAppStore((s) => s.addToast);
 
@@ -72,9 +76,11 @@ export const SalesOrdersPage: React.FC = () => {
   };
 
   const [custId, setCustId] = useState('');
+  const [custAddress, setCustAddress] = useState('');
   const [whId, setWhId] = useState('');
   const [deliveryDate, setDeliveryDate] = useState(() => addDaysIso(tenantToday, 4));
   const [paymentTerms, setPaymentTerms] = useState('Net 30 Days');
+  const [initialStatus, setInitialStatus] = useState<'Draft' | 'Confirmed'>('Draft');
   const [submitForApproval, setSubmitForApproval] = useState(false);
   const [lines, setLines] = useState<CommercialLineItem[]>([]);
 
@@ -130,10 +136,13 @@ export const SalesOrdersPage: React.FC = () => {
   const openDirectOrder = () => {
     const firstProd = products[0];
     const firstVar = firstProd?.variants[0];
-    setCustId(customers[0]?.id ?? '');
+    const firstCust = customers[0];
+    setCustId(firstCust?.id ?? '');
+    setCustAddress([firstCust?.address, firstCust?.city].filter(Boolean).join(', '));
     setWhId(warehouses[0]?.id ?? '');
     setDeliveryDate(addDaysIso(tenantToday, 4));
     setPaymentTerms('Net 30 Days');
+    setInitialStatus('Draft');
     setSubmitForApproval(false);
     setLines(
       firstProd && firstVar
@@ -166,11 +175,13 @@ export const SalesOrdersPage: React.FC = () => {
     setFormError(null);
     createDirectOrder({
       customerId: custId,
+      customerAddress: custAddress,
       warehouseId: whId,
       lines,
       paymentTerms,
       deliveryDate,
       submitForApproval,
+      initialStatus,
     });
     setDirectOpen(false);
   };
@@ -335,16 +346,29 @@ export const SalesOrdersPage: React.FC = () => {
                     <td className="py-3 px-4 whitespace-nowrap">
                       <StatusPill tone={toneForStatus(o.status)}>{o.status}</StatusPill>
                     </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setViewingOrder(o)}
-                        title="View order details"
-                        aria-label={`View order ${o.orderNumber}`}
-                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
-                      >
-                        <Eye className="w-4 h-4" />
-                      </button>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setViewingOrder(o)}
+                          title="View order details"
+                          aria-label={`View order ${o.orderNumber}`}
+                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+                        {(can('sales_orders', 'edit') || canCreate) && (
+                          <button
+                            type="button"
+                            onClick={() => deleteSalesOrder(o.id)}
+                            title="Delete order"
+                            aria-label={`Delete order ${o.orderNumber}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-rose-600 hover:bg-rose-50 hover:border-rose-200 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -373,7 +397,11 @@ export const SalesOrdersPage: React.FC = () => {
               <label className="block font-semibold text-slate-700 mb-1">Customer</label>
               <SearchableSelect
                 value={custId}
-                onChange={setCustId}
+                onChange={(id) => {
+                  setCustId(id);
+                  const c = customers.find((x) => x.id === id);
+                  setCustAddress([c?.address, c?.city].filter(Boolean).join(', '));
+                }}
                 options={customers.map((c) => ({
                   value: c.id,
                   label: c.businessName,
@@ -386,19 +414,48 @@ export const SalesOrdersPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Fulfilment Warehouse</label>
+              <label className="block font-semibold text-slate-700 mb-1">Fulfilment Warehouse / Store</label>
               <SearchableSelect
                 value={whId}
                 onChange={setWhId}
-                options={warehouses.map((w) => ({
-                  value: w.id,
-                  label: w.name,
-                  sublabel: tenant.branches.find((b) => b.id === w.branchId)?.name ?? '',
-                }))}
-                allLabel="Select Warehouse"
-                searchPlaceholder="Search warehouse or branch..."
-                ariaLabel="Select Fulfilment Warehouse"
+                options={[
+                  ...warehouses.map((w) => {
+                    const totalAvail = balances
+                      .filter((b) => b.warehouseId === w.id)
+                      .reduce((sum, b) => sum + computeAvailableStock(b), 0);
+                    const branchName = tenant.branches.find((b) => b.id === w.branchId)?.name ?? '';
+                    return {
+                      value: w.id,
+                      label: w.name,
+                      sublabel: ['Warehouse', branchName, `${totalAvail} units avail`].filter(Boolean).join(' • '),
+                    };
+                  }),
+                  ...stores.map((st) => {
+                    const totalAvail = balances
+                      .filter((b) => b.warehouseId === st.id)
+                      .reduce((sum, b) => sum + computeAvailableStock(b), 0);
+                    const branchName = tenant.branches.find((b) => b.id === st.branchId)?.name ?? '';
+                    return {
+                      value: st.id,
+                      label: st.name,
+                      sublabel: ['Store', branchName, `${totalAvail} units avail`].filter(Boolean).join(' • '),
+                    };
+                  }),
+                ]}
+                allLabel="Select Warehouse / Store"
+                searchPlaceholder="Search warehouse, store, or branch..."
+                ariaLabel="Select Fulfilment Warehouse or Store"
                 fullWidth
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-slate-700 mb-1">Customer Address</label>
+              <input
+                type="text"
+                value={custAddress}
+                onChange={(e) => setCustAddress(e.target.value)}
+                placeholder="Customer address auto-populated on selection..."
+                className="w-full h-9 px-3 rounded-lg border border-slate-200"
               />
             </div>
             <div>
@@ -420,6 +477,11 @@ export const SalesOrdersPage: React.FC = () => {
             products={products}
             balances={balances}
             warehouseId={whId}
+            locations={[
+              ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' })),
+              ...stores.map((st) => ({ id: st.id, name: st.name, kind: 'Store' })),
+            ]}
+            onSelectLocation={setWhId}
             tenant={tenant}
           />
 
@@ -432,6 +494,19 @@ export const SalesOrdersPage: React.FC = () => {
               className="rounded border-slate-300 text-accent"
             />
           </label>
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Order Status</label>
+            <select
+              value={initialStatus}
+              onChange={(e) => setInitialStatus(e.target.value as 'Draft' | 'Confirmed')}
+              disabled={submitForApproval}
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-slate-800 disabled:opacity-60"
+            >
+              <option value="Draft">Draft</option>
+              <option value="Confirmed">Confirmed</option>
+            </select>
+          </div>
 
           <ModalActions>
             <ModalCancelButton />
@@ -570,9 +645,10 @@ export const SalesOrdersPage: React.FC = () => {
                     <Truck className="w-3.5 h-3.5" /> Fulfil / Dispatch
                   </Button>
                 )}
-              {(viewingOrder.status === 'Confirmed' ||
-                viewingOrder.status === 'Processing' ||
-                viewingOrder.status === 'Dispatched') &&
+              {(viewingOrder.status === 'Dispatched' ||
+                viewingOrder.status === 'Completed' ||
+                (viewingOrder.status === 'Processing' &&
+                  viewingOrder.lines.some((l) => (l.dispatchedQty ?? 0) > 0))) &&
                 !viewingOrder.invoicedId &&
                 can('invoices', 'create') && (
                   <Button

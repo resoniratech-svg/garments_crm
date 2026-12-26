@@ -494,8 +494,10 @@ interface AppState {
     action: 'submit' | 'approve' | 'dispatch' | 'receive' | 'confirm' | 'cancel';
     receivedQuantities?: Record<string, number>;
     carrierRef?: string;
+    transport?: import('@/types/erp').TransportDetails;
     receiptRemarks?: string;
   }) => { ok: boolean; error?: string };
+  deleteStockTransfer: (transferId: string) => void;
 
   // Phase 6 Actions
   upsertQuotation: (quote: QuotationRecord, isNew: boolean) => void;
@@ -511,20 +513,28 @@ interface AppState {
   };
   createDirectOrder: (params: {
     customerId: string;
+    customerAddress?: string;
     warehouseId: string;
     lines: CommercialLineItem[];
     paymentTerms: string;
     deliveryDate: string;
     submitForApproval: boolean;
+    initialStatus?: 'Draft' | 'Confirmed';
   }) => SalesOrderRecord;
   confirmSalesOrder: (orderId: string) => { ok: boolean; error?: string };
   cancelSalesOrder: (orderId: string) => void;
+  deleteSalesOrder: (orderId: string) => void;
   dispatchSalesOrder: (params: {
     orderId: string;
     dispatchQtys: Record<string, number>;
     carrier: string;
     deliveryReference: string;
+    transport?: import('@/types/erp').TransportDetails;
   }) => { ok: boolean; error?: string; dispatch?: DispatchRecord };
+  markDispatchDelivered: (params: {
+    dispatchId: string;
+    podRemarks?: string;
+  }) => { ok: boolean; error?: string };
   createInvoice: (params: {
     orderId?: string;
     customerId: string;
@@ -4803,6 +4813,7 @@ export const useAppStore = create<AppState>()(
     action,
     receivedQuantities,
     carrierRef,
+    transport,
     receiptRemarks,
   }) => {
     const tid = get().activeTenantId;
@@ -4937,6 +4948,10 @@ export const useAppStore = create<AppState>()(
     }
 
     if (action === 'dispatch') {
+      const resolvedRef =
+        transport?.trackingOrVehicleRef?.trim() || carrierRef?.trim() || '';
+      const resolvedCarrier = transport?.carrierName?.trim() || '';
+      const refSummary = [resolvedCarrier, resolvedRef].filter(Boolean).join(' • ');
       for (const item of trf.items) {
         const srcBal = balances.find(
           (b) => b.variantId === item.variantId && b.warehouseId === trf.sourceWarehouseId
@@ -4958,7 +4973,7 @@ export const useAppStore = create<AppState>()(
         newMovements.push({
           id: `${tid}-mv-${Date.now().toString(36)}-${item.sku}`,
           reference: trf.transferNumber,
-          referenceNumber: carrierRef?.trim() || undefined,
+          referenceNumber: resolvedRef || undefined,
           timestamp: nowLabel(),
           productId: item.productId,
           productName: item.productName,
@@ -4972,7 +4987,7 @@ export const useAppStore = create<AppState>()(
           previousOnHand: srcBal.onHand,
           quantityDelta: -item.quantity,
           balanceAfter: nextOnHand,
-          reason: `Dispatched to ${trf.destWarehouseName}${carrierRef?.trim() ? ` (${carrierRef.trim()})` : ''}`,
+          reason: `Dispatched to ${trf.destWarehouseName}${refSummary ? ` (${refSummary})` : ''}`,
           actorName: actor?.name ?? 'Warehouse Lead',
           authorizedBy: trf.approvedBy ?? actor?.name ?? 'Manager',
           approvalStatus: 'Approved',
@@ -4992,8 +5007,9 @@ export const useAppStore = create<AppState>()(
             t.id === transferId
               ? {
                   ...t,
-                  status: 'In Transit',
-                  carrierRef: carrierRef?.trim() || t.carrierRef,
+                  status: 'Dispatched',
+                  carrierRef: resolvedRef || t.carrierRef,
+                  transport: transport ?? t.transport,
                   dispatchedBy: actor?.name ?? 'Warehouse Lead',
                   updatedAt: nowLabel(),
                 }
@@ -5006,12 +5022,12 @@ export const useAppStore = create<AppState>()(
         module: 'Inventory',
         recordRef: trf.transferNumber,
         outcome: 'Success',
-        changeSummary: `${trf.sourceWarehouseName} → ${trf.destWarehouseName}${carrierRef?.trim() ? ` • Ref: ${carrierRef.trim()}` : ''}`,
+        changeSummary: `${trf.sourceWarehouseName} → ${trf.destWarehouseName}${refSummary ? ` • ${refSummary}` : ''}`,
       });
       get().addToast({
         title: `${trf.transferNumber} dispatched`,
-        description: `Stock deducted from ${trf.sourceWarehouseName} and placed in transit.`,
-        tone: 'info',
+        description: `Stock deducted from ${trf.sourceWarehouseName} and dispatch recorded.`,
+        tone: 'success',
       });
       return { ok: true };
     }
@@ -5193,6 +5209,47 @@ export const useAppStore = create<AppState>()(
     return { ok: false, error: 'Unsupported action.' };
   },
 
+  deleteStockTransfer: (transferId) => {
+    const tid = get().activeTenantId;
+    const transfers = get().tenantStockTransfers[tid] ?? [];
+    const target = transfers.find((t) => t.id === transferId);
+    if (!target) return;
+
+    let balances = get().tenantStockBalances[tid] ?? [];
+    if (target.status === 'Approved') {
+      balances = balances.map((b) => {
+        if (b.warehouseId !== target.sourceWarehouseId) return b;
+        const match = target.items.find((i) => i.variantId === b.variantId);
+        return match
+          ? { ...b, reserved: Math.max(0, b.reserved - match.quantity), lastUpdated: nowLabel() }
+          : b;
+      });
+    }
+
+    set((s) => ({
+      tenantStockBalances:
+        target.status === 'Approved'
+          ? { ...s.tenantStockBalances, [tid]: balances }
+          : s.tenantStockBalances,
+      tenantStockTransfers: {
+        ...s.tenantStockTransfers,
+        [tid]: transfers.filter((t) => t.id !== transferId),
+      },
+    }));
+
+    get().logTenantAudit({
+      action: `Deleted Transfer ${target.transferNumber}`,
+      module: 'Inventory',
+      recordRef: target.transferNumber,
+      outcome: 'Success',
+      changeSummary: `${target.sourceWarehouseName} → ${target.destWarehouseName}`,
+    });
+    get().addToast({
+      title: `${target.transferNumber} deleted`,
+      tone: 'warning',
+    });
+  },
+
   /* ---------------------------------------------------------------------- */
   /*                            Phase 6 Actions                             */
   /* ---------------------------------------------------------------------- */
@@ -5308,7 +5365,16 @@ export const useAppStore = create<AppState>()(
     return { ok: true, order: { ...newOrder, status: 'Confirmed', stockReserved: true } };
   },
 
-  createDirectOrder: ({ customerId, warehouseId, lines, paymentTerms, deliveryDate, submitForApproval }) => {
+  createDirectOrder: ({
+    customerId,
+    customerAddress,
+    warehouseId,
+    lines,
+    paymentTerms,
+    deliveryDate,
+    submitForApproval,
+    initialStatus,
+  }) => {
     const tid = get().activeTenantId;
     const actor = get().currentUser;
     const customers = get().tenantCustomers[tid] ?? [];
@@ -5316,8 +5382,14 @@ export const useAppStore = create<AppState>()(
     const orders = get().tenantSalesOrders[tid] ?? [];
 
     const cust = customers.find((c) => c.id === customerId);
-    const wh = warehouses.find((w) => w.id === warehouseId) ?? warehouses[0];
+    const stores = get().tenantStores[tid] ?? [];
+    const allLocations = [...warehouses, ...stores];
+    const wh = allLocations.find((w) => w.id === warehouseId) ?? warehouses[0] ?? stores[0];
     const totals = computeDocumentTotals(lines);
+    const resolvedAddress =
+      customerAddress?.trim() ||
+      [cust?.address, cust?.city].filter(Boolean).join(', ') ||
+      undefined;
 
     const newOrder: SalesOrderRecord = {
       id: `${tid}-so-${Date.now().toString(36)}`,
@@ -5325,6 +5397,7 @@ export const useAppStore = create<AppState>()(
       source: 'Direct',
       customerId: cust?.id ?? customerId,
       customerName: cust?.businessName ?? 'Direct Customer',
+      customerAddress: resolvedAddress,
       ownerId: actor?.id ?? 'owner',
       ownerName: actor?.name ?? 'Sales Rep',
       reportingManagerId: (get().tenantEmployees[tid] ?? []).find((e) => e.id === actor?.id)?.reportingManagerId,
@@ -5348,9 +5421,22 @@ export const useAppStore = create<AppState>()(
       },
     }));
 
+    if (!submitForApproval && initialStatus === 'Confirmed') {
+      const confirmRes = get().confirmSalesOrder(newOrder.id);
+      if (!confirmRes.ok) {
+        get().addToast({
+          title: `Order ${newOrder.orderNumber} saved as Draft`,
+          description: confirmRes.error,
+          tone: 'warning',
+        });
+        return newOrder;
+      }
+      return { ...newOrder, status: 'Confirmed', stockReserved: true };
+    }
+
     get().addToast({
       title: `Direct Order ${newOrder.orderNumber} created`,
-      description: submitForApproval ? 'Submitted for approval before stock reservation.' : 'Ready to confirm & reserve stock.',
+      description: submitForApproval ? 'Submitted for approval before stock reservation.' : 'Saved as Draft.',
       tone: 'success',
     });
 
@@ -5506,7 +5592,48 @@ export const useAppStore = create<AppState>()(
     });
   },
 
-  dispatchSalesOrder: ({ orderId, dispatchQtys, carrier, deliveryReference }) => {
+  deleteSalesOrder: (orderId) => {
+    const tid = get().activeTenantId;
+    const orders = get().tenantSalesOrders[tid] ?? [];
+    const order = orders.find((o) => o.id === orderId);
+    if (!order) return;
+
+    let balances = [...(get().tenantStockBalances[tid] ?? [])];
+    if (order.stockReserved && order.status !== 'Cancelled') {
+      for (const line of order.lines) {
+        const remainingReserved = Math.max(0, line.quantity - (line.dispatchedQty ?? 0));
+        balances = balances.map((b) =>
+          b.variantId === line.variantId && b.warehouseId === order.warehouseId
+            ? { ...b, reserved: Math.max(0, b.reserved - remainingReserved), lastUpdated: nowLabel() }
+            : b
+        );
+      }
+    }
+
+    set((s) => ({
+      tenantStockBalances: order.stockReserved
+        ? { ...s.tenantStockBalances, [tid]: balances }
+        : s.tenantStockBalances,
+      tenantSalesOrders: {
+        ...s.tenantSalesOrders,
+        [tid]: orders.filter((o) => o.id !== orderId),
+      },
+    }));
+
+    get().logTenantAudit({
+      action: `Deleted Sales Order ${order.orderNumber}`,
+      module: 'Sales',
+      recordRef: order.orderNumber,
+      outcome: 'Success',
+      changeSummary: `${order.customerName} • ${order.warehouseName}`,
+    });
+    get().addToast({
+      title: `${order.orderNumber} deleted`,
+      tone: 'warning',
+    });
+  },
+
+  dispatchSalesOrder: ({ orderId, dispatchQtys, carrier, deliveryReference, transport }) => {
     const tid = get().activeTenantId;
     const actor = get().currentUser;
     const orders = get().tenantSalesOrders[tid] ?? [];
@@ -5581,6 +5708,12 @@ export const useAppStore = create<AppState>()(
     }));
     const allDispatched = updatedLines.every((l) => (l.dispatchedQty ?? 0) >= l.quantity);
 
+    const resolvedCarrier = transport?.carrierName?.trim() || carrier || 'Express Logistics';
+    const resolvedRef =
+      transport?.trackingOrVehicleRef?.trim() ||
+      deliveryReference ||
+      `TRACK-${Date.now().toString().slice(-6)}`;
+
     const dispatchRec: DispatchRecord = {
       id: `${tid}-dsp-${Date.now().toString(36)}`,
       dispatchNumber: `DSP-${tid.toUpperCase().slice(0, 3)}-${300 + dispatches.length + 1}`,
@@ -5590,8 +5723,9 @@ export const useAppStore = create<AppState>()(
       warehouseId: order.warehouseId,
       warehouseName: order.warehouseName,
       items: itemsToShip,
-      deliveryReference: deliveryReference || `TRACK-${Date.now().toString().slice(-6)}`,
-      carrier: carrier || 'Express Logistics',
+      deliveryReference: resolvedRef,
+      carrier: resolvedCarrier,
+      transport,
       isPartial: !allDispatched,
       dispatchedBy: actor?.name ?? 'Dispatch Staff',
       dispatchedAt: nowLabel(),
@@ -5632,6 +5766,14 @@ export const useAppStore = create<AppState>()(
       },
     }));
 
+    get().logTenantAudit({
+      action: `Dispatched Order ${order.orderNumber} (${dispatchRec.dispatchNumber})`,
+      module: 'Sales',
+      recordRef: dispatchRec.dispatchNumber,
+      outcome: 'Success',
+      changeSummary: `${order.customerName} • ${itemsToShip.length} SKU(s) • ${resolvedCarrier} (${resolvedRef})`,
+    });
+
     get().addToast({
       title: `${dispatchRec.dispatchNumber} dispatched (${allDispatched ? 'Full' : 'Partial'})`,
       description: `Stock updated and movement posted for ${order.orderNumber}.`,
@@ -5639,6 +5781,56 @@ export const useAppStore = create<AppState>()(
     });
 
     return { ok: true, dispatch: dispatchRec };
+  },
+
+  markDispatchDelivered: ({ dispatchId, podRemarks }) => {
+    const tid = get().activeTenantId;
+    const dispatches = get().tenantDispatches[tid] ?? [];
+    const target = dispatches.find((d) => d.id === dispatchId);
+    if (!target) return { ok: false, error: 'Dispatch record not found.' };
+
+    const updatedDispatches = dispatches.map((d) =>
+      d.id === dispatchId
+        ? {
+            ...d,
+            deliveryStatus: 'Delivered' as const,
+            deliveredAt: nowLabel(),
+            podRemarks: podRemarks?.trim() || d.podRemarks,
+          }
+        : d
+    );
+    const orderDispatches = updatedDispatches.filter((d) => d.orderId === target.orderId);
+    const allDelivered =
+      orderDispatches.length > 0 &&
+      orderDispatches.every((d) => d.deliveryStatus === 'Delivered');
+
+    set((s) => ({
+      tenantDispatches: { ...s.tenantDispatches, [tid]: updatedDispatches },
+      tenantSalesOrders: {
+        ...s.tenantSalesOrders,
+        [tid]: (s.tenantSalesOrders[tid] ?? []).map((o) =>
+          o.id === target.orderId && o.status === 'Dispatched' && allDelivered
+            ? { ...o, status: 'Completed' }
+            : o
+        ),
+      },
+    }));
+
+    get().logTenantAudit({
+      action: `Marked Dispatch ${target.dispatchNumber} Delivered`,
+      module: 'Sales',
+      recordRef: target.dispatchNumber,
+      outcome: 'Success',
+      changeSummary: `${target.orderNumber} • ${target.customerName}${podRemarks?.trim() ? ` • POD: ${podRemarks.trim()}` : ''}`,
+    });
+
+    get().addToast({
+      title: `${target.dispatchNumber} marked Delivered`,
+      description: `${target.orderNumber} delivery confirmed.`,
+      tone: 'success',
+    });
+
+    return { ok: true };
   },
 
   createInvoice: ({ orderId, customerId, lines, dueDate, terms }) => {
@@ -6113,7 +6305,7 @@ export const useAppStore = create<AppState>()(
         ? {
             ...s.tenantPosSales,
             [tid]: (s.tenantPosSales[tid] ?? []).map((ps) =>
-              ps.id === params.sourceSaleId ? { ...ps, status: 'Partially Returned' } : ps
+              ps.id === params.sourceSaleId ? { ...ps, status: 'Returned' } : ps
             ),
           }
         : s.tenantPosSales,

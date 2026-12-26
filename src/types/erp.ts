@@ -1019,6 +1019,7 @@ export type TransferStatus =
   | 'Draft'
   | 'Pending Approval'
   | 'Approved'
+  | 'Dispatched'
   | 'In Transit'
   | 'Partially Received'
   | 'Received'
@@ -1036,6 +1037,19 @@ export interface StockTransferItem {
   receivedQuantity?: number;
 }
 
+export type DispatchMode = 'Own Fleet' | 'Courier / Parcel' | 'Transport / Lorry' | 'Other';
+
+export interface TransportDetails {
+  dispatchMode?: DispatchMode;
+  customDispatchMode?: string;
+  carrierName?: string;
+  trackingOrVehicleRef?: string;
+  driverName?: string;
+  driverPhone?: string;
+  driverContact?: string;
+  dispatchNotes?: string;
+}
+
 export interface StockTransferRecord {
   id: string;
   transferNumber: string;
@@ -1050,6 +1064,7 @@ export interface StockTransferRecord {
   transferDate?: string;
   expectedArrivalDate?: string;
   carrierRef?: string;
+  transport?: TransportDetails;
   receiptRemarks?: string;
   requestedBy: string;
   approvedBy?: string;
@@ -1086,6 +1101,7 @@ export interface QuotationRecord {
   quoteNumber: string;
   customerId: string;
   customerName: string;
+  customerAddress?: string;
   ownerId: string;
   ownerName: string;
   reportingManagerId?: string;
@@ -1128,6 +1144,7 @@ export interface SalesOrderRecord {
   quotationNumber?: string;
   customerId: string;
   customerName: string;
+  customerAddress?: string;
   ownerId: string;
   ownerName: string;
   reportingManagerId?: string;
@@ -1165,9 +1182,13 @@ export interface DispatchRecord {
   }>;
   deliveryReference: string;
   carrier: string;
+  transport?: TransportDetails;
   isPartial: boolean;
   dispatchedBy: string;
   dispatchedAt: string;
+  deliveryStatus?: 'Dispatched' | 'Delivered';
+  deliveredAt?: string;
+  podRemarks?: string;
 }
 
 export type InvoiceStatus = 'Unpaid' | 'Partially Paid' | 'Paid' | 'Overdue';
@@ -1179,6 +1200,7 @@ export interface InvoiceRecord {
   orderNumber?: string;
   customerId: string;
   customerName: string;
+  customerAddress?: string;
   ownerId: string;
   ownerName: string;
   reportingManagerId?: string;

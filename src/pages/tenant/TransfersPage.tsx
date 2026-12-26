@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Eye,
   Lock,
-  PackageCheck,
   Plus,
   Printer,
   RefreshCw,
@@ -19,11 +18,18 @@ import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { computeAvailableStock } from '@/data/inventoryData';
 import { getTodayIsoDate } from '@/utils/gps';
-import { StockTransferItem, StockTransferRecord, TransferStatus } from '@/types/erp';
+import { StockTransferItem, StockTransferRecord, TransferStatus, TransportDetails } from '@/types/erp';
+import {
+  DEFAULT_TRANSPORT_DETAILS,
+  TransportDetailsFields,
+} from '@/components/inventory/TransportDetailsFields';
 import {
   Button,
   Card,
   CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
   Drawer,
   EmptyState,
   PageHeader,
@@ -42,10 +48,8 @@ const TRANSFER_STATUSES: TransferStatus[] = [
   'Draft',
   'Pending Approval',
   'Approved',
+  'Dispatched',
   'In Transit',
-  'Partially Received',
-  'Received',
-  'Completed',
   'Cancelled',
 ];
 
@@ -58,6 +62,7 @@ export const TransfersPage: React.FC = () => {
   const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
   const createStockTransfer = useAppStore((s) => s.createStockTransfer);
   const advanceStockTransfer = useAppStore((s) => s.advanceStockTransfer);
+  const deleteStockTransfer = useAppStore((s) => s.deleteStockTransfer);
 
   const { user, tenant, can, hasCapability, scopeOf } = usePermissions();
 
@@ -89,13 +94,13 @@ export const TransfersPage: React.FC = () => {
   const [draftItems, setDraftItems] = useState<StockTransferItem[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // View / Dispatch / Receive Modals
+  // View / Dispatch Modals
   const [viewTrfId, setViewTrfId] = useState<string | null>(null);
   const [dispatchTrf, setDispatchTrf] = useState<StockTransferRecord | null>(null);
-  const [carrierRef, setCarrierRef] = useState('');
-  const [receivingTrf, setReceivingTrf] = useState<StockTransferRecord | null>(null);
-  const [receivedQtys, setReceivedQtys] = useState<Record<string, number>>({});
-  const [receiptRemarks, setReceiptRemarks] = useState('');
+  const [dispatchTransport, setDispatchTransport] = useState<TransportDetails>(
+    DEFAULT_TRANSPORT_DETAILS
+  );
+  const [dispatchError, setDispatchError] = useState<string | null>(null);
 
   const availableSourceBalances = useMemo(
     () => balances.filter((b) => b.warehouseId === sourceWhId && computeAvailableStock(b) > 0),
@@ -198,9 +203,6 @@ export const TransfersPage: React.FC = () => {
   const canDispatchTransfer = (trf: StockTransferRecord) =>
     canEditTransfer && (isCompanyScoped || userLocationIds.has(trf.sourceWarehouseId));
 
-  const canReceiveTransfer = (trf: StockTransferRecord) =>
-    canEditTransfer && (isCompanyScoped || userLocationIds.has(trf.destWarehouseId));
-
   const scopedBaseTransfers = isCompanyScoped
     ? transfers
     : transfers.filter(
@@ -213,19 +215,29 @@ export const TransfersPage: React.FC = () => {
         (t) => userLocationIds.has(t.sourceWarehouseId) || userLocationIds.has(t.destWarehouseId)
       );
 
+  const displayStatusLabel = (status: TransferStatus) =>
+    status === 'Completed' ? 'Dispatched' : status;
+
   const printTransferChallan = (trf: StockTransferRecord) => {
-    const win = window.open('', '_blank', 'width=900,height=760');
+    const win = window.open('', '_blank', 'width=940,height=800');
     if (!win) return;
+    const totalUnits = trf.items.reduce((sum, i) => sum + i.quantity, 0);
+    const dispatchMode = trf.transport?.dispatchMode ?? 'Standard Dispatch';
+    const carrierName = trf.transport?.carrierName || '—';
+    const refNo = trf.transport?.trackingOrVehicleRef || trf.carrierRef || '—';
+    const driver = trf.transport?.driverContact || '—';
     const rowsHtml = trf.items
-      .map((item) => {
+      .map((item, idx) => {
         const meta = getItemMeta(item);
         return `
           <tr>
-            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-weight:600;">${item.sku}</td>
-            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">${item.productName}</td>
-            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;">${meta.colour} / ${meta.size}</td>
-            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:600;">${item.quantity}</td>
-            <td style="padding:8px 10px;border-bottom:1px solid #e2e8f0;text-align:right;">${item.receivedQuantity ?? '—'}</td>
+            <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#64748b;text-align:center;">${idx + 1}</td>
+            <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-family:'SFMono-Regular',Consolas,monospace;font-weight:600;color:#0f172a;">${item.sku}</td>
+            <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;">
+              <div style="font-weight:600;color:#0f172a;">${item.productName}</div>
+              <div style="font-size:11px;color:#64748b;margin-top:2px;">Colour: ${meta.colour} &bull; Size: ${meta.size}</div>
+            </td>
+            <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;">${item.quantity}</td>
           </tr>
         `;
       })
@@ -236,56 +248,103 @@ export const TransfersPage: React.FC = () => {
         <head>
           <title>Stock Transfer Challan — ${trf.transferNumber}</title>
           <style>
-            body { font-family: Inter, system-ui, -apple-system, sans-serif; color: #0f172a; padding: 28px; margin: 0; }
-            .header { display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #0f172a; padding-bottom:14px; margin-bottom:18px; }
-            .badge { display:inline-block; padding:4px 10px; border-radius:999px; background:#f1f5f9; font-size:12px; font-weight:600; }
-            .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:12px; margin-bottom:18px; font-size:12px; }
-            .card { border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; background:#f8fafc; }
-            table { width:100%; border-collapse:collapse; font-size:12px; margin-bottom:20px; }
-            th { background:#f1f5f9; text-align:left; padding:8px 10px; border-bottom:1px solid #cbd5e1; font-weight:600; }
-            .signoff { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-top:28px; font-size:11px; color:#475569; }
-            .signoff div { border-top:1px solid #cbd5e1; padding-top:6px; }
-            @media print { body { padding: 12px; } }
+            @page { size: A4; margin: 16mm; }
+            * { box-sizing: border-box; }
+            body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 28px; background: #fff; }
+            .sheet { max-width: 820px; margin: 0 auto; }
+            .top-bar { display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 18px; border-bottom: 2px solid #1e293b; margin-bottom: 20px; }
+            .company-name { font-size: 18px; font-weight: 800; color: #0f172a; margin: 0; }
+            .company-meta { font-size: 11px; color: #64748b; margin: 4px 0 0; }
+            .doc-box { text-align: right; }
+            .doc-title { font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #4f46e5; margin: 0; }
+            .doc-num { font-size: 18px; font-weight: 800; font-family: 'SFMono-Regular', Consolas, monospace; margin: 4px 0; color: #0f172a; }
+            .status-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; font-size: 11px; font-weight: 700; }
+            .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+            .panel { border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #f8fafc; }
+            .panel-title { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #64748b; margin: 0 0 8px; }
+            .kv-row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; gap: 12px; }
+            .kv-row:last-child { margin-bottom: 0; }
+            .kv-label { color: #64748b; }
+            .kv-val { font-weight: 600; color: #0f172a; text-align: right; }
+            table { width: 100%; border-collapse: collapse; font-size: 12px; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; margin-bottom: 16px; }
+            th { background: #f1f5f9; color: #334155; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 10px 12px; text-align: left; border-bottom: 1px solid #cbd5e1; }
+            tfoot td { background: #f8fafc; padding: 10px 12px; font-weight: 700; border-top: 2px solid #cbd5e1; font-size: 12px; }
+            .notes-box { border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; font-size: 12px; color: #334155; margin-bottom: 24px; background: #fff; }
+            .signoffs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 36px; }
+            .sign-card { border-top: 1px solid #94a3b8; padding-top: 8px; font-size: 11px; color: #475569; }
+            .sign-card strong { display: block; color: #0f172a; font-size: 11.5px; margin-bottom: 2px; }
+            .footer-note { margin-top: 28px; padding-top: 10px; border-top: 1px dashed #cbd5e1; font-size: 10px; color: #94a3b8; display: flex; justify-content: space-between; }
+            @media print { body { padding: 0; } }
           </style>
         </head>
         <body>
-          <div class="header">
-            <div>
-              <p style="margin:0;font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#64748b;">${tenant.name}</p>
-              <h1 style="margin:4px 0 0;font-size:20px;">Stock Transfer Challan</h1>
-              <p style="margin:4px 0 0;font-size:12px;font-family:monospace;color:#334155;">${trf.transferNumber}</p>
+          <div class="sheet">
+            <div class="top-bar">
+              <div>
+                <p class="company-name">${tenant.name}</p>
+                <p class="company-meta">Inter-Location Stock Movement Document &bull; ${tenant.code}</p>
+              </div>
+              <div class="doc-box">
+                <p class="doc-title">Stock Transfer Challan</p>
+                <p class="doc-num">${trf.transferNumber}</p>
+                <span class="status-pill">${displayStatusLabel(trf.status)}</span>
+              </div>
             </div>
-            <div style="text-align:right;">
-              <span class="badge">${trf.status}</span>
-              <p style="margin:6px 0 0;font-size:12px;color:#475569;">Date: ${trf.transferDate ?? trf.createdAt}</p>
-              ${trf.carrierRef ? `<p style="margin:2px 0 0;font-size:12px;font-family:monospace;">Carrier: ${trf.carrierRef}</p>` : ''}
+
+            <div class="two-col">
+              <div class="panel">
+                <p class="panel-title">Route &amp; Transfer Details</p>
+                <div class="kv-row"><span class="kv-label">From (Source)</span><span class="kv-val">${trf.sourceWarehouseName}</span></div>
+                <div class="kv-row"><span class="kv-label">To (Destination)</span><span class="kv-val">${trf.destWarehouseName}</span></div>
+                <div class="kv-row"><span class="kv-label">Transfer Date</span><span class="kv-val">${trf.transferDate ?? trf.createdAt}</span></div>
+                <div class="kv-row"><span class="kv-label">Reason</span><span class="kv-val">${trf.reason ?? 'Store Replenishment'}</span></div>
+              </div>
+              <div class="panel">
+                <p class="panel-title">Transport &amp; Logistics</p>
+                <div class="kv-row"><span class="kv-label">Dispatch Mode</span><span class="kv-val">${dispatchMode}</span></div>
+                <div class="kv-row"><span class="kv-label">Carrier / Transport</span><span class="kv-val">${carrierName}</span></div>
+                <div class="kv-row"><span class="kv-label">Tracking / Vehicle #</span><span class="kv-val" style="font-family:monospace;">${refNo}</span></div>
+                <div class="kv-row"><span class="kv-label">Driver Contact</span><span class="kv-val">${driver}</span></div>
+              </div>
             </div>
-          </div>
-          <div class="grid">
-            <div class="card"><strong>From (Source):</strong><br/>${trf.sourceWarehouseName}</div>
-            <div class="card"><strong>To (Destination):</strong><br/>${trf.destWarehouseName}</div>
-            <div class="card"><strong>Reason:</strong> ${trf.reason ?? 'Store Replenishment'}</div>
-            <div class="card"><strong>Expected Arrival:</strong> ${trf.expectedArrivalDate ?? '—'}</div>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th>SKU</th>
-                <th>Product</th>
-                <th>Colour / Size</th>
-                <th style="text-align:right;">Dispatched</th>
-                <th style="text-align:right;">Received</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-          ${trf.notes ? `<p style="font-size:12px;"><strong>Notes:</strong> ${trf.notes}</p>` : ''}
-          ${trf.receiptRemarks ? `<p style="font-size:12px;"><strong>Receipt Remarks:</strong> ${trf.receiptRemarks}</p>` : ''}
-          <div class="signoff">
-            <div><strong>Requested By</strong><br/>${trf.requestedBy}</div>
-            <div><strong>Approved By</strong><br/>${trf.approvedBy ?? '—'}</div>
-            <div><strong>Dispatched By</strong><br/>${trf.dispatchedBy ?? '—'}</div>
-            <div><strong>Received By</strong><br/>${trf.receivedBy ?? '—'}</div>
+
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:44px;text-align:center;">#</th>
+                  <th style="width:150px;">SKU</th>
+                  <th>Product &amp; Variant</th>
+                  <th style="width:110px;text-align:right;">Qty</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="3" style="text-align:right;color:#475569;">Total Items (${trf.items.length} SKU${trf.items.length === 1 ? '' : 's'})</td>
+                  <td style="text-align:right;color:#0f172a;">${totalUnits} units</td>
+                </tr>
+              </tfoot>
+            </table>
+
+            ${
+              trf.notes || trf.transport?.dispatchNotes
+                ? `<div class="notes-box">
+                    ${trf.notes ? `<div><strong>Transfer Notes:</strong> ${trf.notes}</div>` : ''}
+                    ${trf.transport?.dispatchNotes ? `<div style="margin-top:4px;"><strong>Dispatch / Gate Pass Remarks:</strong> ${trf.transport.dispatchNotes}</div>` : ''}
+                  </div>`
+                : ''
+            }
+
+            <div class="signoffs">
+              <div class="sign-card"><strong>Requested By</strong>${trf.requestedBy}</div>
+              <div class="sign-card"><strong>Approved By</strong>${trf.approvedBy ?? '—'}</div>
+              <div class="sign-card"><strong>Dispatched By</strong>${trf.dispatchedBy ?? '—'}</div>
+            </div>
+
+            <div class="footer-note">
+              <span>Generated by ${tenant.name} ERP</span>
+              <span>Document: ${trf.transferNumber}</span>
+            </div>
           </div>
         </body>
       </html>
@@ -402,7 +461,7 @@ export const TransfersPage: React.FC = () => {
   };
 
   const statusTone = (status: TransferStatus) => {
-    if (status === 'Completed' || status === 'Received') return 'success';
+    if (status === 'Dispatched' || status === 'Completed' || status === 'Received') return 'success';
     if (status === 'In Transit' || status === 'Approved') return 'info';
     if (status === 'Pending Approval' || status === 'Partially Received') return 'warning';
     if (status === 'Cancelled') return 'danger';
@@ -559,7 +618,7 @@ export const TransfersPage: React.FC = () => {
                       </td>
                       <td className="py-3.5 px-3 whitespace-nowrap align-middle">
                         <StatusPill tone={statusTone(trf.status)} hideIcon>
-                          {trf.status}
+                          {displayStatusLabel(trf.status)}
                         </StatusPill>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap align-middle">
@@ -573,6 +632,18 @@ export const TransfersPage: React.FC = () => {
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </Button>
+                          {(canEditTransfer || canCreate) && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              aria-label={`Delete ${trf.transferNumber}`}
+                              title="Delete transfer"
+                              onClick={() => deleteStockTransfer(trf.id)}
+                              className="text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </Button>
+                          )}
                           {trf.status === 'Draft' && canCreate && (
                             <Button
                               size="sm"
@@ -603,7 +674,13 @@ export const TransfersPage: React.FC = () => {
                               <Button
                                 size="sm"
                                 onClick={() => {
-                                  setCarrierRef(trf.carrierRef ?? '');
+                                  setDispatchTransport({
+                                    ...DEFAULT_TRANSPORT_DETAILS,
+                                    ...(trf.transport ?? {}),
+                                    trackingOrVehicleRef:
+                                      trf.transport?.trackingOrVehicleRef ?? trf.carrierRef ?? '',
+                                  });
+                                  setDispatchError(null);
                                   setDispatchTrf(trf);
                                 }}
                               >
@@ -614,40 +691,6 @@ export const TransfersPage: React.FC = () => {
                                 Awaiting {trf.sourceWarehouseName} dispatch
                               </span>
                             ) : null)}
-                          {(trf.status === 'In Transit' || trf.status === 'Partially Received') &&
-                            (canReceiveTransfer(trf) ? (
-                              <Button
-                                size="sm"
-                                onClick={() => {
-                                  setReceivingTrf(trf);
-                                  setReceiptRemarks(trf.receiptRemarks ?? '');
-                                  const init: Record<string, number> = {};
-                                  trf.items.forEach((i) => {
-                                    init[i.variantId] = Math.max(
-                                      0,
-                                      i.quantity - (i.receivedQuantity ?? 0)
-                                    );
-                                  });
-                                  setReceivedQtys(init);
-                                }}
-                              >
-                                <PackageCheck className="w-3.5 h-3.5" /> Receive
-                              </Button>
-                            ) : canEditTransfer ? (
-                              <span className="text-[12px] font-medium text-slate-500 px-2 py-1 bg-slate-100 rounded-md">
-                                Awaiting {trf.destWarehouseName} receipt
-                              </span>
-                            ) : null)}
-                          {trf.status === 'Received' && canEditTransfer && (
-                            <Button
-                              size="sm"
-                              onClick={() =>
-                                advanceStockTransfer({ transferId: trf.id, action: 'confirm' })
-                              }
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Confirm
-                            </Button>
-                          )}
                         </div>
                       </td>
                     </tr>
@@ -658,6 +701,117 @@ export const TransfersPage: React.FC = () => {
           </div>
         )}
       </Card>
+
+      {/* Transfer Dispatch History */}
+      {(() => {
+        const historyTransfers = scopedBaseTransfers.filter(
+          (t) =>
+            t.status === 'Dispatched' ||
+            t.status === 'In Transit' ||
+            t.status === 'Partially Received' ||
+            t.status === 'Received' ||
+            t.status === 'Completed'
+        );
+        return (
+          <Card className="overflow-hidden">
+            <CardHeader>
+              <div>
+                <CardTitle>Transfer Dispatch History</CardTitle>
+                <CardDescription>
+                  Dispatched inter-location transfers with transport references
+                </CardDescription>
+              </div>
+            </CardHeader>
+            {historyTransfers.length === 0 ? (
+              <CardContent className="p-6">
+                <EmptyState
+                  icon={<CheckCircle2 className="w-6 h-6" />}
+                  title="No transfer dispatches yet"
+                  description="Dispatched transfers will appear here with carrier and receipt details."
+                />
+              </CardContent>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/90 text-[12px] font-semibold text-slate-600">
+                      <th className="py-3 px-4 whitespace-nowrap">Transfer #</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Route (From → To)</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Items & Qty</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Transport & Ref</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Status</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {historyTransfers.map((trf) => {
+                      const totalQty = trf.items.reduce((s, i) => s + i.quantity, 0);
+                      const carrierLabel =
+                        trf.transport?.carrierName || trf.transport?.dispatchMode || 'Standard Transport';
+                      const refLabel =
+                        trf.transport?.trackingOrVehicleRef || trf.carrierRef || '—';
+                      return (
+                        <tr key={trf.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <p className="font-mono font-semibold text-slate-900 text-xs">
+                              {trf.transferNumber}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {trf.dispatchedBy ? `By ${trf.dispatchedBy}` : trf.updatedAt}
+                            </p>
+                          </td>
+                          <td className="py-3 px-3 text-xs">
+                            <span className="font-medium text-slate-800">{trf.sourceWarehouseName}</span>
+                            <span className="mx-1.5 text-slate-400">→</span>
+                            <span className="font-medium text-slate-800">{trf.destWarehouseName}</span>
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap text-xs">
+                            <p className="font-semibold text-slate-900">
+                              {trf.items.length} SKU{trf.items.length === 1 ? '' : 's'} • {totalQty} units
+                            </p>
+                          </td>
+                          <td className="py-3 px-3 text-xs">
+                            <p className="font-medium text-slate-800">{carrierLabel}</p>
+                            <p className="text-[11px] font-mono text-slate-500">
+                              {refLabel}
+                              {trf.transport?.driverContact ? ` • ${trf.transport.driverContact}` : ''}
+                            </p>
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <StatusPill tone={statusTone(trf.status)} hideIcon>
+                              {displayStatusLabel(trf.status)}
+                            </StatusPill>
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                title="View transfer details"
+                                onClick={() => setViewTrfId(trf.id)}
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                title="Print Transfer Challan"
+                                onClick={() => printTransferChallan(trf)}
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        );
+      })()}
 
       {/* Create Multi-SKU Transfer Modal */}
       <Drawer
@@ -935,7 +1089,7 @@ export const TransfersPage: React.FC = () => {
                 <span>{viewTrf.destWarehouseName}</span>
               </div>
               <StatusPill tone={statusTone(viewTrf.status)} hideIcon>
-                {viewTrf.status}
+                {displayStatusLabel(viewTrf.status)}
               </StatusPill>
             </div>
 
@@ -1059,7 +1213,13 @@ export const TransfersPage: React.FC = () => {
                       size="sm"
                       onClick={() => {
                         setViewTrfId(null);
-                        setCarrierRef(viewTrf.carrierRef ?? '');
+                        setDispatchTransport({
+                          ...DEFAULT_TRANSPORT_DETAILS,
+                          ...(viewTrf.transport ?? {}),
+                          trackingOrVehicleRef:
+                            viewTrf.transport?.trackingOrVehicleRef ?? viewTrf.carrierRef ?? '',
+                        });
+                        setDispatchError(null);
                         setDispatchTrf(viewTrf);
                       }}
                     >
@@ -1070,36 +1230,6 @@ export const TransfersPage: React.FC = () => {
                       Awaiting {viewTrf.sourceWarehouseName} dispatch
                     </span>
                   ) : null)}
-                {(viewTrf.status === 'In Transit' || viewTrf.status === 'Partially Received') &&
-                  (canReceiveTransfer(viewTrf) ? (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setViewTrfId(null);
-                        setReceivingTrf(viewTrf);
-                        setReceiptRemarks(viewTrf.receiptRemarks ?? '');
-                        const init: Record<string, number> = {};
-                        viewTrf.items.forEach((i) => {
-                          init[i.variantId] = Math.max(0, i.quantity - (i.receivedQuantity ?? 0));
-                        });
-                        setReceivedQtys(init);
-                      }}
-                    >
-                      <PackageCheck className="w-3.5 h-3.5" /> Receive at Destination
-                    </Button>
-                  ) : canEditTransfer ? (
-                    <span className="text-[12.5px] font-medium text-slate-500 px-2.5 py-1.5 bg-slate-100 rounded-md">
-                      Awaiting {viewTrf.destWarehouseName} receipt
-                    </span>
-                  ) : null)}
-                {viewTrf.status === 'Received' && canEditTransfer && (
-                  <Button
-                    size="sm"
-                    onClick={() => advanceStockTransfer({ transferId: viewTrf.id, action: 'confirm' })}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Confirm Complete
-                  </Button>
-                )}
                 {(viewTrf.status === 'Draft' ||
                   viewTrf.status === 'Pending Approval' ||
                   viewTrf.status === 'Approved') &&
@@ -1130,36 +1260,62 @@ export const TransfersPage: React.FC = () => {
         )}
       </Drawer>
 
-      {/* Dispatch Modal */}
+      {/* Pick & Dispatch Transfer Drawer */}
       <Drawer
         open={!!dispatchTrf}
         onClose={() => setDispatchTrf(null)}
-        title={dispatchTrf ? `Dispatch ${dispatchTrf.transferNumber}` : 'Dispatch Transfer'}
+        title={dispatchTrf ? `Pick & Dispatch — ${dispatchTrf.transferNumber}` : 'Dispatch Transfer'}
         subtitle={
           dispatchTrf
             ? `${dispatchTrf.sourceWarehouseName} → ${dispatchTrf.destWarehouseName}`
             : undefined
         }
-        size="sm"
+        size="md"
       >
         {dispatchTrf && (
           <div className="space-y-4 text-sm">
+            {dispatchError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+                {dispatchError}
+              </div>
+            )}
+
             <p className="text-xs text-slate-600">
               Dispatching deducts stock from <strong>{dispatchTrf.sourceWarehouseName}</strong> and places it{' '}
-              <strong>In Transit</strong>. Destination stock increases only upon receipt confirmation.
+              <strong>In Transit</strong> to <strong>{dispatchTrf.destWarehouseName}</strong>.
             </p>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Carrier / Vehicle / Tracking # (Optional)
-              </label>
-              <input
-                type="text"
-                value={carrierRef}
-                onChange={(e) => setCarrierRef(e.target.value)}
-                placeholder="e.g. KA-01-TR-4421 / BlueDart #8921"
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono"
-              />
+
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold">
+                  <tr>
+                    <th className="py-2 px-3">SKU</th>
+                    <th className="py-2 px-3">Product</th>
+                    <th className="py-2 px-3">Colour / Size</th>
+                    <th className="py-2 px-3 text-right">Qty</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {dispatchTrf.items.map((item) => {
+                    const meta = getItemMeta(item);
+                    return (
+                      <tr key={item.variantId}>
+                        <td className="py-2 px-3 font-mono font-semibold text-slate-900">{item.sku}</td>
+                        <td className="py-2 px-3 text-slate-700">{item.productName}</td>
+                        <td className="py-2 px-3 text-slate-600">{meta.colour} / {meta.size}</td>
+                        <td className="py-2 px-3 text-right tabular-nums font-semibold">{item.quantity}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
+
+            <TransportDetailsFields
+              value={dispatchTransport}
+              onChange={setDispatchTransport}
+            />
+
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
               <Button type="button" variant="outline" onClick={() => setDispatchTrf(null)}>
                 Cancel
@@ -1167,105 +1323,20 @@ export const TransfersPage: React.FC = () => {
               <Button
                 type="button"
                 onClick={() => {
-                  advanceStockTransfer({
+                  const res = advanceStockTransfer({
                     transferId: dispatchTrf.id,
                     action: 'dispatch',
-                    carrierRef,
+                    carrierRef: dispatchTransport.trackingOrVehicleRef,
+                    transport: dispatchTransport,
                   });
+                  if (!res.ok) {
+                    setDispatchError(res.error ?? 'Dispatch failed.');
+                    return;
+                  }
                   setDispatchTrf(null);
                 }}
               >
                 <Truck className="w-3.5 h-3.5" /> Confirm Dispatch
-              </Button>
-            </div>
-          </div>
-        )}
-      </Drawer>
-
-      {/* Receive at Destination Modal */}
-      <Drawer
-        open={!!receivingTrf}
-        onClose={() => setReceivingTrf(null)}
-        title={`Receive Transfer ${receivingTrf?.transferNumber ?? ''}`}
-        subtitle="Confirm actual received quantities at destination. Partial receipts keep status open."
-        size="md"
-      >
-        {receivingTrf && (
-          <div className="space-y-4 text-sm">
-            <div className="space-y-2">
-              {receivingTrf.items.map((item) => {
-                const meta = getItemMeta(item);
-                const alreadyReceived = item.receivedQuantity ?? 0;
-                const remaining = Math.max(0, item.quantity - alreadyReceived);
-                return (
-                  <div
-                    key={item.variantId}
-                    className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-3"
-                  >
-                    <div>
-                      <p className="font-mono font-semibold text-slate-900">{item.sku}</p>
-                      <p className="text-xs text-slate-600">
-                        {item.productName} ({meta.colour} / {meta.size}) • Dispatched:{' '}
-                        <strong>{item.quantity}</strong>
-                        {alreadyReceived > 0 && (
-                          <span>
-                            {' '}• Received: <strong>{alreadyReceived}</strong> • Remaining:{' '}
-                            <strong>{remaining}</strong>
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                    <input
-                      type="number"
-                      min={0}
-                      max={remaining}
-                      value={receivedQtys[item.variantId] ?? remaining}
-                      onChange={(e) =>
-                        setReceivedQtys({
-                          ...receivedQtys,
-                          [item.variantId]: Math.max(
-                            0,
-                            Math.min(remaining, Number(e.target.value))
-                          ),
-                        })
-                      }
-                      className="w-24 h-9 px-3 rounded-lg border border-slate-200 text-right tabular-nums"
-                    />
-                  </div>
-                );
-              })}
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Receipt Remarks / Discrepancy Notes (Optional)
-              </label>
-              <textarea
-                rows={2}
-                value={receiptRemarks}
-                onChange={(e) => setReceiptRemarks(e.target.value)}
-                placeholder="Note any short-received cartons or transit damage..."
-                className="w-full p-2.5 rounded-lg border border-slate-200"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
-              <Button type="button" variant="outline" onClick={() => setReceivingTrf(null)}>
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                onClick={() => {
-                  advanceStockTransfer({
-                    transferId: receivingTrf.id,
-                    action: 'receive',
-                    receivedQuantities: receivedQtys,
-                    receiptRemarks,
-                  });
-                  setReceivingTrf(null);
-                }}
-              >
-                Confirm Receipt at Destination
               </Button>
             </div>
           </div>
