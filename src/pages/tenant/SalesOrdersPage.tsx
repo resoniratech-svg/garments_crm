@@ -88,8 +88,10 @@ export const SalesOrdersPage: React.FC = () => {
   const scopedOrders = useMemo(() => {
     if (!user || !orderScope) return [];
     if (user.roleCategory === 'company_super_admin' || orderScope === 'company') return orders;
-    if (orderScope === 'branch' && user.branchId) {
-      return orders.filter((o) => o.branchId === user.branchId);
+    if (orderScope === 'branch' || orderScope === 'warehouse' || orderScope === 'store') {
+      return user.branchId
+        ? orders.filter((o) => !o.branchId || o.branchId === user.branchId)
+        : orders;
     }
     if (orderScope === 'direct_reports') {
       return orders.filter(

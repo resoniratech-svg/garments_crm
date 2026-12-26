@@ -357,7 +357,6 @@ export function buildAccountsManagerProfile(): PermissionProfile {
       invoices: { actions: ['manage'], scope: 'company' },
       payments: { actions: ['manage'], scope: 'company' },
       customer_ledger: { actions: ['view', 'export'], scope: 'company' },
-      pos_billing: { actions: ['manage'], scope: 'company' },
       sales_history: { actions: ['view', 'export'], scope: 'company' },
       daily_closing: { actions: ['view', 'approve'], scope: 'company' },
       returns_exchanges: { actions: ['view', 'approve'], scope: 'company' },

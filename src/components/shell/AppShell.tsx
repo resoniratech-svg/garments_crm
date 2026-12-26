@@ -9,7 +9,6 @@ import {
   LogOut,
   MapPin,
   Menu,
-  Search,
   ShieldCheck,
   User as UserIcon,
   X,
@@ -37,7 +36,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const setMobileMenuOpen = useAppStore((s) => s.setMobileMenuOpen);
-  const setCommandSearchOpen = useAppStore((s) => s.setCommandSearchOpen);
   const setNotificationsDrawerOpen = useAppStore((s) => s.setNotificationsDrawerOpen);
   const signOut = useAppStore((s) => s.signOut);
 
@@ -337,17 +335,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   </StatusPill>
                 );
               })()}
-            <button
-              type="button"
-              onClick={() => setCommandSearchOpen(true)}
-              className="flex items-center gap-2 h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200 bg-slate-50/80 hover:bg-slate-100 text-[13.5px] text-slate-600 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Search className="w-4 h-4 text-slate-500 shrink-0" />
-              <span className="hidden lg:inline whitespace-nowrap">Search workspace...</span>
-              <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[11.5px] font-mono font-semibold bg-white border border-slate-200 rounded text-slate-600 whitespace-nowrap shrink-0">
-                Ctrl K
-              </kbd>
-            </button>
 
             <div ref={notifWrapperRef} className="relative">
               <button

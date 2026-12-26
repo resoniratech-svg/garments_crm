@@ -589,6 +589,7 @@ interface AppState {
     countedCash: number;
     notes: string;
   }) => DailyClosingRecord;
+  approveDailyClosing: (closingId: string) => void;
 
   // Phase 8 Actions
   logTenantAudit: (entry: Omit<TenantAuditLogEntry, 'id' | 'timestamp' | 'userName' | 'userRole'>) => void;
@@ -635,10 +636,46 @@ const initialRoleTemplates: Record<string, RoleTemplate[]> = {
   gamma: buildStandardRoleTemplates(),
 };
 
+function buildDueInvoiceNotifications(
+  tenantId: string,
+  invoices: InvoiceRecord[],
+  currencySymbol: string
+): NotificationItem[] {
+  return invoices
+    .filter((inv) => inv.outstandingAmount > 0 && inv.status !== 'Paid')
+    .map((inv) => {
+      const isOverdue = inv.status === 'Overdue';
+      const amt = `${currencySymbol}${inv.outstandingAmount.toLocaleString()}`;
+      return {
+        id: `${tenantId}-due-inv-${inv.id}`,
+        title: isOverdue
+          ? `Overdue invoice — ${inv.customerName}`
+          : `Payment due — ${inv.customerName}`,
+        message: isOverdue
+          ? `${inv.invoiceNumber} has ${amt} overdue (due ${inv.dueDate}).`
+          : `${inv.customerName} has to pay ${amt} for ${inv.invoiceNumber} by ${inv.dueDate}.`,
+        timestamp: inv.dueDate,
+        read: false,
+        category: isOverdue ? 'approval' : 'sales',
+        targetRoute: '/invoices?tab=invoices',
+        requiredModule: 'invoices',
+      };
+    });
+}
+
 const initialNotifications: Record<string, NotificationItem[]> = {
-  alpha: TENANT_DASHBOARD_DATA.alpha.notifications,
-  beta: TENANT_DASHBOARD_DATA.beta.notifications,
-  gamma: TENANT_DASHBOARD_DATA.gamma.notifications,
+  alpha: [
+    ...buildDueInvoiceNotifications('alpha', INITIAL_INVOICES.alpha ?? [], '₹'),
+    ...TENANT_DASHBOARD_DATA.alpha.notifications,
+  ],
+  beta: [
+    ...buildDueInvoiceNotifications('beta', INITIAL_INVOICES.beta ?? [], '$'),
+    ...TENANT_DASHBOARD_DATA.beta.notifications,
+  ],
+  gamma: [
+    ...buildDueInvoiceNotifications('gamma', INITIAL_INVOICES.gamma ?? [], '€'),
+    ...TENANT_DASHBOARD_DATA.gamma.notifications,
+  ],
 };
 
 export const useAppStore = create<AppState>()(
@@ -5900,6 +5937,8 @@ export const useAppStore = create<AppState>()(
     });
 
     const ds = get().tenantDatasets[tid];
+    const currencySym = get().tenants[tid]?.currencySymbol ?? '₹';
+    const invNotif = buildDueInvoiceNotifications(tid, [newInv], currencySym);
 
     set((s) => ({
       tenantInvoices: { ...s.tenantInvoices, [tid]: [newInv, ...invoices] },
@@ -5907,6 +5946,13 @@ export const useAppStore = create<AppState>()(
         ...s.tenantLedgerEntries,
         [tid]: [...(s.tenantLedgerEntries[tid] ?? []), ledgerEntry],
       },
+      tenantNotifications:
+        invNotif.length > 0
+          ? {
+              ...s.tenantNotifications,
+              [tid]: [...invNotif, ...(s.tenantNotifications[tid] ?? [])],
+            }
+          : s.tenantNotifications,
       tenantSalesOrders: order
         ? {
             ...s.tenantSalesOrders,
@@ -6066,6 +6112,22 @@ export const useAppStore = create<AppState>()(
     }
 
     const ds = get().tenantDatasets[tid];
+    const paidInvIds = new Set(
+      nextInvoices.filter((inv) => inv.outstandingAmount <= 0).map((inv) => `${tid}-due-inv-${inv.id}`)
+    );
+    const currencySym = get().tenants[tid]?.currencySymbol ?? '₹';
+    const paymentNotif: NotificationItem | null = isRefund
+      ? null
+      : {
+          id: `${tid}-pay-notif-${Date.now()}`,
+          title: `Payment received — ${payment.customerName}`,
+          message: `${payment.paymentNumber} (${currencySym}${amount.toLocaleString()} via ${method}) recorded.`,
+          timestamp: nowLabel(),
+          read: false,
+          category: 'sales',
+          targetRoute: '/invoices?tab=payments',
+          requiredModule: 'payments',
+        };
 
     set((s) => ({
       tenantPayments: { ...s.tenantPayments, [tid]: [payment, ...payments] },
@@ -6075,6 +6137,13 @@ export const useAppStore = create<AppState>()(
         [tid]: [...(s.tenantLedgerEntries[tid] ?? []), ledgerEntry],
       },
       tenantTargets: { ...s.tenantTargets, [tid]: targets },
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: [
+          ...(paymentNotif ? [paymentNotif] : []),
+          ...(s.tenantNotifications[tid] ?? []).filter((n) => !paidInvIds.has(n.id)),
+        ],
+      },
       tenantDatasets: ds
         ? {
             ...s.tenantDatasets,
@@ -6343,6 +6412,21 @@ export const useAppStore = create<AppState>()(
         ? 'Inspected - Damaged'
         : 'Rejected';
 
+    const targetRet = returns.find((r) => r.id === returnId);
+    const returnNotif: NotificationItem | null =
+      targetRet && outcome !== 'Rejected'
+        ? {
+            id: `${tid}-ret-notif-${Date.now()}`,
+            title: `Return awaiting approval — ${targetRet.returnNumber}`,
+            message: `${targetRet.customerName} (${targetRet.sku} × ${targetRet.quantity}) inspected as ${outcome}.`,
+            timestamp: nowLabel(),
+            read: false,
+            category: 'approval',
+            targetRoute: '/sales-history?tab=returns',
+            requiredModule: 'returns_exchanges',
+          }
+        : null;
+
     set((s) => ({
       tenantReturns: {
         ...s.tenantReturns,
@@ -6358,6 +6442,12 @@ export const useAppStore = create<AppState>()(
             : r
         ),
       },
+      tenantNotifications: returnNotif
+        ? {
+            ...s.tenantNotifications,
+            [tid]: [returnNotif, ...(s.tenantNotifications[tid] ?? [])],
+          }
+        : s.tenantNotifications,
     }));
 
     get().addToast({
@@ -6661,8 +6751,24 @@ export const useAppStore = create<AppState>()(
       closedAt: nowLabel(),
     };
 
+    const currencySym = get().tenants[tid]?.currencySymbol ?? '₹';
+    const closingNotif: NotificationItem = {
+      id: `${tid}-dc-notif-${Date.now()}`,
+      title: `Daily closing ${closing.closingNumber} awaiting approval`,
+      message: `${closing.storeName} submitted ${currencySym}${grossSales.toLocaleString()} gross sales (Variance: ${currencySym}${variance.toLocaleString()}).`,
+      timestamp: nowLabel(),
+      read: false,
+      category: 'approval',
+      targetRoute: '/daily-closing',
+      requiredModule: 'daily_closing',
+    };
+
     set((s) => ({
       tenantDailyClosings: { ...s.tenantDailyClosings, [tid]: [closing, ...closings] },
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: [closingNotif, ...(s.tenantNotifications[tid] ?? [])],
+      },
     }));
 
     get().addToast({
@@ -6672,6 +6778,36 @@ export const useAppStore = create<AppState>()(
     });
 
     return closing;
+  },
+
+  approveDailyClosing: (closingId) => {
+    const tid = get().activeTenantId;
+    const closings = get().tenantDailyClosings[tid] ?? [];
+    const target = closings.find((c) => c.id === closingId);
+    if (!target || target.status === 'Approved') return;
+
+    set((s) => ({
+      tenantDailyClosings: {
+        ...s.tenantDailyClosings,
+        [tid]: (s.tenantDailyClosings[tid] ?? []).map((c) =>
+          c.id === closingId ? { ...c, status: 'Approved' } : c
+        ),
+      },
+    }));
+
+    get().logTenantAudit({
+      action: 'Approve Shift Closing',
+      module: 'Daily Closing',
+      recordRef: target.closingNumber,
+      outcome: 'Success',
+      changeSummary: `Approved daily closing for ${target.storeName} (gross sales ${target.grossSales}, cash variance ${target.variance}).`,
+    });
+
+    get().addToast({
+      title: `${target.closingNumber} approved`,
+      description: `${target.storeName} shift reconciliation marked Approved.`,
+      tone: 'success',
+    });
   },
 
   /* ---------------------------------------------------------------------- */
@@ -7044,6 +7180,58 @@ export const useAppStore = create<AppState>()(
         }
         if (!merged.tenantTeams) {
           merged.tenantTeams = { alpha: [], beta: [], gamma: [] };
+        }
+        if (merged.tenantInvoices && merged.tenantNotifications) {
+          const nextNotifs = { ...merged.tenantNotifications };
+          for (const [tid, invList] of Object.entries(merged.tenantInvoices)) {
+            const sym = merged.tenants?.[tid]?.currencySymbol ?? '₹';
+            const dueAlerts = buildDueInvoiceNotifications(tid, invList ?? [], sym);
+            const paymentAlerts: NotificationItem[] = (merged.tenantPayments?.[tid] ?? [])
+              .filter((p) => !p.isRefund)
+              .slice(0, 5)
+              .map((p) => ({
+                id: `${tid}-pay-sync-${p.id}`,
+                title: `Payment received — ${p.customerName}`,
+                message: `${p.paymentNumber} (${sym}${p.amount.toLocaleString()} via ${p.method}) recorded.`,
+                timestamp: p.date,
+                read: false,
+                category: 'sales',
+                targetRoute: '/invoices?tab=payments',
+                requiredModule: 'payments',
+              }));
+            const closingAlerts: NotificationItem[] = (merged.tenantDailyClosings?.[tid] ?? [])
+              .filter((c) => c.status === 'Submitted')
+              .map((c) => ({
+                id: `${tid}-dc-sync-${c.id}`,
+                title: `Daily closing ${c.closingNumber} awaiting approval`,
+                message: `${c.storeName} submitted ${sym}${c.grossSales.toLocaleString()} gross sales (Variance: ${sym}${c.variance.toLocaleString()}).`,
+                timestamp: c.closedAt || c.date,
+                read: false,
+                category: 'approval',
+                targetRoute: '/daily-closing',
+                requiredModule: 'daily_closing',
+              }));
+            const returnAlerts: NotificationItem[] = (merged.tenantReturns?.[tid] ?? [])
+              .filter((r) => r.status === 'Inspected - Accepted' || r.status === 'Inspected - Damaged')
+              .map((r) => ({
+                id: `${tid}-ret-sync-${r.id}`,
+                title: `Return awaiting approval — ${r.returnNumber}`,
+                message: `${r.customerName} (${r.sku} × ${r.quantity}) inspected and ready for settlement.`,
+                timestamp: nowLabel(),
+                read: false,
+                category: 'approval',
+                targetRoute: '/sales-history?tab=returns',
+                requiredModule: 'returns_exchanges',
+              }));
+
+            const existing = nextNotifs[tid] ?? [];
+            const candidates = [...dueAlerts, ...closingAlerts, ...returnAlerts, ...paymentAlerts];
+            const missing = candidates.filter((d) => !existing.some((e) => e.id === d.id));
+            if (missing.length > 0) {
+              nextNotifs[tid] = [...missing, ...existing];
+            }
+          }
+          merged.tenantNotifications = nextNotifs;
         }
         if (merged.tenants) {
           const nextTeams = { ...merged.tenantTeams };

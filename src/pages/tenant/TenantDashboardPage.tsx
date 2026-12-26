@@ -13,7 +13,6 @@ import {
   Lock,
   MapPin,
   Receipt,
-  Shield,
   ShoppingBag,
   Target,
   TrendingUp,
@@ -564,23 +563,6 @@ export const TenantDashboardPage: React.FC = () => {
               <Button size="sm" onClick={() => navigate('/quotations')}>
                 <FileText className="w-3.5 h-3.5" />
                 New Quotation
-              </Button>
-            )}
-            {can('employees', 'create') && role === 'company_admin' && (
-              <Button size="sm" variant="outline" onClick={() => navigate('/employees')}>
-                <Users className="w-3.5 h-3.5" />
-                Manage Employees
-              </Button>
-            )}
-            {can('admin_management', 'manage') && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate('/admin-management')}
-                className="text-slate-600 hover:text-slate-900"
-              >
-                <Shield className="w-3.5 h-3.5" />
-                Admin Delegation
               </Button>
             )}
           </div>
@@ -1557,12 +1539,14 @@ export const TenantDashboardPage: React.FC = () => {
                 value={fmt(totalInvoiced)}
                 subtitle={`${tenantInvoices.length} commercial invoices`}
                 icon={<FileText className="h-4 w-4 text-indigo-600" />}
+                onClick={() => navigate('/invoices?tab=invoices')}
               />
               <StatCard
                 label="Total Collected"
                 value={fmt(totalCollected)}
                 subtitle={`${tenantPayments.filter((p) => !p.isRefund).length} settled payments`}
                 icon={<Wallet className="h-4 w-4 text-emerald-600" />}
+                onClick={() => navigate('/invoices?tab=payments')}
               />
               <StatCard
                 label="Receivables Outstanding"
@@ -1573,6 +1557,7 @@ export const TenantDashboardPage: React.FC = () => {
                     : 'No overdue invoices'
                 }
                 icon={<Receipt className="h-4 w-4 text-amber-600" />}
+                onClick={() => navigate('/invoices?tab=invoices')}
               />
               <StatCard
                 label="Pending Daily Closings"
@@ -1583,6 +1568,7 @@ export const TenantDashboardPage: React.FC = () => {
                     : 'All store closings approved'
                 }
                 icon={<ClipboardCheck className="h-4 w-4 text-slate-600" />}
+                onClick={() => navigate('/daily-closing')}
               />
             </div>
 

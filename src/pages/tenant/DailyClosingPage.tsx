@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, FileCheck2, Lock, ShoppingBag, Wallet } from 'lucide-react';
+import { Check, CheckCircle2, FileCheck2, Lock, ShoppingBag, Wallet } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
@@ -24,8 +24,9 @@ export const DailyClosingPage: React.FC = () => {
   const returns = useAppStore((s) => s.tenantReturns[s.activeTenantId] ?? []);
   const closings = useAppStore((s) => s.tenantDailyClosings[s.activeTenantId] ?? []);
   const submitDailyClosing = useAppStore((s) => s.submitDailyClosing);
+  const approveDailyClosing = useAppStore((s) => s.approveDailyClosing);
 
-  const { tenant, can } = usePermissions();
+  const { tenant, can, hasCapability } = usePermissions();
 
   const [storeId, setStoreId] = useState(stores[0]?.id ?? '');
   const [openingFloat, setOpeningFloat] = useState<number>(5000);
@@ -47,6 +48,9 @@ export const DailyClosingPage: React.FC = () => {
       </div>
     );
   }
+
+  const canCreate = can('daily_closing', 'create');
+  const canApprove = can('daily_closing', 'approve') || hasCapability('approveTransactions');
 
   const fmt = (n: number) => formatTenantCurrency(tenant, n);
   const cashTotal = todaySales.filter((s) => s.paymentMethod === 'Cash').reduce((a, b) => a + b.grandTotal, 0);
@@ -103,68 +107,70 @@ export const DailyClosingPage: React.FC = () => {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <Card className="lg:col-span-5">
-          <CardHeader>
-            <div>
-              <CardTitle>Reconcile & Submit Shift Closing</CardTitle>
-              <CardDescription>Verify drawer cash against live POS totals for 2026-12-10</CardDescription>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={handleCloseShift} className="space-y-4 text-sm">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Opening Cash Float</label>
-                  <input
-                    type="number"
-                    value={openingFloat}
-                    onChange={(e) => setOpeningFloat(Number(e.target.value))}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Counted Drawer Cash</label>
-                  <input
-                    type="number"
-                    value={countedCashInput === '' ? expectedCash : countedCashInput}
-                    onChange={(e) => setCountedCashInput(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums font-bold"
-                  />
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-                <div className="flex justify-between">
-                  <span className="text-slate-600">Expected Cash (Float + Cash Sales − Refunds)</span>
-                  <span className="font-bold tabular-nums text-slate-900">{fmt(expectedCash)}</span>
-                </div>
-                <div className="flex justify-between pt-1 border-t border-slate-200">
-                  <span className="font-semibold text-slate-700">Cash Variance</span>
-                  <StatusPill tone={variance === 0 ? 'success' : 'warning'}>
-                    {variance === 0 ? 'Balanced (0)' : fmt(variance)}
-                  </StatusPill>
-                </div>
-              </div>
-
+        {canCreate && (
+          <Card className="lg:col-span-5">
+            <CardHeader>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Closing Notes</label>
-                <textarea
-                  rows={2}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Shift handover remarks..."
-                  className="w-full p-2.5 rounded-lg border border-slate-200"
-                />
+                <CardTitle>Reconcile & Submit Shift Closing</CardTitle>
+                <CardDescription>Verify drawer cash against live POS totals for 2026-12-10</CardDescription>
               </div>
+            </CardHeader>
+            <CardContent>
+              <form onSubmit={handleCloseShift} className="space-y-4 text-sm">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Opening Cash Float</label>
+                    <input
+                      type="number"
+                      value={openingFloat}
+                      onChange={(e) => setOpeningFloat(Number(e.target.value))}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Counted Drawer Cash</label>
+                    <input
+                      type="number"
+                      value={countedCashInput === '' ? expectedCash : countedCashInput}
+                      onChange={(e) => setCountedCashInput(e.target.value)}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums font-bold"
+                    />
+                  </div>
+                </div>
 
-              <Button type="submit" className="w-full">
-                <CheckCircle2 className="w-4 h-4" /> Submit Daily Closing
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="flex justify-between">
+                    <span className="text-slate-600">Expected Cash (Float + Cash Sales − Refunds)</span>
+                    <span className="font-bold tabular-nums text-slate-900">{fmt(expectedCash)}</span>
+                  </div>
+                  <div className="flex justify-between pt-1 border-t border-slate-200">
+                    <span className="font-semibold text-slate-700">Cash Variance</span>
+                    <StatusPill tone={variance === 0 ? 'success' : 'warning'}>
+                      {variance === 0 ? 'Balanced (0)' : fmt(variance)}
+                    </StatusPill>
+                  </div>
+                </div>
 
-        <Card className="lg:col-span-7 overflow-hidden">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Closing Notes</label>
+                  <textarea
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Shift handover remarks..."
+                    className="w-full p-2.5 rounded-lg border border-slate-200"
+                  />
+                </div>
+
+                <Button type="submit" className="w-full">
+                  <CheckCircle2 className="w-4 h-4" /> Submit Daily Closing
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+        )}
+
+        <Card className={`${canCreate ? 'lg:col-span-7' : 'lg:col-span-12'} overflow-hidden`}>
           <CardHeader>
             <div>
               <CardTitle>Shift Closing History</CardTitle>
@@ -185,6 +191,7 @@ export const DailyClosingPage: React.FC = () => {
                     <th className="py-2.5 px-4 text-right">Gross Sales</th>
                     <th className="py-2.5 px-4 text-right">Variance</th>
                     <th className="py-2.5 px-4">Status</th>
+                    {canApprove && <th className="py-2.5 px-4 text-right">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -203,6 +210,21 @@ export const DailyClosingPage: React.FC = () => {
                       <td className="py-3 px-4">
                         <StatusPill tone={c.status === 'Approved' ? 'success' : 'info'}>{c.status}</StatusPill>
                       </td>
+                      {canApprove && (
+                        <td className="py-3 px-4 text-right">
+                          {c.status === 'Submitted' ? (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => approveDailyClosing(c.id)}
+                            >
+                              <Check className="w-3.5 h-3.5" /> Approve
+                            </Button>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
