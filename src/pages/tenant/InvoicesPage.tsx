@@ -4,6 +4,7 @@ import { Eye, Lock, Plus, Printer, Receipt, Search, Wallet } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
+import { getTenantTodayDate } from '@/utils/date';
 import { CommercialLineItem, InvoiceRecord, InvoiceStatus } from '@/types/erp';
 import { LineItemsEditor } from '@/components/sales/LineItemsEditor';
 import { TenantLogoMark } from '@/components/branding/Logos';
@@ -27,7 +28,14 @@ export const InvoicesPage: React.FC = () => {
   const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
   const createInvoice = useAppStore((s) => s.createInvoice);
   const addToast = useAppStore((s) => s.addToast);
-  const { tenant, can } = usePermissions();
+  const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+
+  const tenantToday = getTenantTodayDate(tenant?.timezone);
+  const addDaysIso = (baseIso: string, days: number) => {
+    const dt = new Date(`${baseIso}T00:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+  };
 
   const [statusFilter, setStatusFilter] = useState<'all' | InvoiceStatus>('all');
   const [search, setSearch] = useState('');
@@ -37,13 +45,30 @@ export const InvoicesPage: React.FC = () => {
   const [previewInv, setPreviewInv] = useState<InvoiceRecord | null>(null);
 
   const [custId, setCustId] = useState('');
-  const [dueDate, setDueDate] = useState('2026-12-25');
+  const [dueDate, setDueDate] = useState(() => addDaysIso(tenantToday, 15));
   const [terms, setTerms] = useState('Net 15 Days');
   const [lines, setLines] = useState<CommercialLineItem[]>([]);
 
+  const invoiceScope = scopeOf('invoices');
+  const scopedInvoices = useMemo(() => {
+    if (!user || !invoiceScope) return [];
+    if (user.roleCategory === 'company_super_admin' || invoiceScope === 'company') {
+      return invoices;
+    }
+    if (invoiceScope === 'branch' && user.branchId) {
+      return invoices.filter((i) => i.branchId === user.branchId);
+    }
+    if (invoiceScope === 'direct_reports') {
+      return invoices.filter(
+        (i) => i.ownerId === user.id || directReportIds.includes(i.ownerId)
+      );
+    }
+    return invoices.filter((i) => i.ownerId === user.id);
+  }, [invoices, user, invoiceScope, directReportIds]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return invoices.filter((i) => {
+    return scopedInvoices.filter((i) => {
       if (statusFilter !== 'all' && i.status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -53,7 +78,7 @@ export const InvoicesPage: React.FC = () => {
         i.lines.some((l) => l.sku.toLowerCase().includes(q) || l.productName.toLowerCase().includes(q))
       );
     });
-  }, [invoices, statusFilter, search]);
+  }, [scopedInvoices, statusFilter, search]);
 
   const activeViewingInv = viewingInv
     ? invoices.find((i) => i.id === viewingInv.id) ?? viewingInv
@@ -71,15 +96,15 @@ export const InvoicesPage: React.FC = () => {
   }
 
   const fmt = (n: number) => formatTenantCurrency(tenant, n);
-  const totalBilled = invoices.reduce((s, i) => s + i.grandTotal, 0);
-  const totalPaid = invoices.reduce((s, i) => s + i.paidAmount, 0);
-  const totalOutstanding = invoices.reduce((s, i) => s + i.outstandingAmount, 0);
+  const totalBilled = scopedInvoices.reduce((s, i) => s + i.grandTotal, 0);
+  const totalPaid = scopedInvoices.reduce((s, i) => s + i.paidAmount, 0);
+  const totalOutstanding = scopedInvoices.reduce((s, i) => s + i.outstandingAmount, 0);
 
   const openNew = () => {
     const firstProd = products[0];
     const firstVar = firstProd?.variants[0];
     setCustId(customers[0]?.id ?? '');
-    setDueDate('2026-12-25');
+    setDueDate(addDaysIso(tenantToday, 15));
     setTerms('Net 15 Days');
     setFormError(null);
     setLines(
@@ -130,11 +155,6 @@ export const InvoicesPage: React.FC = () => {
         onNavigate={(to) => navigate(to)}
         actions={
           <div className="flex items-center gap-2">
-            {can('payments', 'create') && (
-              <Button variant="outline" size="sm" onClick={() => navigate('/payments')}>
-                <Wallet className="w-3.5 h-3.5" /> Record Payment
-              </Button>
-            )}
             {can('invoices', 'create') && (
               <Button size="sm" onClick={openNew}>
                 <Plus className="w-3.5 h-3.5" /> New Invoice

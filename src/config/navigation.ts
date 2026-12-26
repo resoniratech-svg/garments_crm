@@ -30,7 +30,14 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { ModuleKey, PlatformModuleKey, TenantModuleKey } from '@/types/erp';
+import {
+  ModuleKey,
+  PlatformModuleKey,
+  TenantConfig,
+  TenantModuleKey,
+  UserAccount,
+} from '@/types/erp';
+import { canAccessModule } from '@/services/permissions';
 
 export interface NavItemConfig {
   id: ModuleKey;
@@ -268,3 +275,22 @@ export const ALL_NAV_ITEMS: NavItemConfig[] = [
   ...PLATFORM_NAV_SECTIONS.flatMap((s) => s.items),
   ...TENANT_NAV_SECTIONS.flatMap((s) => s.items),
 ];
+
+/**
+ * Returns the first tenant route the user is permitted to access under the
+ * company's enabledModules. Prevents landing on /dashboard when Dashboard is disabled.
+ */
+export function getDefaultTenantRoute(
+  user: UserAccount | null,
+  tenant?: TenantConfig | null
+): string {
+  for (const section of TENANT_NAV_SECTIONS) {
+    for (const item of section.items) {
+      const candidates = item.anyOfModules ?? [item.id];
+      if (candidates.some((mod) => canAccessModule(user, mod, 'view', tenant))) {
+        return item.path;
+      }
+    }
+  }
+  return '/notifications';
+}

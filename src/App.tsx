@@ -1,7 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
 import { useAppStore } from '@/store/useAppStore';
-import { ALL_NAV_ITEMS } from '@/config/navigation';
+import { ALL_NAV_ITEMS, getDefaultTenantRoute } from '@/config/navigation';
 import { AppShell } from '@/components/shell/AppShell';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { LoginPage } from '@/pages/LoginPage';
@@ -64,13 +64,16 @@ const ProtectedRoutes: React.FC = () => {
   const currentUser = useAppStore((s) => s.currentUser);
   const environment = useAppStore((s) => s.environment);
   const activeTenantId = useAppStore((s) => s.activeTenantId);
+  const tenants = useAppStore((s) => s.tenants);
 
   if (!currentUser) {
     return <Navigate to="/login" replace />;
   }
 
   const defaultRoute =
-    environment === 'platform' ? '/platform/dashboard' : '/dashboard';
+    environment === 'platform'
+      ? '/platform/dashboard'
+      : getDefaultTenantRoute(currentUser, tenants[activeTenantId]);
 
   const implementedIds = new Set([
     'platform_dashboard',

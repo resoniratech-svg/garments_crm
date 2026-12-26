@@ -18,7 +18,14 @@ import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { filterByDataScope } from '@/services/permissions';
 import { CRM_TODAY_DATE, deriveTaskStatus } from '@/data/crmOpsData';
-import { TaskPriority, TaskStatus } from '@/types/erp';
+import {
+  CustomerRecord,
+  EmployeeRecord,
+  TaskPriority,
+  TaskRecord,
+  TaskStatus,
+  TeamRecord,
+} from '@/types/erp';
 import {
   Button,
   Card,
@@ -33,13 +40,17 @@ import {
 
 const TASK_STATUSES: TaskStatus[] = ['Pending', 'In Progress', 'Completed', 'Overdue'];
 const EDITABLE_TASK_STATUSES: TaskStatus[] = ['Pending', 'In Progress', 'Completed'];
+const EMPTY_TASKS: TaskRecord[] = [];
+const EMPTY_EMPLOYEES: EmployeeRecord[] = [];
+const EMPTY_TEAMS: TeamRecord[] = [];
+const EMPTY_CUSTOMERS: CustomerRecord[] = [];
 
 export const TasksPage: React.FC = () => {
   const navigate = useNavigate();
-  const allTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const teams = useAppStore((s) => s.tenantTeams[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
+  const allTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? EMPTY_TASKS);
+  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? EMPTY_EMPLOYEES);
+  const teams = useAppStore((s) => s.tenantTeams[s.activeTenantId] ?? EMPTY_TEAMS);
+  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? EMPTY_CUSTOMERS);
 
   const createTask = useAppStore((s) => s.createTask);
   const updateTaskProgress = useAppStore((s) => s.updateTaskProgress);

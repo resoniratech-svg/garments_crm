@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
+import { getDefaultTenantRoute } from '@/config/navigation';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -72,6 +73,9 @@ export const TenantDashboardPage: React.FC = () => {
   const tenantCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
   const tenantQuotations = useAppStore((s) => s.tenantQuotations[s.activeTenantId] ?? []);
   const tenantOrders = useAppStore((s) => s.tenantSalesOrders[s.activeTenantId] ?? []);
+  const tenantInvoices = useAppStore((s) => s.tenantInvoices[s.activeTenantId] ?? []);
+  const tenantPayments = useAppStore((s) => s.tenantPayments[s.activeTenantId] ?? []);
+  const tenantDailyClosings = useAppStore((s) => s.tenantDailyClosings[s.activeTenantId] ?? []);
   const resolvedApprovalIds = useAppStore((s) => s.resolvedApprovalIds[s.activeTenantId] ?? []);
   const resolveApprovalItem = useAppStore((s) => s.resolveApprovalItem);
 
@@ -478,6 +482,31 @@ export const TenantDashboardPage: React.FC = () => {
   ]);
 
   if (!user || !tenant) return null;
+
+  if (!can('dashboard', 'view')) {
+    const fallbackRoute = getDefaultTenantRoute(user, tenant);
+    if (fallbackRoute !== '/dashboard') {
+      return <Navigate to={fallbackRoute} replace />;
+    }
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          breadcrumbs={[{ label: tenant.name }, { label: 'Dashboard' }]}
+          title="Dashboard"
+          badge={<StatusPill tone="locked">Module Not Enabled</StatusPill>}
+        />
+        <Card>
+          <CardContent className="p-6">
+            <EmptyState
+              icon={<Lock className="w-6 h-6 text-rose-500" />}
+              title="Dashboard Not Enabled"
+              description="The Dashboard module is not enabled for this workspace or your role."
+            />
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   const fmt = (amount: number) => formatTenantCurrency(tenant, amount);
   const role = user.roleCategory;
@@ -1299,7 +1328,7 @@ export const TenantDashboardPage: React.FC = () => {
       {/* ==================================================================== */}
       {(role === 'inventory_manager' || role === 'inventory_staff') && (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <StatCard
               label="Total Stock Units On-Hand"
               value={liveOnHand.toLocaleString()}
@@ -1327,25 +1356,6 @@ export const TenantDashboardPage: React.FC = () => {
               icon={<Truck className="w-4 h-4" />}
               onClick={() => navigate('/dispatch')}
             />
-            {canSeeSensitive('costPrice') ? (
-              <StatCard
-                label="Inventory Cost Valuation"
-                value={fmt(liveValuation)}
-                delta="Cost Basis Authorized"
-                deltaTone="positive"
-                subtitle="Sales revenue & margins remain hidden"
-                icon={<Building2 className="w-4 h-4" />}
-              />
-            ) : (
-              <StatCard
-                label="Warehouse Tasks"
-                value={data.kpis.pendingTasksCount}
-                delta="Active"
-                deltaTone="neutral"
-                subtitle="Bin counts & transfers"
-                icon={<CheckSquare className="w-4 h-4" />}
-              />
-            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -1419,7 +1429,7 @@ export const TenantDashboardPage: React.FC = () => {
       {/* ==================================================================== */}
       {/* 5. BILLING STAFF / STORE / ACCOUNTS DASHBOARD                        */}
       {/* ==================================================================== */}
-      {(role === 'billing_staff' || role === 'store_manager' || role === 'accounts_manager') && (
+      {(role === 'billing_staff' || role === 'store_manager') && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <StatCard
@@ -1526,6 +1536,180 @@ export const TenantDashboardPage: React.FC = () => {
           </Card>
         </>
       )}
+
+      {role === 'accounts_manager' && (() => {
+        const totalInvoiced = tenantInvoices.reduce((sum, inv) => sum + inv.grandTotal, 0);
+        const totalCollected = tenantPayments
+          .filter((p) => !p.isRefund)
+          .reduce((sum, p) => sum + p.amount, 0);
+        const totalOutstanding = tenantInvoices.reduce((sum, inv) => sum + inv.outstandingAmount, 0);
+        const overdueInvoices = tenantInvoices.filter((inv) => inv.status === 'Overdue');
+        const openInvoices = tenantInvoices
+          .filter((inv) => inv.outstandingAmount > 0)
+          .slice(0, 6);
+        const pendingClosings = tenantDailyClosings.filter((dc) => dc.status === 'Submitted');
+
+        return (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard
+                label="Total Invoiced"
+                value={fmt(totalInvoiced)}
+                subtitle={`${tenantInvoices.length} commercial invoices`}
+                icon={<FileText className="h-4 w-4 text-indigo-600" />}
+              />
+              <StatCard
+                label="Total Collected"
+                value={fmt(totalCollected)}
+                subtitle={`${tenantPayments.filter((p) => !p.isRefund).length} settled payments`}
+                icon={<Wallet className="h-4 w-4 text-emerald-600" />}
+              />
+              <StatCard
+                label="Receivables Outstanding"
+                value={fmt(totalOutstanding)}
+                subtitle={
+                  overdueInvoices.length > 0
+                    ? `${overdueInvoices.length} overdue invoice${overdueInvoices.length > 1 ? 's' : ''}`
+                    : 'No overdue invoices'
+                }
+                icon={<Receipt className="h-4 w-4 text-amber-600" />}
+              />
+              <StatCard
+                label="Pending Daily Closings"
+                value={String(pendingClosings.length)}
+                subtitle={
+                  pendingClosings.length > 0
+                    ? 'Awaiting accounts approval'
+                    : 'All store closings approved'
+                }
+                icon={<ClipboardCheck className="h-4 w-4 text-slate-600" />}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+              <Card className="lg:col-span-2">
+                <CardHeader className="flex flex-row items-center justify-between gap-4">
+                  <div>
+                    <CardTitle>Overdue &amp; Open Invoices</CardTitle>
+                    <CardDescription>
+                      Outstanding customer receivables requiring follow-up or payment allocation.
+                    </CardDescription>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => navigate('/invoices?tab=invoices')}
+                  >
+                    Open Invoices
+                    <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
+                  </Button>
+                </CardHeader>
+                <div className="overflow-x-auto">
+                  {openInvoices.length === 0 ? (
+                    <EmptyState
+                      icon={<FileText className="h-6 w-6 text-slate-400" />}
+                      title="All invoices settled"
+                      description="There are no open or overdue receivables right now."
+                    />
+                  ) : (
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-y border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          <th className="py-2.5 px-4">Invoice #</th>
+                          <th className="py-2.5 px-4">Customer</th>
+                          <th className="py-2.5 px-4">Due Date</th>
+                          <th className="py-2.5 px-4 text-right">Total</th>
+                          <th className="py-2.5 px-4 text-right">Outstanding</th>
+                          <th className="py-2.5 px-4">Status</th>
+                          <th className="py-2.5 px-4 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {openInvoices.map((inv) => (
+                          <tr key={inv.id} className="hover:bg-slate-50/70">
+                            <td className="py-3 px-4 font-mono font-semibold text-slate-900">
+                              {inv.invoiceNumber}
+                            </td>
+                            <td className="py-3 px-4 text-slate-700">{inv.customerName}</td>
+                            <td className="py-3 px-4 text-slate-500">{inv.dueDate}</td>
+                            <td className="py-3 px-4 text-right tabular-nums text-slate-700">
+                              {fmt(inv.grandTotal)}
+                            </td>
+                            <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900">
+                              {fmt(inv.outstandingAmount)}
+                            </td>
+                            <td className="py-3 px-4">
+                              <StatusPill tone={inv.status === 'Overdue' ? 'danger' : 'warning'}>
+                                {inv.status}
+                              </StatusPill>
+                            </td>
+                            <td className="py-3 px-4 text-right">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => navigate('/invoices?tab=payments')}
+                              >
+                                Record Payment
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </Card>
+
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between gap-2">
+                  <div>
+                    <CardTitle>Recent Payments &amp; Closings</CardTitle>
+                    <CardDescription>Latest settlements &amp; counter reconciliations</CardDescription>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => navigate('/daily-closing')}
+                  >
+                    Closings
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {pendingClosings.length > 0 && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
+                      <p className="font-semibold">
+                        {pendingClosings.length} Daily Closing{pendingClosings.length > 1 ? 's' : ''} Pending Approval
+                      </p>
+                      <p className="mt-0.5 text-amber-800">
+                        Latest: {pendingClosings[0].closingNumber} ({pendingClosings[0].storeName})
+                      </p>
+                    </div>
+                  )}
+                  {tenantPayments.slice(0, 4).map((pay) => (
+                    <div
+                      key={pay.id}
+                      className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2.5 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-slate-900">{pay.customerName}</p>
+                        <p className="text-xs text-slate-500">
+                          {pay.paymentNumber} • {pay.method} • {pay.date}
+                        </p>
+                      </div>
+                      <span className="ml-2 shrink-0 font-semibold tabular-nums text-emerald-700">
+                        {fmt(pay.amount)}
+                      </span>
+                    </div>
+                  ))}
+                  {tenantPayments.length === 0 && (
+                    <p className="text-xs text-slate-500">No payments recorded yet.</p>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </>
+        );
+      })()}
     </div>
   );
 };

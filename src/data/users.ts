@@ -297,6 +297,8 @@ export function buildInventoryManagerProfile(): PermissionProfile {
   return {
     modules: {
       dashboard: { actions: ['view'], scope: 'warehouse' },
+      branches: { actions: ['view'], scope: 'company' },
+      stores: { actions: ['view'], scope: 'company' },
       warehouses: { actions: ['view', 'edit'], scope: 'warehouse' },
       product_catalogue: { actions: ['view', 'create', 'edit'], scope: 'company' },
       categories: { actions: ['view', 'create', 'edit'], scope: 'company' },
@@ -307,9 +309,6 @@ export function buildInventoryManagerProfile(): PermissionProfile {
       dispatch: { actions: ['view', 'create', 'edit'], scope: 'warehouse' },
       sales_orders: { actions: ['view'], scope: 'warehouse' },
       returns_exchanges: { actions: ['view', 'approve'], scope: 'warehouse' },
-      tasks: { actions: ['view', 'create', 'edit'], scope: 'direct_reports' },
-      attendance: { actions: ['view', 'create'], scope: 'own' },
-      leaves: { actions: ['view', 'create', 'approve'], scope: 'direct_reports' },
       reports: { actions: ['view', 'export'], scope: 'warehouse' },
       notifications: { actions: ['view', 'edit'], scope: 'own' },
     },
@@ -346,6 +345,40 @@ export function buildBillingStaffProfile(): PermissionProfile {
     },
     sensitiveFields: { ...EMPTY_SENSITIVE_FIELDS },
     specialCapabilities: { ...EMPTY_CAPABILITIES },
+  };
+}
+
+export function buildAccountsManagerProfile(): PermissionProfile {
+  return {
+    modules: {
+      dashboard: { actions: ['view'], scope: 'company' },
+      customers: { actions: ['view', 'edit'], scope: 'company' },
+      sales_orders: { actions: ['view'], scope: 'company' },
+      invoices: { actions: ['manage'], scope: 'company' },
+      payments: { actions: ['manage'], scope: 'company' },
+      customer_ledger: { actions: ['view', 'export'], scope: 'company' },
+      pos_billing: { actions: ['manage'], scope: 'company' },
+      sales_history: { actions: ['view', 'export'], scope: 'company' },
+      daily_closing: { actions: ['view', 'approve'], scope: 'company' },
+      returns_exchanges: { actions: ['view', 'approve'], scope: 'company' },
+      reports: { actions: ['view', 'export'], scope: 'company' },
+      analytics: { actions: ['view'], scope: 'company' },
+      notifications: { actions: ['view', 'edit'], scope: 'own' },
+    },
+    sensitiveFields: {
+      costPrice: true,
+      margins: true,
+      profit: true,
+      revenue: true,
+      paymentReports: true,
+      financialExports: true,
+    },
+    specialCapabilities: {
+      ...EMPTY_CAPABILITIES,
+      approveTransactions: true,
+      viewSalesReports: true,
+      viewFinancialInfo: true,
+    },
   };
 }
 
@@ -394,6 +427,7 @@ function makeTenantUsers(
     salesExec: [string, string, string];
     inventoryMgr: [string, string, string];
     billingStaff: [string, string, string];
+    accountant: [string, string, string];
   },
   branchName: string,
   storeName: string,
@@ -538,6 +572,24 @@ function makeTenantUsers(
       permissions: buildBillingStaffProfile(),
       status: 'active',
     },
+    {
+      id: `${tenantId}-u-acc`,
+      tenantId,
+      environment: 'tenant',
+      employeeCode: `${prefix}-084`,
+      name: names.accountant[0],
+      email: `${names.accountant[1]}@${domain}`,
+      username: names.accountant[1],
+      avatarInitials: buildInitials(names.accountant[0]),
+      designation: names.accountant[2],
+      branchId: `${tenantId}-b1`,
+      branchName,
+      roleCategory: 'accounts_manager',
+      roleLabel: 'Accountant',
+      assignedRoles: ['Accountant'],
+      permissions: buildAccountsManagerProfile(),
+      status: 'active',
+    },
   ];
 }
 
@@ -552,6 +604,7 @@ export const TENANT_USERS: Record<TenantId, UserAccount[]> = {
       salesExec: ['Siddharth Nair', 'siddharth.n', 'Field Sales Executive'],
       inventoryMgr: ['Prakash Joshi', 'prakash.j', 'Central Inventory Manager'],
       billingStaff: ['Divya Sharma', 'divya.s', 'Counter Billing Specialist'],
+      accountant: ['Meera Krishnan', 'meera.k', 'Chief Accountant'],
     },
     'Bengaluru HQ',
     'Indiranagar Flagship Counter',
@@ -567,6 +620,7 @@ export const TENANT_USERS: Record<TenantId, UserAccount[]> = {
       salesExec: ['Jordan Brooks', 'jordan.b', 'Account Sales Executive'],
       inventoryMgr: ['Samuel Ortiz', 'samuel.o', 'Fulfillment & Stock Lead'],
       billingStaff: ['Maya Lin', 'maya.l', 'POS Billing Associate'],
+      accountant: ['Nina Patel', 'nina.p', 'Senior Accountant'],
     },
     'New York Flagship',
     'SoHo Retail Counter',
@@ -582,6 +636,7 @@ export const TENANT_USERS: Record<TenantId, UserAccount[]> = {
       salesExec: ['Tobias Becker', 'tobias.b', 'Field Account Representative'],
       inventoryMgr: ['Hannah Richter', 'hannah.r', 'Warehouse & Parts Manager'],
       billingStaff: ['Sophie Klein', 'sophie.k', 'Service Desk & Billing'],
+      accountant: ['Sabine Fischer', 'sabine.f', 'Lead Accountant'],
     },
     'Munich Central',
     'Munich Service Counter',

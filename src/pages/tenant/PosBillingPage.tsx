@@ -49,6 +49,8 @@ export const PosBillingPage: React.FC = () => {
   const [scanCode, setScanCode] = useState('');
   const [cart, setCart] = useState<CommercialLineItem[]>([]);
   const [customerId, setCustomerId] = useState<string>('');
+  const [walkInPhone, setWalkInPhone] = useState<string>('');
+  const [cashTendered, setCashTendered] = useState<string>('');
   const [orderDiscountPct, setOrderDiscountPct] = useState<number>(0);
   const [applyStoreCredit, setApplyStoreCredit] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>('Card');
@@ -167,10 +169,39 @@ export const PosBillingPage: React.FC = () => {
   const creditApplied = applyStoreCredit && customerId ? Math.min(customerCredit, totals.grandTotal) : 0;
   const netDue = Math.max(0, totals.grandTotal - creditApplied);
 
+  const walkInPhoneInvalid =
+    !customerId &&
+    walkInPhone.trim().length > 0 &&
+    !/^\+91[0-9]{10}$/.test(walkInPhone.trim());
+
+  const handleWalkInPhoneChange = (raw: string) => {
+    const cleaned = raw.replace(/[^\d+]/g, '');
+    let next = cleaned;
+    if (cleaned.length > 0) {
+      if (cleaned.startsWith('+91')) {
+        next = '+91' + cleaned.slice(3).replace(/\D/g, '').slice(0, 10);
+      } else if (cleaned.startsWith('91') && cleaned.length > 2) {
+        next = '+91' + cleaned.slice(2).replace(/\D/g, '').slice(0, 10);
+      } else if (!cleaned.startsWith('+')) {
+        next = '+91' + cleaned.replace(/\D/g, '').slice(0, 10);
+      }
+    }
+    setWalkInPhone(next);
+  };
+
   const handleCheckout = () => {
+    if (walkInPhoneInvalid) {
+      addToast({
+        title: 'Invalid walk-in mobile',
+        description: 'Mobile number must start with +91 followed by 10 digits.',
+        tone: 'error',
+      });
+      return;
+    }
     const res = completePosSale({
       storeId: storeId || stores[0]?.id || '',
       customerId: customerId || undefined,
+      customerPhone: customerId ? undefined : walkInPhone || undefined,
       lines: cart,
       orderDiscountPct: Math.min(maxPermittedDiscount, orderDiscountPct),
       applyStoreCredit,
@@ -183,6 +214,8 @@ export const PosBillingPage: React.FC = () => {
     if (res.sale) {
       setReceiptSale(res.sale);
       setCart([]);
+      setWalkInPhone('');
+      setCashTendered('');
       setOrderDiscountPct(0);
       setApplyStoreCredit(false);
     }
@@ -357,6 +390,24 @@ export const PosBillingPage: React.FC = () => {
                   <option key={c.id} value={c.id}>{c.businessName}</option>
                 ))}
               </select>
+              {!customerId && (
+                <div className="mt-2">
+                  <input
+                    type="tel"
+                    value={walkInPhone}
+                    onChange={(e) => handleWalkInPhoneChange(e.target.value)}
+                    placeholder="Walk-in Mobile (Optional, e.g. +919876543210)"
+                    className={`w-full h-9 px-3 rounded-lg border bg-white text-xs font-mono ${
+                      walkInPhoneInvalid ? 'border-rose-400' : 'border-slate-200'
+                    }`}
+                  />
+                  {walkInPhoneInvalid && (
+                    <p className="text-[11px] text-rose-600 mt-1">
+                      Must start with +91 followed by 10 digits.
+                    </p>
+                  )}
+                </div>
+              )}
               {customerCredit > 0 && (
                 <div className="mt-2 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-between">
                   <span className="text-emerald-800 font-semibold">
@@ -497,6 +548,29 @@ export const PosBillingPage: React.FC = () => {
                   </button>
                 ))}
               </div>
+              {paymentMethod === 'Cash' && (
+                <div className="mt-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-2 gap-2.5 items-center text-xs">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Cash Received
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={cashTendered}
+                      onChange={(e) => setCashTendered(e.target.value)}
+                      placeholder={String(netDue)}
+                      className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white tabular-nums"
+                    />
+                  </div>
+                  <div className="text-right">
+                    <p className="text-[11px] text-slate-500">Change Due</p>
+                    <p className="text-sm font-bold text-emerald-700 tabular-nums mt-0.5">
+                      {fmt(Math.max(0, Number(cashTendered || 0) - netDue))}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             <Button

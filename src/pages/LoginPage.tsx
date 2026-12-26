@@ -9,6 +9,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
+import { getDefaultTenantRoute } from '@/config/navigation';
 import { ResoniraLogoMark } from '@/components/branding/Logos';
 import { Button, Modal, ModalCancelButton } from '@/components/ui/primitives';
 
@@ -37,8 +38,12 @@ export const LoginPage: React.FC = () => {
       setErrorMsg(res.error ?? 'Authentication failed.');
       return;
     }
-    const env = useAppStore.getState().environment;
-    navigate(env === 'platform' ? '/platform/dashboard' : '/dashboard');
+    const state = useAppStore.getState();
+    const targetRoute =
+      state.environment === 'platform'
+        ? '/platform/dashboard'
+        : getDefaultTenantRoute(state.currentUser, state.tenants[state.activeTenantId]);
+    navigate(targetRoute);
   };
 
   return (

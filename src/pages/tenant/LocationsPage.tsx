@@ -186,7 +186,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
   const canCreate = can(moduleKey, 'create');
   const canEdit = can(moduleKey, 'edit');
-  const canCreateOrEdit = canEdit || canCreate;
 
   const activeEmployees = useMemo(
     () => employees.filter((e) => e.status === 'active'),
@@ -710,7 +709,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
         description={`Operational ${labelMap[kind].toLowerCase()}, assigned managers, staffing, and stock locations for ${tenant.name}.`}
         onNavigate={(to) => navigate(to)}
         actions={
-          canCreateOrEdit && (
+          canCreate && (
             <Button size="sm" onClick={openCreate}>
               <Plus className="w-3.5 h-3.5" />
               Add {kind === 'branches' ? 'Branch' : kind === 'stores' ? 'Store' : 'Warehouse'}

@@ -5,6 +5,7 @@ import {
   RoleTemplate,
 } from '@/types/erp';
 import {
+  buildAccountsManagerProfile,
   buildBillingStaffProfile,
   buildInventoryManagerProfile,
   buildSalesExecutiveProfile,
@@ -12,39 +13,6 @@ import {
   TENANT_USERS,
 } from '@/data/users';
 import { EMPTY_CAPABILITIES, EMPTY_SENSITIVE_FIELDS } from '@/services/permissions';
-
-function buildAccountsManagerProfile(): PermissionProfile {
-  return {
-    modules: {
-      dashboard: { actions: ['view'], scope: 'company' },
-      customers: { actions: ['view', 'edit'], scope: 'company' },
-      quotations: { actions: ['view'], scope: 'company' },
-      sales_orders: { actions: ['view'], scope: 'company' },
-      invoices: { actions: ['manage'], scope: 'company' },
-      payments: { actions: ['manage'], scope: 'company' },
-      customer_ledger: { actions: ['view', 'export'], scope: 'company' },
-      daily_closing: { actions: ['view', 'approve'], scope: 'company' },
-      returns_exchanges: { actions: ['view', 'approve'], scope: 'company' },
-      reports: { actions: ['view', 'export'], scope: 'company' },
-      analytics: { actions: ['view'], scope: 'company' },
-      notifications: { actions: ['view', 'edit'], scope: 'own' },
-    },
-    sensitiveFields: {
-      costPrice: true,
-      margins: true,
-      profit: true,
-      revenue: true,
-      paymentReports: true,
-      financialExports: true,
-    },
-    specialCapabilities: {
-      ...EMPTY_CAPABILITIES,
-      approveTransactions: true,
-      viewSalesReports: true,
-      viewFinancialInfo: true,
-    },
-  };
-}
 
 function buildStoreManagerProfile(): PermissionProfile {
   return {

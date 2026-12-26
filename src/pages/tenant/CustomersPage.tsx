@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
-  CalendarPlus,
   Download,
   Eye,
   Lock,
@@ -349,17 +348,6 @@ export const CustomersPage: React.FC = () => {
                               onClick={() => setCallCustomerId(c.id)}
                             >
                               <PhoneCall className="w-3 h-3" /> Call
-                            </Button>
-                          )}
-                          {can('customers', 'edit') && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="h-7 px-2.5 text-[11.5px] font-semibold whitespace-nowrap border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100/80 hover:border-indigo-300"
-                              title="Schedule follow-up"
-                              onClick={() => setScheduleCustomer(c)}
-                            >
-                              <CalendarPlus className="w-3 h-3" /> Follow-up
                             </Button>
                           )}
                         </div>

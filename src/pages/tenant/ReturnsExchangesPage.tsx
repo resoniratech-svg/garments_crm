@@ -7,13 +7,14 @@ import {
   ClipboardCheck,
   Lock,
   Plus,
+  Printer,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
-import { ReturnExchangeRecord, ReturnResolution } from '@/types/erp';
+import { CreditNoteRecord, ReturnExchangeRecord, ReturnResolution } from '@/types/erp';
 import {
   Button,
   Card,
@@ -46,6 +47,7 @@ export const ReturnsExchangesPage: React.FC = () => {
   const [tab, setTab] = useState<'returns' | 'credits'>('returns');
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedSaleId, setSelectedSaleId] = useState(posSales[0]?.id ?? '');
+  const [selectedLineId, setSelectedLineId] = useState('');
   const [retQty, setRetQty] = useState(1);
   const [retReason, setRetReason] = useState('Customer requested variant exchange');
   const [resolution, setResolution] = useState<ReturnResolution>('Store Credit');
@@ -90,7 +92,70 @@ export const ReturnsExchangesPage: React.FC = () => {
 
   const flatVariants = products.flatMap((p) => p.variants.map((v) => ({ product: p, variant: v })));
   const selectedSale = posSales.find((s) => s.id === selectedSaleId) ?? posSales[0];
-  const saleLine = selectedSale?.lines[0];
+  const saleLine =
+    selectedSale?.lines.find((l) => l.id === selectedLineId) ?? selectedSale?.lines[0];
+
+  const printCreditNoteHtml = (cn: CreditNoteRecord) => {
+    const win = window.open('', '_blank', 'width=900,height=760');
+    if (!win) return;
+    win.document.write(`
+      <!doctype html>
+      <html>
+        <head>
+          <title>Credit Note — ${cn.creditNoteNumber}</title>
+          <style>
+            @page { size: A4; margin: 16mm; }
+            * { box-sizing: border-box; }
+            body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 28px; background: #fff; }
+            .sheet { max-width: 780px; margin: 0 auto; }
+            .top-bar { display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 18px; border-bottom: 2px solid #1e293b; margin-bottom: 20px; }
+            .company-name { font-size: 18px; font-weight: 800; margin: 0; }
+            .company-meta { font-size: 11px; color: #64748b; margin: 4px 0 0; }
+            .doc-title { font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #4f46e5; margin: 0; text-align: right; }
+            .doc-num { font-size: 18px; font-weight: 800; font-family: monospace; margin: 4px 0; text-align: right; }
+            .panel { border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #f8fafc; margin-bottom: 20px; }
+            .kv-row { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; }
+            .kv-row:last-child { margin-bottom: 0; }
+            .amount-box { border: 1px solid #a7f3d0; background: #ecfdf5; border-radius: 8px; padding: 16px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 32px; }
+            .signoffs { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 36px; font-size: 11px; color: #475569; }
+            .sign-card { border-top: 1px solid #94a3b8; padding-top: 8px; }
+            @media print { body { padding: 0; } }
+          </style>
+        </head>
+        <body>
+          <div class="sheet">
+            <div class="top-bar">
+              <div>
+                <p class="company-name">${tenant.name}</p>
+                <p class="company-meta">Store Return &amp; Credit Settlement &bull; ${tenant.code}</p>
+              </div>
+              <div>
+                <p class="doc-title">Credit Note</p>
+                <p class="doc-num">${cn.creditNoteNumber}</p>
+              </div>
+            </div>
+            <div class="panel">
+              <div class="kv-row"><span style="color:#64748b;">Customer</span><strong>${cn.customerName}</strong></div>
+              <div class="kv-row"><span style="color:#64748b;">Return Reference</span><strong style="font-family:monospace;">${cn.returnNumber}</strong></div>
+              <div class="kv-row"><span style="color:#64748b;">Resolution</span><strong>${cn.resolution}</strong></div>
+              <div class="kv-row"><span style="color:#64748b;">Issued Date</span><strong>${cn.issuedAt}</strong></div>
+            </div>
+            <div class="amount-box">
+              <span style="font-size:13px;font-weight:700;color:#065f46;">Credit Note Value</span>
+              <span style="font-size:20px;font-weight:800;color:#047857;">${fmt(cn.amount)}</span>
+            </div>
+            <div class="signoffs">
+              <div class="sign-card"><strong>Authorized By</strong>${tenant.name}</div>
+              <div class="sign-card"><strong>Customer Acknowledgement</strong>Signature</div>
+            </div>
+          </div>
+        </body>
+      </html>
+    `);
+    win.document.close();
+    win.focus();
+    win.print();
+  };
 
   const handleCreateReturn = (e: React.FormEvent) => {
     e.preventDefault();
@@ -291,7 +356,8 @@ export const ReturnsExchangesPage: React.FC = () => {
                       <th className="py-2.5 px-3">Return #</th>
                       <th className="py-2.5 px-3">Customer</th>
                       <th className="py-2.5 px-3">Resolution</th>
-                      <th className="py-2.5 px-4 text-right">Amount</th>
+                      <th className="py-2.5 px-3 text-right">Amount</th>
+                      <th className="py-2.5 px-4 text-right">Print</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -309,8 +375,18 @@ export const ReturnsExchangesPage: React.FC = () => {
                         <td className="py-3 px-3 whitespace-nowrap">
                           <StatusPill tone="success" hideIcon>{cn.resolution}</StatusPill>
                         </td>
-                        <td className="py-3 px-4 text-right tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
+                        <td className="py-3 px-3 text-right tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
                           {fmt(cn.amount)}
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            title="Print Credit Note"
+                            onClick={() => printCreditNoteHtml(cn)}
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </Button>
                         </td>
                       </tr>
                     ))}
@@ -351,7 +427,10 @@ export const ReturnsExchangesPage: React.FC = () => {
             <label className="block font-semibold text-slate-700 mb-1">Original Store Bill</label>
             <select
               value={selectedSale?.id ?? ''}
-              onChange={(e) => setSelectedSaleId(e.target.value)}
+              onChange={(e) => {
+                setSelectedSaleId(e.target.value);
+                setSelectedLineId('');
+              }}
               className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
             >
               {posSales.map((s) => (
@@ -361,6 +440,25 @@ export const ReturnsExchangesPage: React.FC = () => {
               ))}
             </select>
           </div>
+          {selectedSale && selectedSale.lines.length > 0 && (
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Return Item</label>
+              <select
+                value={saleLine?.id ?? ''}
+                onChange={(e) => {
+                  setSelectedLineId(e.target.value);
+                  setRetQty(1);
+                }}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+              >
+                {selectedSale.lines.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.sku} — {l.productName} (Qty: {l.quantity} • {fmt(l.unitPrice)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {saleLine && (
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
               <p className="font-bold text-slate-900">{saleLine.productName} ({saleLine.sku})</p>

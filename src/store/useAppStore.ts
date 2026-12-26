@@ -556,6 +556,7 @@ interface AppState {
   completePosSale: (params: {
     storeId: string;
     customerId?: string;
+    customerPhone?: string;
     lines: CommercialLineItem[];
     orderDiscountPct: number;
     applyStoreCredit: boolean;
@@ -1264,6 +1265,7 @@ export const useAppStore = create<AppState>()(
       tenants: { ...s.tenants, [tenantId]: newTenant },
       tenantDatasets: { ...s.tenantDatasets, [tenantId]: emptyDataset },
       tenantEmployees: { ...s.tenantEmployees, [tenantId]: [superAdmin] },
+      tenantTeams: { ...s.tenantTeams, [tenantId]: [] },
       tenantRoleTemplates: {
         ...s.tenantRoleTemplates,
         [tenantId]: buildStandardRoleTemplates().map((tpl) => ({
@@ -5935,6 +5937,14 @@ export const useAppStore = create<AppState>()(
         : s.tenantDatasets,
     }));
 
+    get().logTenantAudit({
+      action: `Posted Invoice ${newInv.invoiceNumber}`,
+      module: 'Sales',
+      recordRef: newInv.invoiceNumber,
+      outcome: 'Success',
+      changeSummary: `${newInv.customerName} • ${newInv.grandTotal}${order ? ` • Order ${order.orderNumber}` : ''}`,
+    });
+
     get().addToast({
       title: `Invoice ${newInv.invoiceNumber} posted`,
       description: `Customer ledger & invoiced target metrics updated.`,
@@ -6098,6 +6108,7 @@ export const useAppStore = create<AppState>()(
   completePosSale: ({
     storeId,
     customerId,
+    customerPhone,
     lines,
     orderDiscountPct,
     applyStoreCredit,
@@ -6185,6 +6196,7 @@ export const useAppStore = create<AppState>()(
       reportingManagerId: cashierEmp?.reportingManagerId,
       customerId: cust?.id,
       customerName: cust?.businessName ?? 'Walk-in Customer',
+      customerPhone: customerPhone?.trim() || cust?.phone || undefined,
       lines: adjustedLines,
       subtotal: totals.subtotal,
       discountTotal: totals.discountTotal,
@@ -7033,6 +7045,13 @@ export const useAppStore = create<AppState>()(
         if (!merged.tenantTeams) {
           merged.tenantTeams = { alpha: [], beta: [], gamma: [] };
         }
+        if (merged.tenants) {
+          const nextTeams = { ...merged.tenantTeams };
+          for (const tid of Object.keys(merged.tenants)) {
+            if (!nextTeams[tid]) nextTeams[tid] = [];
+          }
+          merged.tenantTeams = nextTeams;
+        }
         if (!merged.tenantLeaves) {
           merged.tenantLeaves = currentState.tenantLeaves;
         }
@@ -7076,7 +7095,22 @@ export const useAppStore = create<AppState>()(
         if (merged.tenantEmployees) {
           const nextEmps: Record<string, EmployeeRecord[]> = {};
           for (const [tid, list] of Object.entries(merged.tenantEmployees)) {
-            nextEmps[tid] = (list ?? []).map((u) => {
+            const freshSeeds = currentState.tenantEmployees[tid] ?? [];
+            const freshAccountant = freshSeeds.find((seed) => seed.roleCategory === 'accounts_manager');
+            const freshInventoryMgr = freshSeeds.find((seed) => seed.roleCategory === 'inventory_manager');
+            const existingList = (list ?? []).map((u) => {
+              if (u.roleCategory === 'accounts_manager' && freshAccountant) {
+                return {
+                  ...u,
+                  permissions: freshAccountant.permissions,
+                };
+              }
+              if (u.roleCategory === 'inventory_manager' && freshInventoryMgr) {
+                return {
+                  ...u,
+                  permissions: freshInventoryMgr.permissions,
+                };
+              }
               if (u.permissions.modules.leaves || !u.permissions.modules.attendance) return u;
               const att = u.permissions.modules.attendance;
               const actions = Array.from(new Set([...att.actions, 'create'])) as typeof att.actions;
@@ -7091,6 +7125,10 @@ export const useAppStore = create<AppState>()(
                 },
               };
             });
+            const missingSeeds = freshSeeds.filter(
+              (seed) => !existingList.some((u) => u.id === seed.id)
+            );
+            nextEmps[tid] = [...existingList, ...missingSeeds];
           }
           merged.tenantEmployees = nextEmps;
           if (merged.currentUser && merged.currentUser.environment === 'tenant') {

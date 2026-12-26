@@ -81,6 +81,7 @@ export function printPosReceiptHtml({
             <div class="panel">
               <p class="panel-title">Customer &amp; Store</p>
               <div class="kv-row"><span class="kv-label">Customer</span><span class="kv-val">${sale.customerName}</span></div>
+              ${sale.customerPhone ? `<div class="kv-row"><span class="kv-label">Mobile</span><span class="kv-val" style="font-family:monospace;">${sale.customerPhone}</span></div>` : ''}
               <div class="kv-row"><span class="kv-label">Store Counter</span><span class="kv-val">${sale.storeName}</span></div>
               <div class="kv-row"><span class="kv-label">Date &amp; Time</span><span class="kv-val">${sale.timestamp}</span></div>
             </div>

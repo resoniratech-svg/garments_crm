@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Lock, Plus, Wallet } from 'lucide-react';
+import { Lock, Plus, Printer, Wallet } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
@@ -114,11 +114,6 @@ export const PaymentsPage: React.FC = () => {
         onNavigate={(to) => navigate(to)}
         actions={
           <div className="flex items-center gap-2">
-            {can('customer_ledger', 'view') && (
-              <Button variant="outline" size="sm" onClick={() => navigate('/customer-ledger')}>
-                View Customer Ledger
-              </Button>
-            )}
             {can('payments', 'create') && (
               <Button size="sm" onClick={openModal}>
                 <Plus className="w-3.5 h-3.5" /> Record Payment
@@ -143,6 +138,7 @@ export const PaymentsPage: React.FC = () => {
                   <th className="py-3 px-4">Method & Ref</th>
                   <th className="py-3 px-4">Allocated Invoices</th>
                   <th className="py-3 px-4 text-right">Amount</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -172,6 +168,95 @@ export const PaymentsPage: React.FC = () => {
                     </td>
                     <td className="py-3 px-4 text-right tabular-nums font-bold text-emerald-700">
                       {fmt(p.amount)}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        title="Print Payment Receipt"
+                        onClick={() => {
+                          const win = window.open('', '_blank', 'width=900,height=760');
+                          if (!win) return;
+                          const allocRows = p.allocations.length
+                            ? p.allocations
+                                .map(
+                                  (a) =>
+                                    `<tr><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;font-family:monospace;font-weight:600;">${a.invoiceNumber}</td><td style="padding:8px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;">${fmt(a.allocatedAmount)}</td></tr>`
+                                )
+                                .join('')
+                            : `<tr><td colspan="2" style="padding:10px 12px;color:#64748b;">On-Account Customer Settlement</td></tr>`;
+                          win.document.write(`
+                            <!doctype html>
+                            <html>
+                              <head>
+                                <title>Payment Receipt — ${p.paymentNumber}</title>
+                                <style>
+                                  @page { size: A4; margin: 16mm; }
+                                  * { box-sizing: border-box; }
+                                  body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; padding: 28px; background: #fff; }
+                                  .sheet { max-width: 780px; margin: 0 auto; }
+                                  .top-bar { display: flex; justify-content: space-between; align-items: flex-start; padding-bottom: 18px; border-bottom: 2px solid #1e293b; margin-bottom: 20px; }
+                                  .company-name { font-size: 18px; font-weight: 800; margin: 0; }
+                                  .company-meta { font-size: 11px; color: #64748b; margin: 4px 0 0; }
+                                  .doc-title { font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #4f46e5; margin: 0; text-align: right; }
+                                  .doc-num { font-size: 18px; font-weight: 800; font-family: monospace; margin: 4px 0; text-align: right; }
+                                  .panel { border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #f8fafc; margin-bottom: 18px; font-size: 12px; }
+                                  .kv-row { display: flex; justify-content: space-between; margin-bottom: 5px; }
+                                  .kv-row:last-child { margin-bottom: 0; }
+                                  table { width: 100%; border-collapse: collapse; font-size: 12px; border: 1px solid #e2e8f0; margin-bottom: 18px; }
+                                  th { background: #f1f5f9; padding: 10px 12px; text-align: left; border-bottom: 1px solid #cbd5e1; font-size: 11px; text-transform: uppercase; }
+                                  .total-box { border: 1px solid #a7f3d0; background: #ecfdf5; border-radius: 8px; padding: 14px 16px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; }
+                                  .signoffs { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 36px; font-size: 11px; color: #475569; }
+                                  .sign-card { border-top: 1px solid #94a3b8; padding-top: 8px; }
+                                  @media print { body { padding: 0; } }
+                                </style>
+                              </head>
+                              <body>
+                                <div class="sheet">
+                                  <div class="top-bar">
+                                    <div>
+                                      <p class="company-name">${tenant.name}</p>
+                                      <p class="company-meta">Accounts Receivable Receipt &bull; ${tenant.code}</p>
+                                    </div>
+                                    <div>
+                                      <p class="doc-title">Payment Receipt</p>
+                                      <p class="doc-num">${p.paymentNumber}</p>
+                                    </div>
+                                  </div>
+                                  <div class="panel">
+                                    <div class="kv-row"><span style="color:#64748b;">Customer</span><strong>${p.customerName}</strong></div>
+                                    <div class="kv-row"><span style="color:#64748b;">Payment Date</span><strong>${p.date}</strong></div>
+                                    <div class="kv-row"><span style="color:#64748b;">Method</span><strong>${p.method}</strong></div>
+                                    <div class="kv-row"><span style="color:#64748b;">Reference</span><strong style="font-family:monospace;">${p.reference}</strong></div>
+                                  </div>
+                                  <table>
+                                    <thead>
+                                      <tr>
+                                        <th>Allocated Invoice</th>
+                                        <th style="text-align:right;">Allocated Amount</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>${allocRows}</tbody>
+                                  </table>
+                                  <div class="total-box">
+                                    <span style="font-size:13px;font-weight:700;color:#065f46;">Total Amount Received</span>
+                                    <span style="font-size:20px;font-weight:800;color:#047857;">${fmt(p.amount)}</span>
+                                  </div>
+                                  <div class="signoffs">
+                                    <div class="sign-card"><strong>Recorded By</strong>${p.recordedBy}</div>
+                                    <div class="sign-card"><strong>Authorized Signatory</strong>${tenant.name}</div>
+                                  </div>
+                                </div>
+                              </body>
+                            </html>
+                          `);
+                          win.document.close();
+                          win.focus();
+                          win.print();
+                        }}
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                      </Button>
                     </td>
                   </tr>
                 ))}

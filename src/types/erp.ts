@@ -1271,6 +1271,7 @@ export interface PosSaleRecord {
   reportingManagerId?: string;
   customerId?: string;
   customerName: string;
+  customerPhone?: string;
   lines: CommercialLineItem[];
   subtotal: number;
   discountTotal: number;
@@ -1298,6 +1299,7 @@ export interface ReturnExchangeRecord {
   sourceSaleId?: string;
   customerId?: string;
   customerName: string;
+  customerPhone?: string;
   variantId: string;
   sku: string;
   productName: string;
@@ -1326,6 +1328,7 @@ export interface CreditNoteRecord {
   returnNumber: string;
   customerId?: string;
   customerName: string;
+  customerPhone?: string;
   amount: number;
   resolution: ReturnResolution;
   issuedAt: string;
