@@ -576,6 +576,7 @@ interface AppState {
     reason: string;
     resolution: ReturnResolution;
     exchangeVariantId?: string;
+    exchangeReason?: string;
   }) => ReturnExchangeRecord;
   inspectReturn: (params: {
     returnId: string;
@@ -5349,6 +5350,7 @@ export const useAppStore = create<AppState>()(
     }
 
     const empOwner = (get().tenantEmployees[tid] ?? []).find((e) => e.id === quote.ownerId);
+    const cust = (get().tenantCustomers[tid] ?? []).find((c) => c.id === quote.customerId);
     const orderNum = `SO-${tid.toUpperCase().slice(0, 3)}-${4830 + orders.length + 1}`;
     const newOrder: SalesOrderRecord = {
       id: `${tid}-so-${Date.now().toString(36)}`,
@@ -5358,6 +5360,7 @@ export const useAppStore = create<AppState>()(
       quotationNumber: quote.quoteNumber,
       customerId: quote.customerId,
       customerName: quote.customerName,
+      customerAddress: cust?.address,
       ownerId: quote.ownerId,
       ownerName: quote.ownerName,
       reportingManagerId: empOwner?.reportingManagerId,
@@ -5371,7 +5374,7 @@ export const useAppStore = create<AppState>()(
       taxTotal: quote.taxTotal,
       grandTotal: quote.grandTotal,
       paymentTerms: quote.terms,
-      deliveryDate: '2026-12-15',
+      deliveryDate: quote.validUntil || '2026-12-31',
       status: 'Draft',
       stockReserved: false,
       createdAt: nowLabel(),
@@ -5385,7 +5388,14 @@ export const useAppStore = create<AppState>()(
       tenantQuotations: {
         ...s.tenantQuotations,
         [tid]: quotes.map((q) =>
-          q.id === quoteId ? { ...q, convertedOrderId: newOrder.id } : q
+          q.id === quoteId
+            ? {
+                ...q,
+                status: 'Accepted',
+                approvalStatus: q.approvalStatus === 'Pending' ? 'Approved' : q.approvalStatus,
+                convertedOrderId: newOrder.id,
+              }
+            : q
         ),
       },
     }));
@@ -6375,6 +6385,7 @@ export const useAppStore = create<AppState>()(
       exchangeVariantId: params.exchangeVariantId,
       exchangeSku: exSku,
       exchangeProductName: exProdName,
+      exchangeReason: params.resolution === 'Exchange' ? params.exchangeReason : undefined,
       stockRestored: false, // Returned items stay non-sellable until inspected & accepted
       status: 'Pending Inspection',
       createdAt: nowLabel(),

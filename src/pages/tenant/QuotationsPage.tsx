@@ -2,15 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
-  Check,
-  Clock,
   Eye,
   FileText,
   Lock,
   Plus,
   Printer,
   Search,
-  Send,
   X,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
@@ -40,12 +37,20 @@ export const QuotationsPage: React.FC = () => {
   const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
   const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
   const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
+  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
+  const allLocations = useMemo(
+    () => [
+      ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
+      ...stores.map((st) => ({ id: st.id, name: st.name, kind: 'Store' as const })),
+    ],
+    [warehouses, stores]
+  );
   const upsertQuotation = useAppStore((s) => s.upsertQuotation);
   const updateQuotationStatus = useAppStore((s) => s.updateQuotationStatus);
   const convertQuotationToOrder = useAppStore((s) => s.convertQuotationToOrder);
   const addToast = useAppStore((s) => s.addToast);
 
-  const { user, tenant, can, hasCapability } = usePermissions();
+  const { user, tenant, can } = usePermissions();
 
   const [statusFilter, setStatusFilter] = useState<'all' | QuotationStatus>('all');
   const [warehouseFilter, setWarehouseFilter] = useState<string>('all');
@@ -96,13 +101,12 @@ export const QuotationsPage: React.FC = () => {
 
   const fmt = (n: number) => formatTenantCurrency(tenant, n);
   const canCreate = can('quotations', 'create');
-  const canApprove = can('quotations', 'approve') || hasCapability('approveTransactions');
 
   const openNewQuote = () => {
     const firstProd = products[0];
     const firstVar = firstProd?.variants[0];
     setCustId(customers[0]?.id ?? '');
-    setWhId(warehouses[0]?.id ?? '');
+    setWhId(allLocations[0]?.id ?? '');
     setQuoteDate(getTenantTodayDate(tenant.timezone));
     setValidUntil('2026-12-31');
     setDeliveryTimeline('5-7 business days');
@@ -138,7 +142,7 @@ export const QuotationsPage: React.FC = () => {
     }
     setFormError(null);
     const cust = customers.find((c) => c.id === custId);
-    const wh = warehouses.find((w) => w.id === whId) ?? warehouses[0];
+    const wh = allLocations.find((w) => w.id === whId) ?? allLocations[0];
     const totals = computeDocumentTotals(lines);
     const maxDisc = Math.max(...lines.map((l) => l.discountPct || 0));
     const approvalRequired = maxDisc > 5;
@@ -227,10 +231,10 @@ export const QuotationsPage: React.FC = () => {
               onChange={(e) => setWarehouseFilter(e.target.value)}
               className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             >
-              <option value="all">All Warehouses</option>
-              {warehouses.map((w) => (
+              <option value="all">All Warehouses &amp; Stores</option>
+              {allLocations.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.name}
+                  {w.kind === 'Store' ? `${w.name} (Store)` : w.name}
                 </option>
               ))}
             </select>
@@ -341,7 +345,11 @@ export const QuotationsPage: React.FC = () => {
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Fulfilment Warehouse *</label>
               <select value={whId} onChange={(e) => setWhId(e.target.value)} className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white">
-                {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                {allLocations.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.kind === 'Store' ? `${w.name} (Store)` : w.name}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -402,65 +410,42 @@ export const QuotationsPage: React.FC = () => {
                 <Printer className="w-3.5 h-3.5" /> Preview PDF
               </Button>
               <div className="flex items-center gap-2 flex-wrap">
-                {activeViewingQuote.status === 'Draft' &&
-                  activeViewingQuote.approvalStatus === 'Pending' &&
-                  canApprove && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Draft', 'Approved')}
-                    >
-                      <Check className="w-3.5 h-3.5" /> Approve
-                    </Button>
+                {!activeViewingQuote.convertedOrderId &&
+                  activeViewingQuote.status !== 'Rejected' &&
+                  activeViewingQuote.status !== 'Expired' && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Rejected')}
+                      >
+                        <X className="w-3.5 h-3.5" /> Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          const res = convertQuotationToOrder(activeViewingQuote.id);
+                          if (res.ok) {
+                            setViewingQuote(null);
+                            navigate('/sales-orders');
+                          }
+                        }}
+                      >
+                        Convert to Order <ArrowRight className="w-3.5 h-3.5" />
+                      </Button>
+                    </>
                   )}
 
-                {activeViewingQuote.status === 'Draft' &&
-                  activeViewingQuote.approvalStatus !== 'Pending' && (
-                    <Button
-                      size="sm"
-                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Sent')}
-                    >
-                      <Send className="w-3.5 h-3.5" /> Send
-                    </Button>
-                  )}
-
-                {activeViewingQuote.status === 'Sent' && (
-                  <>
-                    <Button
-                      size="sm"
-                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Accepted')}
-                    >
-                      <Check className="w-3.5 h-3.5" /> Accept
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Rejected')}
-                    >
-                      <X className="w-3.5 h-3.5" /> Reject
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Expired')}
-                    >
-                      <Clock className="w-3.5 h-3.5" /> Mark Expired
-                    </Button>
-                  </>
-                )}
-
-                {activeViewingQuote.status === 'Accepted' && !activeViewingQuote.convertedOrderId && (
+                {activeViewingQuote.convertedOrderId && (
                   <Button
                     size="sm"
+                    variant="outline"
                     onClick={() => {
-                      const res = convertQuotationToOrder(activeViewingQuote.id);
-                      if (res.ok) {
-                        setViewingQuote(null);
-                        navigate('/sales-orders');
-                      }
+                      setViewingQuote(null);
+                      navigate('/sales-orders');
                     }}
                   >
-                    Convert to Order <ArrowRight className="w-3.5 h-3.5" />
+                    View Sales Order <ArrowRight className="w-3.5 h-3.5" />
                   </Button>
                 )}
 

@@ -1311,6 +1311,7 @@ export interface ReturnExchangeRecord {
   exchangeVariantId?: string;
   exchangeSku?: string;
   exchangeProductName?: string;
+  exchangeReason?: string;
   inspectionOutcome?: 'Accepted for Restock' | 'Damaged / Non-Sellable' | 'Rejected';
   inspectionNotes?: string;
   inspectedBy?: string;
