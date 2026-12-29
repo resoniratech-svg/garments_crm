@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Check,
@@ -10,9 +10,33 @@ import {
   RotateCcw,
   Search,
 } from 'lucide-react';
+import {
+  apiRequest,
+  ApiError,
+  fetchAuthorizedAssetBlobUrl,
+} from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { StockMovementRecord, StockMovementType } from '@/types/erp';
+import {
+  OrgStore,
+  OrgWarehouse,
+  StockMovementRecord,
+  StockMovementType,
+} from '@/types/erp';
+import {
+  type BackendPendingAdjustmentPayload,
+  type BackendPendingCountPayload,
+  type BackendStockMovementPayload,
+  backendMovementToFrontend,
+  pendingAdjustmentToMovement,
+  pendingCountToMovement,
+} from '@/services/catalogInventoryMapper';
+import {
+  type BackendStorePayload,
+  type BackendWarehousePayload,
+  backendStoreToOrgStore,
+  backendWarehouseToOrgWarehouse,
+} from '@/services/rbacMapper';
 import {
   Button,
   Card,
@@ -35,15 +59,54 @@ const MOVEMENT_TYPES: StockMovementType[] = [
 
 export const StockMovementsPage: React.FC = () => {
   const navigate = useNavigate();
-  const movements = useAppStore((s) => s.tenantStockMovements[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const approveAndPostMovement = useAppStore((s) => s.approveAndPostMovement);
-  const updateMovementRecord = useAppStore((s) => s.updateMovementRecord);
-  const reverseMovementRecord = useAppStore((s) => s.reverseMovementRecord);
-  const logTenantAudit = useAppStore((s) => s.logTenantAudit);
   const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, hasCapability } = usePermissions();
+  const canViewMovements = can('stock_movements', 'view');
+
+  const [movements, setMovements] = useState<StockMovementRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [savingModal, setSavingModal] = useState(false);
+
+  const loadMovementsData = useCallback(async () => {
+    if (!canViewMovements) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [movRes, pendRes, whRes, stRes] = await Promise.all([
+        apiRequest<{ items: BackendStockMovementPayload[] }>('/inventory/movements?pageSize=100'),
+        apiRequest<{
+          adjustments: BackendPendingAdjustmentPayload[];
+          counts: BackendPendingCountPayload[];
+        }>('/inventory/pending').catch(() => ({ adjustments: [], counts: [] })),
+        apiRequest<BackendWarehousePayload[]>('/warehouses').catch(() => []),
+        apiRequest<BackendStorePayload[]>('/stores').catch(() => []),
+      ]);
+
+      const pendingAdjs = (pendRes.adjustments ?? []).map(pendingAdjustmentToMovement);
+      const pendingCounts = (pendRes.counts ?? []).map(pendingCountToMovement);
+      const postedMovs = (movRes.items ?? []).map(backendMovementToFrontend);
+
+      setMovements([...pendingAdjs, ...pendingCounts, ...postedMovs]);
+      setWarehouses((whRes ?? []).map(backendWarehouseToOrgWarehouse));
+      setStores((stRes ?? []).map(backendStoreToOrgStore));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load stock movements',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewMovements, addToast]);
+
+  useEffect(() => {
+    loadMovementsData();
+  }, [loadMovementsData]);
 
   const allLocations = useMemo(
     () => [
@@ -201,64 +264,34 @@ export const StockMovementsPage: React.FC = () => {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => {
-                const csvCell = (val: string | number | undefined) => {
-                  const str = String(val ?? '');
-                  return `"${str.replace(/"/g, '""')}"`;
-                };
-                const headers = [
-                  'Reference',
-                  'External Ref',
-                  'Timestamp',
-                  'Product',
-                  'SKU',
-                  'Colour',
-                  'Size',
-                  'Location',
-                  'Operation',
-                  'Qty Change',
-                  'Balance After',
-                  'Reason',
-                  'Created By',
-                  'Approval Status',
-                  'Posted Status',
-                ];
-                const rows = filtered.map((m) => [
-                  csvCell(m.reference),
-                  csvCell(m.referenceNumber),
-                  csvCell(m.timestamp),
-                  csvCell(m.productName),
-                  csvCell(m.sku),
-                  csvCell(m.colour),
-                  csvCell(m.size),
-                  csvCell(m.warehouseName),
-                  csvCell(m.type),
-                  csvCell(m.quantityDelta),
-                  csvCell(m.balanceAfter),
-                  csvCell(m.reason),
-                  csvCell(m.actorName),
-                  csvCell(m.approvalStatus ?? 'Approved'),
-                  csvCell(m.postedStatus ?? 'Posted'),
-                ]);
-                const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-                const url = URL.createObjectURL(blob);
+              disabled={loading}
+              onClick={async () => {
+                const params = new URLSearchParams();
+                if (search.trim()) params.set('q', search.trim());
+                if (whFilter !== 'all') params.set('locationId', whFilter);
+                if (dateFrom) params.set('dateFrom', dateFrom);
+                if (dateTo) params.set('dateTo', dateTo);
+                const query = params.toString();
+                const blobUrl = await fetchAuthorizedAssetBlobUrl(
+                  `/inventory/movements/export${query ? `?${query}` : ''}`
+                );
+                if (!blobUrl) {
+                  addToast({
+                    title: 'Export failed',
+                    description: 'Unable to download movement ledger from server.',
+                    tone: 'error',
+                  });
+                  return;
+                }
                 const a = document.createElement('a');
-                a.href = url;
+                a.href = blobUrl;
                 a.download = `stock-movements-${tenant.id}.csv`;
                 a.click();
-                URL.revokeObjectURL(url);
+                URL.revokeObjectURL(blobUrl);
 
-                logTenantAudit({
-                  action: 'Exported Stock Movement Ledger',
-                  module: 'Stock Movements',
-                  recordRef: `WH-${whFilter.toUpperCase()}`,
-                  outcome: 'Exported',
-                  changeSummary: `Exported ${filtered.length} movement rows to CSV (quantities only).`,
-                });
                 addToast({
                   title: 'Movement ledger exported',
-                  description: `Downloaded stock-movements-${tenant.id}.csv (${filtered.length} rows) & audited.`,
+                  description: `Downloaded stock-movements-${tenant.id}.csv (quantities only) & audited.`,
                   tone: 'success',
                 });
               }}
@@ -765,23 +798,46 @@ export const StockMovementsPage: React.FC = () => {
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => {
-                        const res = updateMovementRecord(viewMovement.id, {
-                          quantityDelta: editQtyDelta,
-                          reason: editReason,
-                          referenceNumber: editRefNumber,
-                          remarks: editRemarks,
-                          resubmitForApproval: appStatus === 'Pending Approval',
-                        });
-                        if (!res.ok) {
-                          setModalError(res.error ?? 'Update failed.');
+                      disabled={savingModal}
+                      onClick={async () => {
+                        if (!viewMovement.id.startsWith('adj:')) {
+                          setModalError('Only draft or pending stock adjustments can be edited here.');
                           return;
                         }
+                        if (!editReason.trim()) {
+                          setModalError('Reason is required.');
+                          return;
+                        }
+                        setSavingModal(true);
                         setModalError(null);
-                        setEditingMode(false);
+                        try {
+                          const rawId = viewMovement.id.slice(4);
+                          await apiRequest(`/inventory/adjustments/${rawId}`, {
+                            method: 'PATCH',
+                            body: {
+                              quantityChange: editQtyDelta,
+                              reason: editReason.trim(),
+                              referenceNumber: editRefNumber.trim() || undefined,
+                              remarks: editRemarks.trim() || undefined,
+                              submitForApproval: appStatus === 'Pending Approval',
+                            },
+                          });
+                          await loadMovementsData();
+                          setEditingMode(false);
+                          addToast({
+                            title: 'Adjustment updated',
+                            tone: 'success',
+                          });
+                        } catch (err) {
+                          setModalError(err instanceof ApiError ? err.message : 'Update failed.');
+                        } finally {
+                          setSavingModal(false);
+                        }
                       }}
                     >
-                      Save {appStatus === 'Pending Approval' ? '& Resubmit' : 'Changes'}
+                      {savingModal
+                        ? 'Saving...'
+                        : `Save ${appStatus === 'Pending Approval' ? '& Resubmit' : 'Changes'}`}
                     </Button>
                   </div>
                 </div>
@@ -812,18 +868,35 @@ export const StockMovementsPage: React.FC = () => {
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => {
-                        const res = reverseMovementRecord(viewMovement.id, reversalReason);
-                        if (!res.ok) {
-                          setModalError(res.error ?? 'Reversal failed.');
+                      disabled={savingModal}
+                      onClick={async () => {
+                        if (!reversalReason.trim()) {
+                          setModalError('Please enter a mandatory reversal reason.');
                           return;
                         }
+                        setSavingModal(true);
                         setModalError(null);
-                        setReversalOpen(false);
-                        setViewMovementId(null);
+                        try {
+                          await apiRequest(`/inventory/movements/${viewMovement.id}/reverse`, {
+                            method: 'POST',
+                            body: { reason: reversalReason.trim() },
+                          });
+                          await loadMovementsData();
+                          setReversalOpen(false);
+                          setViewMovementId(null);
+                          addToast({
+                            title: 'Reversal posted',
+                            description: `Offsetting entry created for ${viewMovement.reference}.`,
+                            tone: 'success',
+                          });
+                        } catch (err) {
+                          setModalError(err instanceof ApiError ? err.message : 'Reversal failed.');
+                        } finally {
+                          setSavingModal(false);
+                        }
                       }}
                     >
-                      Post Reversal
+                      {savingModal ? 'Posting...' : 'Post Reversal'}
                     </Button>
                   </div>
                 </div>
@@ -876,16 +949,42 @@ export const StockMovementsPage: React.FC = () => {
                     <Button
                       type="button"
                       size="sm"
-                      onClick={() => {
-                        const res = approveAndPostMovement(viewMovement.id);
-                        if (!res.ok) {
-                          setModalError(res.error ?? 'Approval failed.');
-                          return;
-                        }
+                      disabled={savingModal}
+                      onClick={async () => {
+                        setSavingModal(true);
                         setModalError(null);
+                        try {
+                          if (viewMovement.id.startsWith('adj:')) {
+                            const rawId = viewMovement.id.slice(4);
+                            await apiRequest(`/inventory/adjustments/${rawId}/approve`, {
+                              method: 'POST',
+                              body: { decision: 'APPROVED' },
+                            });
+                          } else if (viewMovement.id.startsWith('cnt:')) {
+                            const rawId = viewMovement.id.slice(4);
+                            await apiRequest(`/inventory/counts/${rawId}/approve`, {
+                              method: 'POST',
+                              body: { decision: 'APPROVED' },
+                            });
+                          } else {
+                            setModalError('Unsupported pending movement type.');
+                            setSavingModal(false);
+                            return;
+                          }
+                          await loadMovementsData();
+                          setViewMovementId(null);
+                          addToast({
+                            title: 'Movement approved & posted',
+                            tone: 'success',
+                          });
+                        } catch (err) {
+                          setModalError(err instanceof ApiError ? err.message : 'Approval failed.');
+                        } finally {
+                          setSavingModal(false);
+                        }
                       }}
                     >
-                      <Check className="w-3.5 h-3.5" /> Approve & Post
+                      <Check className="w-3.5 h-3.5" /> {savingModal ? 'Approving...' : 'Approve & Post'}
                     </Button>
                   )}
                   {canEdit && isPosted && !reversalOpen && (

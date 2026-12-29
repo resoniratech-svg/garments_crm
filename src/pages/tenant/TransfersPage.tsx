@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -14,15 +14,42 @@ import {
   Truck,
   X,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { computeAvailableStock } from '@/data/inventoryData';
 import { getTodayIsoDate } from '@/utils/gps';
-import { StockTransferItem, StockTransferRecord, TransferStatus, TransportDetails } from '@/types/erp';
+import {
+  OrgStore,
+  OrgWarehouse,
+  ProductRecord,
+  StockBalanceRecord,
+  StockTransferItem,
+  StockTransferRecord,
+  TransferStatus,
+  TransportDetails,
+} from '@/types/erp';
 import {
   DEFAULT_TRANSPORT_DETAILS,
   TransportDetailsFields,
+  isValidIndianMobile,
 } from '@/components/inventory/TransportDetailsFields';
+import {
+  type BackendProductPayload,
+  type BackendStockBalancePayload,
+  type BackendStockTransferPayload,
+  backendBalanceToFrontend,
+  backendProductToFrontend,
+  backendTransferToFrontend,
+  resolveLocationIds,
+} from '@/services/catalogInventoryMapper';
+import {
+  type BackendStorePayload,
+  type BackendWarehousePayload,
+  backendStoreToOrgStore,
+  backendWarehouseToOrgWarehouse,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
 import {
   Button,
   Card,
@@ -53,18 +80,63 @@ const TRANSFER_STATUSES: TransferStatus[] = [
   'Cancelled',
 ];
 
+type TransferWithActor = StockTransferRecord & { requestedByUserId?: string };
+
+const DISPATCH_MODE_MAP: Record<
+  string,
+  'OWN_FLEET' | 'COURIER_PARCEL' | 'TRANSPORT_LORRY' | 'OTHER'
+> = {
+  'Own Fleet': 'OWN_FLEET',
+  'Courier / Parcel': 'COURIER_PARCEL',
+  'Transport / Lorry': 'TRANSPORT_LORRY',
+  Other: 'OTHER',
+};
+
 export const TransfersPage: React.FC = () => {
   const navigate = useNavigate();
-  const transfers = useAppStore((s) => s.tenantStockTransfers[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const createStockTransfer = useAppStore((s) => s.createStockTransfer);
-  const advanceStockTransfer = useAppStore((s) => s.advanceStockTransfer);
-  const deleteStockTransfer = useAppStore((s) => s.deleteStockTransfer);
-
+  const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, hasCapability, scopeOf } = usePermissions();
+  const canViewTransfers = can('transfers', 'view');
+
+  const [transfers, setTransfers] = useState<TransferWithActor[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [balances, setBalances] = useState<StockBalanceRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  const loadTransfersData = useCallback(async () => {
+    if (!canViewTransfers) return;
+    try {
+      const [trfRes, balRes, prodRes, whRes, stRes] = await Promise.all([
+        apiRequest<{ items: BackendStockTransferPayload[] }>('/inventory/transfers?pageSize=100'),
+        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100').catch(
+          () => ({ items: [] })
+        ),
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100').catch(
+          () => ({ items: [] })
+        ),
+        apiRequest<BackendWarehousePayload[]>('/warehouses').catch(() => []),
+        apiRequest<BackendStorePayload[]>('/stores').catch(() => []),
+      ]);
+
+      setTransfers((trfRes.items ?? []).map(backendTransferToFrontend));
+      setBalances((balRes.items ?? []).map(backendBalanceToFrontend));
+      setProducts((prodRes.items ?? []).map((p) => backendProductToFrontend(p)));
+      setWarehouses((whRes ?? []).map(backendWarehouseToOrgWarehouse));
+      setStores((stRes ?? []).map(backendStoreToOrgStore));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load stock transfers',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  }, [canViewTransfers, addToast]);
+
+  useEffect(() => {
+    loadTransfersData();
+  }, [loadTransfersData]);
 
   const allLocations = useMemo(
     () => [
@@ -197,11 +269,82 @@ export const TransfersPage: React.FC = () => {
     return ids;
   }, [user, warehouses, stores]);
 
-  const canApproveTransfer = (trf: StockTransferRecord) =>
-    canApprove && (trf.requestedBy !== user?.name || isSuperAdmin);
+  const canApproveTransfer = (trf: TransferWithActor) => {
+    if (!canApprove) return false;
+    if (isSuperAdmin) return true;
+    if (trf.requestedByUserId && user?.id) {
+      return trf.requestedByUserId !== user.id;
+    }
+    return trf.requestedBy !== user?.name;
+  };
 
-  const canDispatchTransfer = (trf: StockTransferRecord) =>
+  const canDispatchTransfer = (trf: TransferWithActor) =>
     canEditTransfer && (isCompanyScoped || userLocationIds.has(trf.sourceWarehouseId));
+
+  const canReceiveTransfer = (trf: TransferWithActor) =>
+    canEditTransfer && (isCompanyScoped || userLocationIds.has(trf.destWarehouseId));
+
+  const handleTransferAction = async (
+    trf: TransferWithActor,
+    action: 'submit' | 'approve' | 'dispatch' | 'receive' | 'cancel',
+    transport?: TransportDetails
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setSaving(true);
+    try {
+      if (action === 'submit') {
+        await apiRequest(`/inventory/transfers/${trf.id}/submit`, { method: 'POST' });
+        addToast({ title: `Transfer ${trf.transferNumber} submitted for approval`, tone: 'success' });
+      } else if (action === 'approve') {
+        await apiRequest(`/inventory/transfers/${trf.id}/approve`, { method: 'POST' });
+        addToast({ title: `Transfer ${trf.transferNumber} approved`, tone: 'success' });
+      } else if (action === 'dispatch') {
+        const driverPhone = to10DigitPhone(transport?.driverPhone);
+        if (transport?.driverPhone?.trim() && !isValidIndianMobile(transport.driverPhone)) {
+          setSaving(false);
+          return { ok: false, error: 'Driver mobile must be a valid 10-digit number.' };
+        }
+        await apiRequest(`/inventory/transfers/${trf.id}/dispatch`, {
+          method: 'POST',
+          body: {
+            dispatchMode: DISPATCH_MODE_MAP[transport?.dispatchMode ?? 'Transport / Lorry'] ?? 'OTHER',
+            customDispatchMode: transport?.customDispatchMode?.trim() || undefined,
+            carrierName: transport?.carrierName?.trim() || undefined,
+            carrierRef: transport?.trackingOrVehicleRef?.trim() || undefined,
+            driverName: transport?.driverName?.trim() || undefined,
+            driverPhone: driverPhone || null,
+          },
+        });
+        addToast({ title: `Transfer ${trf.transferNumber} dispatched`, tone: 'success' });
+      } else if (action === 'receive') {
+        const items = trf.items
+          .map((i) => ({
+            productVariantId: i.variantId,
+            receivedQuantity: Math.max(0, i.quantity - (i.receivedQuantity ?? 0)),
+            rejectedQuantity: 0,
+          }))
+          .filter((i) => i.receivedQuantity > 0);
+        await apiRequest(`/inventory/transfers/${trf.id}/receive`, {
+          method: 'POST',
+          body: { items },
+        });
+        addToast({ title: `Transfer ${trf.transferNumber} received into stock`, tone: 'success' });
+      } else if (action === 'cancel') {
+        await apiRequest(`/inventory/transfers/${trf.id}/cancel`, {
+          method: 'POST',
+          body: { reason: 'Cancelled by user' },
+        });
+        addToast({ title: `Transfer ${trf.transferNumber} cancelled`, tone: 'success' });
+      }
+      await loadTransfersData();
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Transfer action failed.';
+      addToast({ title: 'Transfer action failed', description: msg, tone: 'error' });
+      return { ok: false, error: msg };
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const scopedBaseTransfers = isCompanyScoped
     ? transfers
@@ -413,8 +556,12 @@ export const TransfersPage: React.FC = () => {
     ]);
   };
 
-  const submitTransferForm = (saveAsDraft: boolean) => {
+  const submitTransferForm = async (saveAsDraft: boolean) => {
     setFormError(null);
+    if (!sourceWhId || !destWhId) {
+      setFormError('Select both source and destination locations.');
+      return;
+    }
     if (sourceWhId === destWhId) {
       setFormError('Source and destination locations must be different.');
       return;
@@ -442,22 +589,41 @@ export const TransfersPage: React.FC = () => {
       setFormError('Add at least one SKU variant to the transfer.');
       return;
     }
-    const res = createStockTransfer({
-      sourceWarehouseId: sourceWhId,
-      destWarehouseId: destWhId,
-      items: itemsToSubmit,
-      requiresApproval,
-      saveAsDraft,
-      reason,
-      transferDate,
-      expectedArrivalDate: expectedArrivalDate || undefined,
-      notes,
-    });
-    if (!res.ok) {
-      setFormError(res.error ?? 'Unable to create transfer.');
-      return;
+
+    const srcIds = resolveLocationIds(sourceWhId, warehouses, stores);
+    const dstIds = resolveLocationIds(destWhId, warehouses, stores);
+    setSaving(true);
+    try {
+      await apiRequest('/inventory/transfers', {
+        method: 'POST',
+        body: {
+          sourceWarehouseId: srcIds.warehouseId,
+          sourceStoreId: srcIds.storeId,
+          destinationWarehouseId: dstIds.warehouseId,
+          destinationStoreId: dstIds.storeId,
+          transferDate: transferDate || undefined,
+          expectedArrivalDate: expectedArrivalDate || undefined,
+          reason: reason || undefined,
+          remarks: notes.trim() || undefined,
+          requiresApproval,
+          saveAsDraft,
+          items: itemsToSubmit.map((i) => ({
+            productVariantId: i.variantId,
+            quantity: i.quantity,
+          })),
+        },
+      });
+      await loadTransfersData();
+      setCreateOpen(false);
+      addToast({
+        title: saveAsDraft ? 'Transfer draft saved' : 'Stock transfer created',
+        tone: 'success',
+      });
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Unable to create transfer.');
+    } finally {
+      setSaving(false);
     }
-    setCreateOpen(false);
   };
 
   const statusTone = (status: TransferStatus) => {
@@ -632,13 +798,17 @@ export const TransfersPage: React.FC = () => {
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </Button>
-                          {(canEditTransfer || canCreate) && (
+                          {(trf.status === 'Draft' ||
+                            trf.status === 'Pending Approval' ||
+                            trf.status === 'Approved') &&
+                            (canEditTransfer || canCreate) && (
                             <Button
                               variant="outline"
                               size="sm"
-                              aria-label={`Delete ${trf.transferNumber}`}
-                              title="Delete transfer"
-                              onClick={() => deleteStockTransfer(trf.id)}
+                              aria-label={`Cancel ${trf.transferNumber}`}
+                              title="Cancel transfer"
+                              disabled={saving}
+                              onClick={() => handleTransferAction(trf, 'cancel')}
                               className="text-rose-600 hover:bg-rose-50"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -647,9 +817,8 @@ export const TransfersPage: React.FC = () => {
                           {trf.status === 'Draft' && canCreate && (
                             <Button
                               size="sm"
-                              onClick={() =>
-                                advanceStockTransfer({ transferId: trf.id, action: 'submit' })
-                              }
+                              disabled={saving}
+                              onClick={() => handleTransferAction(trf, 'submit')}
                             >
                               Submit
                             </Button>
@@ -658,13 +827,12 @@ export const TransfersPage: React.FC = () => {
                             (canApproveTransfer(trf) ? (
                               <Button
                                 size="sm"
-                                onClick={() =>
-                                  advanceStockTransfer({ transferId: trf.id, action: 'approve' })
-                                }
+                                disabled={saving}
+                                onClick={() => handleTransferAction(trf, 'approve')}
                               >
                                 <Check className="w-3.5 h-3.5" /> Approve
                               </Button>
-                            ) : canApprove && trf.requestedBy === user?.name ? (
+                            ) : canApprove && (trf.requestedByUserId ? trf.requestedByUserId === user?.id : trf.requestedBy === user?.name) ? (
                               <span className="text-[12px] font-medium text-slate-500 px-2 py-1 bg-slate-100 rounded-md">
                                 Awaiting manager approval
                               </span>
@@ -800,6 +968,18 @@ export const TransfersPage: React.FC = () => {
                               >
                                 <Printer className="w-3.5 h-3.5" />
                               </Button>
+                              {(trf.status === 'In Transit' ||
+                                trf.status === 'Dispatched' ||
+                                trf.status === 'Partially Received') &&
+                                canReceiveTransfer(trf) && (
+                                  <Button
+                                    size="sm"
+                                    disabled={saving}
+                                    onClick={() => handleTransferAction(trf, 'receive')}
+                                  >
+                                    <Check className="w-3.5 h-3.5" /> Receive
+                                  </Button>
+                                )}
                             </div>
                           </td>
                         </tr>
@@ -1055,14 +1235,14 @@ export const TransfersPage: React.FC = () => {
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-            <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
+            <Button type="button" variant="outline" disabled={saving} onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button type="button" variant="outline" onClick={() => submitTransferForm(true)}>
+            <Button type="button" variant="outline" disabled={saving} onClick={() => submitTransferForm(true)}>
               Save as Draft
             </Button>
-            <Button type="button" onClick={() => submitTransferForm(false)}>
-              Submit Transfer
+            <Button type="button" disabled={saving} onClick={() => submitTransferForm(false)}>
+              {saving ? 'Submitting...' : 'Submit Transfer'}
             </Button>
           </div>
         </div>
@@ -1189,7 +1369,8 @@ export const TransfersPage: React.FC = () => {
                 {viewTrf.status === 'Draft' && canCreate && (
                   <Button
                     size="sm"
-                    onClick={() => advanceStockTransfer({ transferId: viewTrf.id, action: 'submit' })}
+                    disabled={saving}
+                    onClick={() => handleTransferAction(viewTrf, 'submit')}
                   >
                     Submit Transfer
                   </Button>
@@ -1198,15 +1379,28 @@ export const TransfersPage: React.FC = () => {
                   (canApproveTransfer(viewTrf) ? (
                     <Button
                       size="sm"
-                      onClick={() => advanceStockTransfer({ transferId: viewTrf.id, action: 'approve' })}
+                      disabled={saving}
+                      onClick={() => handleTransferAction(viewTrf, 'approve')}
                     >
                       <Check className="w-3.5 h-3.5" /> Approve
                     </Button>
-                  ) : canApprove && viewTrf.requestedBy === user?.name ? (
+                  ) : canApprove && (viewTrf.requestedByUserId ? viewTrf.requestedByUserId === user?.id : viewTrf.requestedBy === user?.name) ? (
                     <span className="text-[12.5px] font-medium text-slate-500 px-2.5 py-1.5 bg-slate-100 rounded-md">
                       Awaiting manager approval
                     </span>
                   ) : null)}
+                {(viewTrf.status === 'In Transit' ||
+                  viewTrf.status === 'Dispatched' ||
+                  viewTrf.status === 'Partially Received') &&
+                  canReceiveTransfer(viewTrf) && (
+                    <Button
+                      size="sm"
+                      disabled={saving}
+                      onClick={() => handleTransferAction(viewTrf, 'receive')}
+                    >
+                      <Check className="w-3.5 h-3.5" /> Receive Transfer
+                    </Button>
+                  )}
                 {viewTrf.status === 'Approved' &&
                   (canDispatchTransfer(viewTrf) ? (
                     <Button
@@ -1237,8 +1431,9 @@ export const TransfersPage: React.FC = () => {
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => {
-                      advanceStockTransfer({ transferId: viewTrf.id, action: 'cancel' });
+                    disabled={saving}
+                    onClick={async () => {
+                      await handleTransferAction(viewTrf, 'cancel');
                       setViewTrfId(null);
                     }}
                     className="text-rose-600"
@@ -1322,13 +1517,9 @@ export const TransfersPage: React.FC = () => {
               </Button>
               <Button
                 type="button"
-                onClick={() => {
-                  const res = advanceStockTransfer({
-                    transferId: dispatchTrf.id,
-                    action: 'dispatch',
-                    carrierRef: dispatchTransport.trackingOrVehicleRef,
-                    transport: dispatchTransport,
-                  });
+                disabled={saving}
+                onClick={async () => {
+                  const res = await handleTransferAction(dispatchTrf, 'dispatch', dispatchTransport);
                   if (!res.ok) {
                     setDispatchError(res.error ?? 'Dispatch failed.');
                     return;
@@ -1336,7 +1527,7 @@ export const TransfersPage: React.FC = () => {
                   setDispatchTrf(null);
                 }}
               >
-                <Truck className="w-3.5 h-3.5" /> Confirm Dispatch
+                <Truck className="w-3.5 h-3.5" /> {saving ? 'Dispatching...' : 'Confirm Dispatch'}
               </Button>
             </div>
           </div>

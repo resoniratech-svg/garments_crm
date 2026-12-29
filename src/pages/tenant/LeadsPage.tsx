@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -13,10 +13,16 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { filterByDataScope } from '@/services/permissions';
-import { CRM_TODAY_DATE, deriveFollowUpStatus } from '@/data/crmOpsData';
+import {
+  type BackendFollowUpPayload,
+  type BackendLeadPayload,
+  backendFollowUpToActivity,
+  backendLeadToFrontend,
+} from '@/services/crmMapper';
+import { getTodayIsoDate } from '@/utils/gps';
 import { CrmActivityRecord, LeadRecord, LeadStatus } from '@/types/erp';
 import { CallLoggerDrawer } from '@/components/crm/CallLoggerDrawer';
 import { ConvertLeadDrawer } from '@/components/crm/ConvertLeadDrawer';
@@ -58,9 +64,15 @@ const LEAD_STATUS_TONE: Record<
 
 export const LeadsPage: React.FC = () => {
   const navigate = useNavigate();
-  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+  const addToast = useAppStore((s) => s.addToast);
+  const { user, tenant, can } = usePermissions();
+  const canViewLeads = can('leads', 'view');
+
+  const [scopedLeads, setScopedLeads] = useState<LeadRecord[]>([]);
+  const [followUpActivities, setFollowUpActivities] = useState<
+    Array<CrmActivityRecord & { derivedBackendStatus: 'PENDING' | 'OVERDUE' | 'COMPLETED' | 'CANCELLED' }>
+  >([]);
+  const [loading, setLoading] = useState(true);
 
   const [activeTab, setActiveTab] = useState<LeadTabKey>('all');
   const [search, setSearch] = useState('');
@@ -74,29 +86,59 @@ export const LeadsPage: React.FC = () => {
   const [convertTarget, setConvertTarget] = useState<LeadRecord | null>(null);
   const [completingFollowUp, setCompletingFollowUp] = useState<CrmActivityRecord | null>(null);
 
-  const leadScope = scopeOf('leads');
-  const scopedLeads = useMemo(
-    () => filterByDataScope(allLeads, user, leadScope, directReportIds),
-    [allLeads, user, leadScope, directReportIds]
-  );
+  const loadLeadsData = useCallback(async () => {
+    if (!canViewLeads) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [leadRes, fuRes] = await Promise.all([
+        apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100'),
+        apiRequest<{ items: BackendFollowUpPayload[] }>(
+          '/follow-ups?targetType=LEAD&pageSize=100'
+        ).catch(() => ({ items: [] })),
+      ]);
 
-  // All open (pending/overdue/upcoming) follow-ups linked to Leads (and also any open CRM follow-ups for Follow-ups Due view)
+      setScopedLeads((leadRes.items ?? []).map(backendLeadToFrontend));
+      setFollowUpActivities(
+        (fuRes.items ?? []).map((f) => ({
+          ...backendFollowUpToActivity(f),
+          derivedBackendStatus: f.derivedStatus,
+        }))
+      );
+    } catch (err) {
+      addToast({
+        title: 'Failed to load leads',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewLeads, addToast]);
+
+  useEffect(() => {
+    loadLeadsData();
+  }, [loadLeadsData]);
+
+  // All open (pending/overdue/upcoming) follow-ups linked to Leads
   const leadFollowUpsDue = useMemo(() => {
+    const todayIso = getTodayIsoDate();
     const leadIds = new Set(scopedLeads.map((l) => l.id));
-    return activities
+    return followUpActivities
       .filter((a) => {
-        if (a.type !== 'follow_up') return false;
-        const derived = deriveFollowUpStatus(a, CRM_TODAY_DATE);
-        if (derived === 'Completed') return false;
-        if (a.leadId) return leadIds.has(a.leadId);
-        return false;
+        if (a.derivedBackendStatus === 'COMPLETED' || a.derivedBackendStatus === 'CANCELLED') {
+          return false;
+        }
+        return Boolean(a.leadId && leadIds.has(a.leadId));
       })
       .map((a) => {
-        const derivedStatus = deriveFollowUpStatus(a, CRM_TODAY_DATE);
+        const derivedStatus = a.derivedBackendStatus === 'OVERDUE' ? ('Overdue' as const) : ('Pending' as const);
         const bucket: 'Overdue' | 'Due Today' | 'Upcoming' =
-          a.date < CRM_TODAY_DATE
+          a.date < todayIso
             ? 'Overdue'
-            : a.date === CRM_TODAY_DATE
+            : a.date === todayIso
             ? 'Due Today'
             : 'Upcoming';
         const lead = scopedLeads.find((l) => l.id === a.leadId);
@@ -110,7 +152,7 @@ export const LeadsPage: React.FC = () => {
           .includes(q);
       })
       .sort((a, b) => a.date.localeCompare(b.date));
-  }, [activities, scopedLeads, search]);
+  }, [followUpActivities, scopedLeads, search]);
 
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -367,8 +409,12 @@ export const LeadsPage: React.FC = () => {
             <CardContent className="p-6">
               <EmptyState
                 icon={<UserPlus className="w-6 h-6" />}
-                title="No leads found"
-                description="Create a new lead or adjust your status/search filters."
+                title={loading ? 'Loading leads...' : 'No leads found'}
+                description={
+                  loading
+                    ? 'Fetching lead pipeline from the server.'
+                    : 'Create a new lead or adjust your status/search filters.'
+                }
               />
             </CardContent>
           ) : (
@@ -480,12 +526,14 @@ export const LeadsPage: React.FC = () => {
           setEditingLead(leadToEdit);
           setEditorOpen(true);
         }}
+        onUpdated={loadLeadsData}
       />
 
       {/* Create / Edit Lead Drawer */}
       <LeadEditorDrawer
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
+        onSaved={loadLeadsData}
         lead={editingLead}
       />
 
@@ -493,6 +541,7 @@ export const LeadsPage: React.FC = () => {
       <CallLoggerDrawer
         open={Boolean(callLeadId)}
         onClose={() => setCallLeadId(null)}
+        onSaved={loadLeadsData}
         initialTargetType="lead"
         initialLeadId={callLeadId ?? undefined}
         lockTarget
@@ -502,6 +551,7 @@ export const LeadsPage: React.FC = () => {
       <ScheduleFollowUpDrawer
         open={Boolean(scheduleLead)}
         onClose={() => setScheduleLead(null)}
+        onSaved={loadLeadsData}
         targetType="lead"
         leadId={scheduleLead?.id}
         entityName={
@@ -518,6 +568,7 @@ export const LeadsPage: React.FC = () => {
       <CompleteFollowUpDrawer
         activity={completingFollowUp}
         onClose={() => setCompletingFollowUp(null)}
+        onSaved={loadLeadsData}
         onScheduleNext={(completed) => {
           const lead = scopedLeads.find((l) => l.id === completed.leadId);
           if (lead) setScheduleLead(lead);
@@ -527,6 +578,7 @@ export const LeadsPage: React.FC = () => {
       <ConvertLeadDrawer
         lead={convertTarget}
         onClose={() => setConvertTarget(null)}
+        onConverted={loadLeadsData}
       />
     </div>
   );

@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   BarChart3,
+  Check,
   CheckCircle2,
   Edit3,
   Eye,
@@ -14,6 +15,7 @@ import {
   Target,
   TrendingUp,
   UserCheck,
+  X,
 } from 'lucide-react';
 import {
   Bar,
@@ -35,8 +37,29 @@ import {
   filterScopedSalesTargets,
   isTargetCurrentlyEffective,
 } from '@/data/catalogueTargetsData';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendTargetPayload,
+  BackendTargetSettingsPayload,
+  backendTargetSettingsToFrontend,
+  backendTargetToFrontend,
+  frontendTargetBasisToBackend,
+} from '@/services/salesBillingMapper';
+import {
+  BackendStorePayload,
+  backendStoreToOrgStore,
+  BackendUserPayload,
+  backendUserToEmployeeRecord,
+} from '@/services/rbacMapper';
 import { getTenantTodayDate } from '@/utils/date';
-import { SalesTargetRecord, SalesTargetStatus, TargetBasis } from '@/types/erp';
+import {
+  EmployeeRecord,
+  OrgStore,
+  SalesTargetRecord,
+  SalesTargetStatus,
+  TargetBasis,
+  TenantTargetSettings,
+} from '@/types/erp';
 import {
   Button,
   Card,
@@ -94,15 +117,17 @@ function formatTargetPeriodLabel(periodType: 'Daily' | 'Monthly' | 'Yearly', per
 
 export const SalesTargetsPage: React.FC = () => {
   const navigate = useNavigate();
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const settings = useAppStore((s) => s.tenantTargetSettings[s.activeTenantId] ?? DEFAULT_TARGET_SETTINGS);
-  const allTargets = useAppStore((s) => s.tenantTargets[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const updateTargetSettings = useAppStore((s) => s.updateTargetSettings);
-  const upsertSalesTarget = useAppStore((s) => s.upsertSalesTarget);
+  const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+  const canViewTargets = can('sales_targets', 'view');
+
+  const [settings, setSettings] = useState<TenantTargetSettings>(DEFAULT_TARGET_SETTINGS);
+  const [allTargets, setAllTargets] = useState<SalesTargetRecord[]>([]);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+
   const targetScope = scopeOf('sales_targets');
   const isSalesManagerScope =
     user?.roleCategory !== 'company_super_admin' &&
@@ -122,7 +147,7 @@ export const SalesTargetsPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [compEntityFilter, setCompEntityFilter] = useState<'all' | 'employee' | 'direct_reports' | 'store'>('all');
   const [compPeriod, setCompPeriod] = useState<'Monthly' | 'Daily' | 'Yearly'>('Monthly');
-  const [compBasis, setCompBasis] = useState<TargetBasis>(settings.basis);
+  const [compBasis, setCompBasis] = useState<TargetBasis>(DEFAULT_TARGET_SETTINGS.basis);
   const [historyTarget, setHistoryTarget] = useState<SalesTargetRecord | null>(null);
   const [basisSettingsOpen, setBasisSettingsOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -143,6 +168,65 @@ export const SalesTargetsPage: React.FC = () => {
     saveAsDraft: false,
     reason: '',
   });
+
+  const loadData = useCallback(async () => {
+    if (!canViewTargets) return;
+    try {
+      const [tRes, sRes, uRes, stRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendTargetPayload[] }>('/targets?pageSize=100'),
+        apiRequest<BackendTargetSettingsPayload>('/targets/settings'),
+        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100'),
+        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+      ]);
+      if (tRes.status === 'fulfilled') {
+        setAllTargets((tRes.value.items ?? []).map(backendTargetToFrontend));
+      }
+      if (sRes.status === 'fulfilled') {
+        const mappedSettings = backendTargetSettingsToFrontend(sRes.value);
+        setSettings(mappedSettings);
+        setCompBasis(mappedSettings.basis);
+      }
+      if (uRes.status === 'fulfilled') {
+        setEmployees((uRes.value.items ?? []).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
+      }
+      if (stRes.status === 'fulfilled') {
+        setStores((stRes.value.items ?? []).map(backendStoreToOrgStore));
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load sales targets',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewTargets, addToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleUpdateTargetSettings = async (next: TenantTargetSettings) => {
+    try {
+      const updated = await apiRequest<BackendTargetSettingsPayload>('/targets/settings', {
+        method: 'PUT',
+        body: {
+          basis: frontendTargetBasisToBackend(next.basis),
+          includeQuotations: next.includeQuotations,
+        },
+      });
+      const mapped = backendTargetSettingsToFrontend(updated);
+      setSettings(mapped);
+      setCompBasis(mapped.basis);
+      addToast({ title: 'Target achievement settings updated', tone: 'success' });
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to update settings',
+        description: err instanceof Error ? err.message : 'Unable to save target basis',
+        tone: 'error',
+      });
+    }
+  };
 
   const userEmp = useMemo(
     () => employees.find((e) => e.id === user?.id),
@@ -408,7 +492,7 @@ export const SalesTargetsPage: React.FC = () => {
     };
   };
 
-  const handleSaveTarget = (e: React.FormEvent) => {
+  const handleSaveTarget = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     if (!form.entityId) {
@@ -424,88 +508,137 @@ export const SalesTargetsPage: React.FC = () => {
       return;
     }
     const meta = resolveOwnerMeta(form.entityType, form.entityId);
-    const desiredStatus: SalesTargetStatus = form.saveAsDraft
-      ? 'Draft'
-      : canDirectApprove
-        ? 'Approved'
-        : 'Pending Approval';
+    const backendPeriod =
+      form.periodType === 'Daily'
+        ? 'DAILY'
+        : form.periodType === 'Yearly'
+          ? 'YEARLY'
+          : 'MONTHLY';
 
-    if (editingTarget) {
-      const updated: SalesTargetRecord = {
-        ...editingTarget,
-        entityType: form.entityType,
-        entityId: form.entityId,
-        entityName: meta.entityName,
-        branchId: meta.branchId,
-        reportingManagerId: meta.reportingManagerId,
-        storeId: meta.storeId,
-        periodType: form.periodType,
-        periodLabel: form.periodLabel,
-        effectiveFrom: form.effectiveFrom,
-        effectiveTo: form.effectiveTo,
-        targetAmount: Number(form.targetAmount) || 100000,
-        status: desiredStatus,
-      };
-      const res = upsertSalesTarget(updated, false, form.reason.trim() || 'Target revised');
-      if (res.ok) {
+    setSubmitting(true);
+    try {
+      if (editingTarget) {
+        await apiRequest<BackendTargetPayload>(`/targets/${editingTarget.id}`, {
+          method: 'PATCH',
+          body: {
+            name: `${meta.entityName} — ${formatTargetPeriodLabel(form.periodType, form.periodLabel)}`,
+            targetAmount: Number(form.targetAmount),
+            measurementBasis: frontendTargetBasisToBackend(settings.basis),
+            periodLabel: form.periodLabel,
+            startDate: form.effectiveFrom,
+            endDate: form.effectiveTo,
+            assignedUserId: form.entityType === 'employee' ? form.entityId : undefined,
+            managerId: form.entityType === 'direct_reports' ? form.entityId : undefined,
+            branchId: meta.branchId || undefined,
+            storeId: form.entityType === 'store' ? form.entityId : meta.storeId || undefined,
+            reason: form.reason.trim() || 'Target revised',
+          },
+        });
+        addToast({ title: 'Target updated', tone: 'success' });
         if (periodFilter !== 'all' && periodFilter !== form.periodType) setPeriodFilter('all');
         setStatusFilter('all');
         setCreateOpen(false);
         setEditingTarget(null);
+      } else {
+        const backendStatus = form.saveAsDraft
+          ? 'DRAFT'
+          : canDirectApprove
+            ? 'ACTIVE'
+            : 'PENDING_APPROVAL';
+        await apiRequest<BackendTargetPayload>('/targets', {
+          method: 'POST',
+          body: {
+            name: `${meta.entityName} — ${formatTargetPeriodLabel(form.periodType, form.periodLabel)}`,
+            description: form.reason.trim() || undefined,
+            measurementBasis: frontendTargetBasisToBackend(settings.basis),
+            targetAmount: Number(form.targetAmount),
+            periodType: backendPeriod,
+            periodLabel: form.periodLabel,
+            startDate: form.effectiveFrom,
+            endDate: form.effectiveTo,
+            assignmentScopeType:
+              form.entityType === 'store'
+                ? 'STORE'
+                : form.entityType === 'direct_reports'
+                  ? 'DIRECT_REPORTS'
+                  : 'EMPLOYEE',
+            assignedUserId: form.entityType === 'employee' ? form.entityId : undefined,
+            managerId: form.entityType === 'direct_reports' ? form.entityId : undefined,
+            branchId: meta.branchId || undefined,
+            storeId: form.entityType === 'store' ? form.entityId : meta.storeId || undefined,
+            status: backendStatus,
+          },
+        });
+        addToast({ title: 'Sales target saved', tone: 'success' });
+        if (!isOwnOnlyScope) setActiveTab('targets');
+        if (periodFilter !== 'all' && periodFilter !== form.periodType) setPeriodFilter('all');
+        setStatusFilter('all');
+        setCreateOpen(false);
       }
-      return;
-    }
-
-    const record: SalesTargetRecord = {
-      id: `${activeTenantId}-tgt-${Date.now().toString(36)}`,
-      entityType: form.entityType,
-      entityId: form.entityId,
-      entityName: meta.entityName,
-      periodType: form.periodType,
-      periodLabel: form.periodLabel,
-      effectiveFrom: form.effectiveFrom,
-      effectiveTo: form.effectiveTo,
-      branchId: meta.branchId,
-      reportingManagerId: meta.reportingManagerId,
-      storeId: meta.storeId,
-      status: desiredStatus,
-      targetAmount: Number(form.targetAmount) || 100000,
-      confirmedOrdersValue: 0,
-      invoicedValue: 0,
-      collectedPaymentsValue: 0,
-      quotationsValue: 0,
-      history: [{ date: tenantToday, note: 'Target assigned', deltaAmount: 0 }],
-    };
-    const res = upsertSalesTarget(record, true, form.reason.trim() || 'Initial allocation');
-    if (res.ok) {
-      if (!isOwnOnlyScope) setActiveTab('targets');
-      if (periodFilter !== 'all' && periodFilter !== form.periodType) setPeriodFilter('all');
-      setStatusFilter('all');
-      setCreateOpen(false);
+      await loadData();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save target.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleConfirmReassign = (e: React.FormEvent) => {
+  const handleConfirmReassign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reassignTarget || !reassignOwnerId || isClosedTarget(reassignTarget)) return;
     const meta = resolveOwnerMeta(reassignTarget.entityType, reassignOwnerId);
-    const nextStatus: SalesTargetStatus = canDirectApprove ? 'Approved' : 'Pending Approval';
-    const res = upsertSalesTarget(
-      {
-        ...reassignTarget,
-        entityId: reassignOwnerId,
-        entityName: meta.entityName,
-        branchId: meta.branchId,
-        reportingManagerId: meta.reportingManagerId,
-        storeId: meta.storeId,
-        status: nextStatus,
-      },
-      false,
-      reassignReason.trim() || `Reassigned to ${meta.entityName}`
-    );
-    if (res.ok) {
+    setSubmitting(true);
+    try {
+      await apiRequest<BackendTargetPayload>(`/targets/${reassignTarget.id}`, {
+        method: 'PATCH',
+        body: {
+          name: `${meta.entityName} — ${formatTargetPeriodLabel(reassignTarget.periodType, reassignTarget.periodLabel)}`,
+          assignedUserId:
+            reassignTarget.entityType === 'employee' ? reassignOwnerId : undefined,
+          managerId:
+            reassignTarget.entityType === 'direct_reports' ? reassignOwnerId : undefined,
+          branchId: meta.branchId || undefined,
+          storeId:
+            reassignTarget.entityType === 'store' ? reassignOwnerId : meta.storeId || undefined,
+          reason: reassignReason.trim() || `Reassigned to ${meta.entityName}`,
+        },
+      });
+      addToast({ title: `Target reassigned to ${meta.entityName}`, tone: 'success' });
       setReassignTarget(null);
       setReassignReason('');
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Reassignment failed',
+        description: err instanceof Error ? err.message : 'Unable to reassign target',
+        tone: 'error',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleReviewTarget = async (targetId: string, decision: 'ACTIVE' | 'REJECTED') => {
+    try {
+      await apiRequest<BackendTargetPayload>(`/targets/${targetId}/review`, {
+        method: 'POST',
+        body: {
+          decision,
+          approvalNote: decision === 'ACTIVE' ? 'Approved in Sales Targets' : 'Rejected in Sales Targets',
+        },
+      });
+      addToast({
+        title: decision === 'ACTIVE' ? 'Target approved' : 'Target rejected',
+        tone: decision === 'ACTIVE' ? 'success' : 'info',
+      });
+      setHistoryTarget(null);
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Target review failed',
+        description: err instanceof Error ? err.message : 'Unable to review target',
+        tone: 'error',
+      });
     }
   };
 
@@ -1153,35 +1286,60 @@ export const SalesTargetsPage: React.FC = () => {
                 user.roleCategory === 'sales_manager' &&
                 historyTarget.entityType === 'direct_reports' &&
                 historyTarget.entityId === user.id;
+              const canApproveRow =
+                historyTarget.status === 'Pending Approval' &&
+                (isAdminActor || can('sales_targets', 'approve')) &&
+                (historyTarget.createdById !== user.id || user.roleCategory === 'company_super_admin');
               const canManageRow = canEdit && !closed && !isOwnManagerTarget;
 
-              if (!canManageRow) return null;
+              if (!canManageRow && !canApproveRow) return null;
 
               return (
                 <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200 flex-wrap">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      const target = historyTarget;
-                      setHistoryTarget(null);
-                      setReassignTarget(target);
-                      setReassignOwnerId(target.entityId);
-                      setReassignReason('');
-                    }}
-                  >
-                    <UserCheck className="w-3.5 h-3.5" /> Reassign
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      const target = historyTarget;
-                      setHistoryTarget(null);
-                      openEdit(target);
-                    }}
-                  >
-                    <Edit3 className="w-3.5 h-3.5" /> Edit Target
-                  </Button>
+                  {canApproveRow && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleReviewTarget(historyTarget.id, 'REJECTED')}
+                      >
+                        <X className="w-3.5 h-3.5 text-rose-600" /> Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => void handleReviewTarget(historyTarget.id, 'ACTIVE')}
+                      >
+                        <Check className="w-3.5 h-3.5" /> Approve
+                      </Button>
+                    </>
+                  )}
+                  {canManageRow && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          const target = historyTarget;
+                          setHistoryTarget(null);
+                          setReassignTarget(target);
+                          setReassignOwnerId(target.entityId);
+                          setReassignReason('');
+                        }}
+                      >
+                        <UserCheck className="w-3.5 h-3.5" /> Reassign
+                      </Button>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          const target = historyTarget;
+                          setHistoryTarget(null);
+                          openEdit(target);
+                        }}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Edit Target
+                      </Button>
+                    </>
+                  )}
                 </div>
               );
             })()}
@@ -1205,7 +1363,7 @@ export const SalesTargetsPage: React.FC = () => {
                 <button
                   key={opt.key}
                   type="button"
-                  onClick={() => updateTargetSettings({ ...settings, basis: opt.key })}
+                  onClick={() => void handleUpdateTargetSettings({ ...settings, basis: opt.key })}
                   className={cn(
                     'w-full p-3.5 rounded-xl border text-left transition-all',
                     selected
@@ -1235,7 +1393,7 @@ export const SalesTargetsPage: React.FC = () => {
                 type="checkbox"
                 checked={settings.includeQuotations}
                 onChange={(e) =>
-                  updateTargetSettings({ ...settings, includeQuotations: e.target.checked })
+                  void handleUpdateTargetSettings({ ...settings, includeQuotations: e.target.checked })
                 }
                 className="rounded border-slate-300 text-accent"
               />
@@ -1481,14 +1639,16 @@ export const SalesTargetsPage: React.FC = () => {
 
               <ModalActions>
                 <ModalCancelButton />
-                <Button type="submit">
-                  {form.saveAsDraft
-                    ? 'Save Draft'
-                    : isAdminActor
-                      ? 'Save & Approve'
-                      : canDirectApprove
-                        ? 'Save Target'
-                        : 'Submit for Approval'}
+                <Button type="submit" disabled={submitting}>
+                  {submitting
+                    ? 'Saving...'
+                    : form.saveAsDraft
+                      ? 'Save Draft'
+                      : isAdminActor
+                        ? 'Save & Approve'
+                        : canDirectApprove
+                          ? 'Save Target'
+                          : 'Submit for Approval'}
                 </Button>
               </ModalActions>
             </form>
@@ -1541,8 +1701,8 @@ export const SalesTargetsPage: React.FC = () => {
           </div>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">
-              {isAdminActor ? 'Confirm Reassignment' : 'Submit Reassignment'}
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : isAdminActor ? 'Confirm Reassignment' : 'Submit Reassignment'}
             </Button>
           </ModalActions>
         </form>

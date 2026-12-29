@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Check,
@@ -18,12 +18,44 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  apiRequest,
+  ApiError,
+  fetchAuthorizedAssetBlobUrl,
+} from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { computeAvailableStock } from '@/data/inventoryData';
-import { getTenantTodayDate } from '@/utils/date';
-import { ProductAttributeDef, ProductCategory, ProductRecord, ProductVariant } from '@/types/erp';
+import {
+  LabelHistoryRecord,
+  OrgStore,
+  OrgWarehouse,
+  ProductAttributeDef,
+  ProductCategory,
+  ProductRecord,
+  ProductVariant,
+  StockBalanceRecord,
+} from '@/types/erp';
+import {
+  type BackendAttributePayload,
+  type BackendCategoryPayload,
+  type BackendLabelLogPayload,
+  type BackendProductPayload,
+  type BackendStockBalancePayload,
+  backendAttributeToFrontend,
+  backendBalanceToFrontend,
+  backendCategoryToFrontend,
+  backendLabelLogToFrontend,
+  backendProductToFrontend,
+  resolveLocationIds,
+} from '@/services/catalogInventoryMapper';
+import {
+  type BackendStorePayload,
+  type BackendWarehousePayload,
+  backendStoreToOrgStore,
+  backendWarehouseToOrgWarehouse,
+} from '@/services/rbacMapper';
 import {
   DeterministicBarcodeSvg,
   RealQrSvg,
@@ -81,21 +113,86 @@ function shortToken(value: string, maxLen = 3): string {
 export const ProductCataloguePage: React.FC = () => {
   const navigate = useNavigate();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const categories = useAppStore((s) => s.tenantCategories[s.activeTenantId] ?? []);
-  const allAttributes = useAppStore((s) => s.tenantAttributes[s.activeTenantId] ?? []);
-  const stockBalances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const labelHistory = useAppStore((s) => s.tenantLabelHistory[s.activeTenantId] ?? []);
-  const upsertProduct = useAppStore((s) => s.upsertProduct);
-  const upsertCategory = useAppStore((s) => s.upsertCategory);
-  const upsertAttributeDef = useAppStore((s) => s.upsertAttributeDef);
-  const recordStockOperation = useAppStore((s) => s.recordStockOperation);
-  const deleteProduct = useAppStore((s) => s.deleteProduct);
-  const addLabelHistory = useAppStore((s) => s.addLabelHistory);
   const addToast = useAppStore((s) => s.addToast);
-  const { tenant, can, canSeeSensitive } = usePermissions();
+  const { user, tenant, can, canSeeSensitive } = usePermissions();
+  const canViewCatalogue = can('product_catalogue', 'view');
+
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [categories, setCategories] = useState<ProductCategory[]>([]);
+  const [allAttributes, setAllAttributes] = useState<ProductAttributeDef[]>([]);
+  const [stockBalances, setStockBalances] = useState<StockBalanceRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [labelHistory, setLabelHistory] = useState<LabelHistoryRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [pendingImage, setPendingImage] = useState<{
+    fileName: string;
+    mimeType: string;
+    dataBase64: string;
+  } | null>(null);
+
+  const loadCatalogueData = useCallback(async () => {
+    if (!canViewCatalogue) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [prodRes, catRes, attrRes, balRes, whRes, stRes, lblRes] = await Promise.all([
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
+        apiRequest<BackendCategoryPayload[]>('/catalog/categories?status=ALL'),
+        apiRequest<BackendAttributePayload[]>('/catalog/attributes?status=ALL'),
+        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100').catch(
+          () => ({ items: [] })
+        ),
+        apiRequest<BackendWarehousePayload[]>('/warehouses').catch(() => []),
+        apiRequest<BackendStorePayload[]>('/stores').catch(() => []),
+        apiRequest<{ items: BackendLabelLogPayload[] }>('/catalog/labels/history?pageSize=100').catch(
+          () => ({ items: [] })
+        ),
+      ]);
+
+      const rawProds = prodRes.items ?? [];
+      setProducts(rawProds.map((p) => backendProductToFrontend(p)));
+      setCategories((catRes ?? []).map(backendCategoryToFrontend));
+      setAllAttributes((attrRes ?? []).map(backendAttributeToFrontend));
+      setStockBalances((balRes.items ?? []).map(backendBalanceToFrontend));
+      setWarehouses((whRes ?? []).map(backendWarehouseToOrgWarehouse));
+      setStores((stRes ?? []).map(backendStoreToOrgStore));
+      setLabelHistory((lblRes.items ?? []).map(backendLabelLogToFrontend));
+
+      const withImg = rawProds.filter((p) => p.primaryImageId);
+      if (withImg.length > 0) {
+        const resolved = await Promise.all(
+          withImg.map(async (p) => {
+            const url = await fetchAuthorizedAssetBlobUrl(
+              `/catalog/products/${p.id}/images/${p.primaryImageId}`
+            ).catch(() => null);
+            return { id: p.id, url };
+          })
+        );
+        const urlMap = new Map(resolved.filter((r) => r.url).map((r) => [r.id, r.url!]));
+        if (urlMap.size > 0) {
+          setProducts((prev) =>
+            prev.map((p) => (urlMap.has(p.id) ? { ...p, imageUrl: urlMap.get(p.id) } : p))
+          );
+        }
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load product catalogue',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewCatalogue, addToast]);
+
+  useEffect(() => {
+    loadCatalogueData();
+  }, [loadCatalogueData, activeTenantId]);
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('all');
@@ -234,7 +331,7 @@ export const ProductCataloguePage: React.FC = () => {
 
   if (!tenant) return null;
 
-  if (!can('product_catalogue', 'view')) {
+  if (!canViewCatalogue) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -262,6 +359,9 @@ export const ProductCataloguePage: React.FC = () => {
 
   const fmt = (n: number) => formatTenantCurrency(tenant, n);
   const showCostPrice = canSeeSensitive('costPrice');
+  const canEditCostPrice =
+    user?.roleCategory === 'company_super_admin' ||
+    user?.roleCategory === 'inventory_manager';
   const showMargins = canSeeSensitive('margins');
   const canCreate = can('product_catalogue', 'create');
   const canEdit = can('product_catalogue', 'edit');
@@ -297,7 +397,7 @@ export const ProductCataloguePage: React.FC = () => {
     };
   };
 
-  const handleCreateOrSelectCategory = (name: string) => {
+  const handleCreateOrSelectCategory = async (name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
     const existing = categories.find(
@@ -317,28 +417,40 @@ export const ProductCataloguePage: React.FC = () => {
     }
     const prefix =
       trimmed.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 3) || 'CAT';
-    const newCat: ProductCategory = {
-      id: `${activeTenantId}-cat-${Date.now()}`,
-      name: trimmed,
-      code: `CAT-${prefix}`,
-      description: '',
-      status: 'Active',
-    };
-    upsertCategory(newCat, true);
-    if (draft) {
-      setDraft({
-        ...draft,
-        categoryId: newCat.id,
-        attributes: {},
+    try {
+      const created = await apiRequest<BackendCategoryPayload>('/catalog/categories', {
+        method: 'POST',
+        body: {
+          name: trimmed,
+          code: `CAT-${prefix}-${Date.now().toString(36).slice(-3).toUpperCase()}`,
+          status: 'ACTIVE',
+        },
+      });
+      const mapped = backendCategoryToFrontend(created);
+      setCategories((prev) => [...prev, mapped]);
+      if (draft) {
+        setDraft({
+          ...draft,
+          categoryId: mapped.id,
+          categoryName: mapped.name,
+          attributes: {},
+        });
+      }
+      setManualCategoryName('');
+      setShowManualCategory(false);
+    } catch (err) {
+      addToast({
+        title: 'Could not add category',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
       });
     }
-    setManualCategoryName('');
-    setShowManualCategory(false);
   };
 
   const openCreate = () => {
     setShowManualCategory(false);
     setManualCategoryName('');
+    setPendingImage(null);
     const cat = activeCategories[0];
     const nextModel = `SH-${1000 + products.length + 1}`;
     setIsNew(true);
@@ -381,6 +493,7 @@ export const ProductCataloguePage: React.FC = () => {
   const openEdit = (p: ProductRecord) => {
     setIsNew(false);
     setFormError(null);
+    setPendingImage(null);
     const cols = Array.from(
       new Set(
         p.variants
@@ -462,7 +575,13 @@ export const ProductCataloguePage: React.FC = () => {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setDraft((curr) => (curr ? { ...curr, imageUrl: reader.result as string } : curr));
+        const dataUrl = reader.result;
+        setPendingImage({
+          fileName: file.name,
+          mimeType: file.type,
+          dataBase64: dataUrl,
+        });
+        setDraft((curr) => (curr ? { ...curr, imageUrl: dataUrl } : curr));
       }
     };
     reader.readAsDataURL(file);
@@ -645,7 +764,7 @@ export const ProductCataloguePage: React.FC = () => {
     setDraft({ ...draft, variants: [...draft.variants, created] });
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft) return;
 
@@ -706,76 +825,108 @@ export const ProductCataloguePage: React.FC = () => {
       seenSkus.add(sku);
     }
 
-    setFormError(null);
-    const cat = categories.find((c) => c.id === draft.categoryId);
-    const cleanedVariants = draft.variants.map((v) => {
-      const sku = v.sku.trim().toUpperCase();
-      const colour = (v.colour ?? v.attributes.Colour ?? '').trim();
-      const size = (v.size ?? v.attributes.Size ?? '').trim();
-      return {
-        ...v,
-        sku,
-        colour,
-        size,
-        mrp: v.mrp ?? v.sellingPrice,
-        qrCodeValue: v.qrCodeValue.trim() || `QR-${tenant.id.toUpperCase()}-${sku}`,
-        barcodeValue: v.barcodeValue.trim() || makeBarcode(1),
-        attributes: {
-          ...v.attributes,
-          ...(colour ? { Colour: colour } : {}),
-          ...(size ? { Size: size } : {}),
-        },
-      };
-    });
-
-    const openingEntries = cleanedVariants
-      .filter((v) => isNew || !existingSavedVariantIds.has(v.id))
-      .map((v) => ({
-        variantId: v.id,
-        sku: v.sku,
-        qty: Math.floor(Number(openingStockByVariant[v.id] ?? 0)),
-        reorderLevel: Math.max(0, Math.floor(Number(openingReorderByVariant[v.id] ?? 20))),
-      }))
-      .filter((e) => e.qty > 0);
-
-    if (openingEntries.some((e) => !Number.isFinite(e.qty) || e.qty < 0)) {
-      setFormError('Opening stock quantities must be zero or positive whole numbers.');
-      return;
-    }
-    if (openingEntries.length > 0 && !openingWarehouseId) {
+    const hasOpeningEntries = draft.variants.some(
+      (v) => (isNew || !existingSavedVariantIds.has(v.id)) && Number(openingStockByVariant[v.id] ?? 0) > 0
+    );
+    if (hasOpeningEntries && !openingWarehouseId) {
       setFormError('Select a Stock Location (Warehouse / Store) for opening stock.');
       return;
     }
 
-    upsertProduct(
-      {
-        ...draft,
-        code: trimmedCode,
-        name: trimmedName,
-        brand: draft.brand.trim(),
-        description: draft.description.trim(),
-        categoryName: cat?.name ?? draft.categoryName,
-        variants: cleanedVariants,
-      },
-      isNew
-    );
+    setFormError(null);
+    setSaving(true);
 
-    if (openingEntries.length > 0 && openingWarehouseId) {
-      const todayIso = getTenantTodayDate(tenant.timezone);
-      openingEntries.forEach((entry) => {
-        recordStockOperation({
-          variantId: entry.variantId,
-          warehouseId: openingWarehouseId,
-          type: 'Receipt',
-          quantity: entry.qty,
-          reorderLevel: entry.reorderLevel,
-          reason: 'Opening Stock on Product Creation',
-          reference: `OPEN-${trimmedCode}`,
-          date: todayIso,
+    const statusMap: Record<ProductRecord['status'], string> = {
+      Active: 'ACTIVE',
+      Inactive: 'INACTIVE',
+      Draft: 'DRAFT',
+      Discontinued: 'DISCONTINUED',
+    };
+
+    const variantsPayload = draft.variants.map((v) => {
+      const sku = v.sku.trim().toUpperCase();
+      const colour = (v.colour ?? v.attributes.Colour ?? '').trim() || null;
+      const size = (v.size ?? v.attributes.Size ?? '').trim() || null;
+      const isSavedVariant = !isNew && existingSavedVariantIds.has(v.id);
+      const openingQty = !isSavedVariant
+        ? Math.max(0, Math.floor(Number(openingStockByVariant[v.id] ?? 0)))
+        : undefined;
+      const reorderLevel = !isSavedVariant
+        ? Math.max(0, Math.floor(Number(openingReorderByVariant[v.id] ?? 20)))
+        : undefined;
+
+      return {
+        ...(isSavedVariant ? { id: v.id } : {}),
+        sku,
+        barcode: v.barcodeValue.trim() || null,
+        colour,
+        size,
+        attributes: v.attributes,
+        mrp: v.mrp ?? v.sellingPrice,
+        sellingPrice: Number(v.sellingPrice),
+        ...(canEditCostPrice ? { purchasePrice: Number(v.costPrice || 0) } : {}),
+        ...(reorderLevel !== undefined ? { reorderLevel } : {}),
+        ...(openingQty !== undefined ? { openingStock: openingQty } : {}),
+        status: v.status === 'Active' ? 'ACTIVE' : 'INACTIVE',
+      };
+    });
+
+    const openingLocation = openingWarehouseId
+      ? resolveLocationIds(openingWarehouseId, warehouses, stores)
+      : null;
+
+    try {
+      if (isNew) {
+        await apiRequest('/catalog/products', {
+          method: 'POST',
+          body: {
+            name: trimmedName,
+            code: trimmedCode,
+            categoryId: draft.categoryId,
+            brand: draft.brand.trim() || null,
+            description: draft.description.trim() || null,
+            baseUnit: draft.unit.trim() || 'Pcs',
+            attributes: draft.attributes ?? {},
+            status: statusMap[draft.status] ?? 'ACTIVE',
+            openingLocation,
+            ...(pendingImage ? { image: pendingImage } : {}),
+            variants: variantsPayload,
+          },
         });
-      });
+        addToast({ title: `Product "${trimmedName}" created`, tone: 'success' });
+      } else {
+        await apiRequest(`/catalog/products/${draft.id}`, {
+          method: 'PATCH',
+          body: {
+            name: trimmedName,
+            code: trimmedCode,
+            categoryId: draft.categoryId,
+            brand: draft.brand.trim() || null,
+            description: draft.description.trim() || null,
+            baseUnit: draft.unit.trim() || 'Pcs',
+            attributes: draft.attributes ?? {},
+            status: statusMap[draft.status] ?? 'ACTIVE',
+            openingLocation,
+            variants: variantsPayload,
+          },
+        });
+        if (pendingImage) {
+          await apiRequest(`/catalog/products/${draft.id}/images`, {
+            method: 'POST',
+            body: { ...pendingImage, isPrimary: true },
+          });
+        }
+        addToast({ title: `Product "${trimmedName}" updated`, tone: 'success' });
+      }
+
+      setPendingImage(null);
+      setEditorOpen(false);
+      await loadCatalogueData();
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Failed to save product.');
+    } finally {
+      setSaving(false);
     }
-    setEditorOpen(false);
   };
 
   return (
@@ -840,7 +991,11 @@ export const ProductCataloguePage: React.FC = () => {
 
       {/* Products Table */}
       <Card className="overflow-hidden">
-        {filtered.length === 0 ? (
+        {loading ? (
+          <CardContent className="p-8 text-center text-sm text-slate-500">
+            Loading product catalogue...
+          </CardContent>
+        ) : filtered.length === 0 ? (
           <CardContent className="p-6">
             <EmptyState
               icon={<Package className="w-6 h-6" />}
@@ -1168,9 +1323,9 @@ export const ProductCataloguePage: React.FC = () => {
             <Button type="button" variant="outline" onClick={requestClose}>
               Cancel
             </Button>
-            <Button type="submit" form="garment-product-form">
+            <Button type="submit" form="garment-product-form" disabled={saving}>
               <Check className="w-3.5 h-3.5" />
-              {isNew ? 'Create Product' : 'Save Product'}
+              {saving ? 'Saving...' : isNew ? 'Create Product' : 'Save Product'}
             </Button>
           </>
         )}
@@ -1237,7 +1392,10 @@ export const ProductCataloguePage: React.FC = () => {
                           type="button"
                           variant="ghost"
                           size="sm"
-                          onClick={() => setDraft({ ...draft, imageUrl: undefined })}
+                          onClick={() => {
+                          setPendingImage(null);
+                          setDraft({ ...draft, imageUrl: undefined });
+                        }}
                         >
                           Remove
                         </Button>
@@ -1417,7 +1575,7 @@ export const ProductCataloguePage: React.FC = () => {
                         ? [...attr.options, currentVal]
                         : attr.options;
 
-                        const handleAddAttrOption = (rawVal: string) => {
+                        const handleAddAttrOption = async (rawVal: string) => {
                           const trimmed = rawVal.trim();
                           if (!trimmed || !draft) return;
                           const targetAttr = allAttributes.find(
@@ -1425,39 +1583,54 @@ export const ProductCataloguePage: React.FC = () => {
                               a.categoryId === draft.categoryId &&
                               a.name.toLowerCase() === attr.name.toLowerCase()
                           );
-                          if (targetAttr) {
-                            if (
-                              !targetAttr.options.some(
-                                (o) => o.toLowerCase() === trimmed.toLowerCase()
-                              )
-                            ) {
-                              upsertAttributeDef(
-                                { ...targetAttr, options: [...targetAttr.options, trimmed] },
-                                false
+                          try {
+                            if (targetAttr) {
+                              if (
+                                !targetAttr.options.some(
+                                  (o) => o.toLowerCase() === trimmed.toLowerCase()
+                                )
+                              ) {
+                                await apiRequest(`/catalog/attributes/${targetAttr.id}/values`, {
+                                  method: 'POST',
+                                  body: { value: trimmed },
+                                });
+                                setAllAttributes((prev) =>
+                                  prev.map((a) =>
+                                    a.id === targetAttr.id
+                                      ? { ...a, options: [...a.options, trimmed] }
+                                      : a
+                                  )
+                                );
+                              }
+                            } else {
+                              const created = await apiRequest<BackendAttributePayload>(
+                                '/catalog/attributes',
+                                {
+                                  method: 'POST',
+                                  body: {
+                                    name: attr.name,
+                                    categoryId: draft.categoryId,
+                                    attributeType: attr.type === 'number' ? 'NUMBER' : attr.type === 'text' ? 'TEXT' : 'SELECT',
+                                    values: Array.from(new Set([...attr.options, trimmed])),
+                                  },
+                                }
                               );
+                              setAllAttributes((prev) => [
+                                ...prev,
+                                backendAttributeToFrontend(created),
+                              ]);
                             }
-                          } else {
-                            const mergedOpts = attr.options.some(
-                              (o) => o.toLowerCase() === trimmed.toLowerCase()
-                            )
-                              ? attr.options
-                              : [...attr.options, trimmed];
-                            upsertAttributeDef(
-                              {
-                                id: `${activeTenantId}-attr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                                categoryId: draft.categoryId,
-                                name: attr.name,
-                                type: attr.type,
-                                options: mergedOpts,
-                                required: false,
-                                active: true,
-                              },
-                              true
-                            );
+                            setAttrVal(trimmed);
+                            setManualAttrKey(null);
+                            setManualAttrVal('');
+                          } catch (err) {
+                            addToast({
+                              title: 'Could not add attribute value',
+                              description:
+                                err instanceof ApiError ? err.message : 'Unexpected server error',
+                              tone: 'error',
+                            });
                           }
-                          setAttrVal(trimmed);
-                          setManualAttrKey(null);
-                          setManualAttrVal('');
                         };
 
                         return (
@@ -2090,13 +2263,14 @@ export const ProductCataloguePage: React.FC = () => {
                                   <input
                                     type="number"
                                     min={0}
+                                    disabled={!canEditCostPrice}
                                     value={v.costPrice}
                                     onChange={(e) => {
                                       const next = [...draft.variants];
                                       next[vIdx] = { ...v, costPrice: Number(e.target.value) };
                                       setDraft({ ...draft, variants: next });
                                     }}
-                                    className="w-24 h-8 px-2.5 rounded-lg border border-slate-200 bg-white tabular-nums"
+                                    className="w-24 h-8 px-2.5 rounded-lg border border-slate-200 bg-white tabular-nums disabled:bg-slate-50 disabled:text-slate-500"
                                   />
                                 </td>
                               )}
@@ -2202,13 +2376,33 @@ export const ProductCataloguePage: React.FC = () => {
               </Button>
               <Button
                 type="button"
-                onClick={() => {
-                  deleteProduct(deleteConfirmProduct.id);
-                  setDeleteConfirmProduct(null);
+                disabled={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  try {
+                    await apiRequest(`/catalog/products/${deleteConfirmProduct.id}`, {
+                      method: 'DELETE',
+                    });
+                    addToast({
+                      title: `Deleted ${deleteConfirmProduct.name}`,
+                      tone: 'warning',
+                    });
+                    setDeleteConfirmProduct(null);
+                    await loadCatalogueData();
+                  } catch (err) {
+                    addToast({
+                      title: 'Cannot delete product',
+                      description:
+                        err instanceof ApiError ? err.message : 'Unexpected server error',
+                      tone: 'error',
+                    });
+                  } finally {
+                    setSaving(false);
+                  }
                 }}
                 className="bg-rose-600 hover:bg-rose-700 text-white"
               >
-                Delete Product
+                {saving ? 'Deleting...' : 'Delete Product'}
               </Button>
             </div>
           </div>
@@ -2331,13 +2525,10 @@ export const ProductCataloguePage: React.FC = () => {
                     onClick={() => {
                       const built = makeSvg();
                       triggerPngLabelDownload(built.svg, built.width, built.height, variant.sku);
-                      addLabelHistory({
-                        sku: variant.sku,
-                        productName: product.name,
-                        action: 'PNG',
-                        template: 'standard',
-                        copies: 1,
-                      });
+                      void apiRequest('/catalog/labels/history', {
+                        method: 'POST',
+                        body: { productVariantId: variant.id, action: 'PNG', template: 'standard', copies: 1 },
+                      }).then(() => loadCatalogueData()).catch(() => undefined);
                       addToast({ title: `Downloaded Label PNG (${variant.sku})`, tone: 'success' });
                     }}
                   >
@@ -2350,13 +2541,10 @@ export const ProductCataloguePage: React.FC = () => {
                     onClick={() => {
                       const built = makeSvg();
                       triggerSvgLabelDownload(built.svg, variant.sku);
-                      addLabelHistory({
-                        sku: variant.sku,
-                        productName: product.name,
-                        action: 'SVG',
-                        template: 'standard',
-                        copies: 1,
-                      });
+                      void apiRequest('/catalog/labels/history', {
+                        method: 'POST',
+                        body: { productVariantId: variant.id, action: 'SVG', template: 'standard', copies: 1 },
+                      }).then(() => loadCatalogueData()).catch(() => undefined);
                       addToast({ title: `Downloaded Label SVG (${variant.sku})`, tone: 'success' });
                     }}
                   >
@@ -2369,13 +2557,10 @@ export const ProductCataloguePage: React.FC = () => {
                     onClick={() => {
                       const built = makeSvg();
                       printLabelSvgsViaIframe([built.svg], 2);
-                      addLabelHistory({
-                        sku: variant.sku,
-                        productName: product.name,
-                        action: 'Print',
-                        template: 'standard',
-                        copies: 1,
-                      });
+                      void apiRequest('/catalog/labels/history', {
+                        method: 'POST',
+                        body: { productVariantId: variant.id, action: 'Print', template: 'standard', copies: 1 },
+                      }).then(() => loadCatalogueData()).catch(() => undefined);
                     }}
                   >
                     <Printer className="w-3.5 h-3.5" /> Print

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Clock,
@@ -8,10 +8,12 @@ import {
   Phone,
   UserCheck,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { CRM_TODAY_DATE, deriveFollowUpStatus } from '@/data/crmOpsData';
-import { CrmActivityType, CustomerRecord } from '@/types/erp';
+import { type BackendUserPayload } from '@/services/rbacMapper';
+import { getTodayIsoDate } from '@/utils/gps';
+import { CrmActivityRecord, CrmActivityType, CustomerRecord } from '@/types/erp';
 import { ScheduleEventDrawer } from '@/components/crm/ScheduleEventDrawer';
 import {
   Button,
@@ -35,28 +37,173 @@ interface CustomerViewModalProps {
   customer: CustomerRecord | null;
   onClose: () => void;
   onEdit?: (customer: CustomerRecord) => void;
+  onUpdated?: () => void;
+}
+
+interface BackendCustomerDetailModalPayload {
+  noteEntries?: Array<{
+    id: string;
+    title: string;
+    description: string;
+    createdByName: string;
+    createdAt: string;
+  }>;
+  meetings?: Array<{
+    id: string;
+    title: string;
+    startAt: string;
+    status: string;
+    outcome: string | null;
+    ownerName: string;
+  }>;
+  callLogs?: Array<{
+    id: string;
+    contactPerson: string;
+    outcome: string;
+    remarks: string | null;
+    callDate: string;
+    employeeName: string;
+  }>;
+  followUps?: Array<{
+    id: string;
+    title: string;
+    description: string | null;
+    dueDate: string;
+    dueTime: string | null;
+    status: string;
+    completionNotes: string | null;
+    assignedEmployeeName: string;
+  }>;
+  fieldVisits?: Array<{
+    id: string;
+    purpose: string;
+    plannedDate: string;
+    plannedTime: string;
+    status: string;
+    outcome: string | null;
+    employeeName: string;
+  }>;
 }
 
 export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
   customer,
   onClose,
   onEdit,
+  onUpdated,
 }) => {
-  const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const reassignCustomerOwner = useAppStore((s) => s.reassignCustomerOwner);
-  const { tenant, can } = usePermissions();
+  const addToast = useAppStore((s) => s.addToast);
+  const { tenant, can, user } = usePermissions();
+
+  const [timelineItems, setTimelineItems] = useState<CrmActivityRecord[]>([]);
+  const [employees, setEmployees] = useState<
+    Array<{ id: string; name: string; roleLabel: string }>
+  >([]);
+  const [savingReassign, setSavingReassign] = useState(false);
 
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [reassignMode, setReassignMode] = useState(false);
   const [nextOwnerId, setNextOwnerId] = useState('');
 
-  const timelineItems = useMemo(() => {
-    if (!customer) return [];
-    return activities
-      .filter((a) => a.customerId === customer.id)
-      .sort((a, b) => (a.date < b.date ? 1 : -1));
-  }, [activities, customer]);
+  const loadCustomerDetails = useCallback(async (cust: CustomerRecord) => {
+    const [detail, userRes] = await Promise.all([
+      apiRequest<BackendCustomerDetailModalPayload>(`/customers/${cust.id}`).catch(() => null),
+      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+        items: [],
+      })),
+    ]);
+
+    const emps = (userRes.items ?? [])
+      .filter((u) => u.status === 'ACTIVE')
+      .map((u) => ({
+        id: u.id,
+        name: `${u.firstName} ${u.lastName}`.trim(),
+        roleLabel: u.roleLabel || u.designation || 'Staff',
+      }));
+    if (emps.length === 0 && user) {
+      emps.push({ id: user.id, name: user.name, roleLabel: user.roleLabel || 'Staff' });
+    }
+    setEmployees(emps);
+
+    if (!detail) {
+      setTimelineItems([]);
+      return;
+    }
+
+    const items: CrmActivityRecord[] = [
+      ...(detail.callLogs ?? []).map((c) => ({
+        id: `call-${c.id}`,
+        type: 'call' as const,
+        customerId: cust.id,
+        customerName: cust.businessName,
+        employeeId: '',
+        employeeName: c.employeeName,
+        title: `Call (${c.outcome}) — ${c.contactPerson}`,
+        description: c.remarks ?? '',
+        date: c.callDate,
+        timestamp: c.callDate,
+      })),
+      ...(detail.followUps ?? []).map((f) => ({
+        id: `fu-${f.id}`,
+        type: 'follow_up' as const,
+        customerId: cust.id,
+        customerName: cust.businessName,
+        employeeId: '',
+        employeeName: f.assignedEmployeeName,
+        title: f.title,
+        description: f.description ?? '',
+        date: f.dueDate,
+        time: f.dueTime ?? undefined,
+        timestamp: f.dueDate,
+        status: (f.status === 'COMPLETED' ? 'Completed' : 'Pending') as CrmActivityRecord['status'],
+        completionNotes: f.completionNotes ?? undefined,
+      })),
+      ...(detail.meetings ?? []).map((m) => ({
+        id: `mtg-${m.id}`,
+        type: 'meeting' as const,
+        customerId: cust.id,
+        customerName: cust.businessName,
+        employeeId: '',
+        employeeName: m.ownerName,
+        title: m.title,
+        description: m.outcome ?? '',
+        date: m.startAt.slice(0, 10),
+        time: m.startAt.slice(11, 16),
+        timestamp: m.startAt.slice(0, 10),
+      })),
+      ...(detail.fieldVisits ?? []).map((v) => ({
+        id: `vis-${v.id}`,
+        type: 'visit' as const,
+        customerId: cust.id,
+        customerName: cust.businessName,
+        employeeId: '',
+        employeeName: v.employeeName,
+        title: v.purpose,
+        description: v.outcome ?? v.status,
+        date: v.plannedDate,
+        time: v.plannedTime,
+        timestamp: v.plannedDate,
+      })),
+      ...(detail.noteEntries ?? []).map((n) => ({
+        id: `note-${n.id}`,
+        type: 'note' as const,
+        customerId: cust.id,
+        customerName: cust.businessName,
+        employeeId: '',
+        employeeName: n.createdByName,
+        title: n.title,
+        description: n.description,
+        date: n.createdAt.slice(0, 10),
+        timestamp: n.createdAt.slice(0, 10),
+      })),
+    ].sort((a, b) => (a.date < b.date ? 1 : -1));
+
+    setTimelineItems(items);
+  }, [user]);
+
+  useEffect(() => {
+    if (!customer) return;
+    loadCustomerDetails(customer);
+  }, [customer, loadCustomerDetails]);
 
   const branchName = useMemo(() => {
     if (!customer || !tenant) return 'Main Branch';
@@ -69,11 +216,27 @@ export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
     onClose();
   };
 
-  const handleConfirmReassign = (e: React.FormEvent) => {
+  const handleConfirmReassign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customer || !nextOwnerId) return;
-    reassignCustomerOwner(customer.id, nextOwnerId);
-    setReassignMode(false);
+    setSavingReassign(true);
+    try {
+      await apiRequest(`/customers/${customer.id}/reassign`, {
+        method: 'PATCH',
+        body: { assignedEmployeeId: nextOwnerId },
+      });
+      addToast({ title: 'Customer owner reassigned', tone: 'success' });
+      setReassignMode(false);
+      onUpdated?.();
+    } catch (err) {
+      addToast({
+        title: 'Reassignment failed',
+        description: err instanceof ApiError ? err.message : 'Unable to reassign owner.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingReassign(false);
+    }
   };
 
   return (
@@ -159,13 +322,11 @@ export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
                     aria-label="Select new owner"
                     className="flex-1 h-8 px-2.5 rounded-md border border-slate-200 bg-white text-xs"
                   >
-                    {employees
-                      .filter((emp) => emp.status === 'active')
-                      .map((emp) => (
-                        <option key={emp.id} value={emp.id}>
-                          {emp.name} ({emp.roleLabel})
-                        </option>
-                      ))}
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name} ({emp.roleLabel})
+                      </option>
+                    ))}
                   </select>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <Button
@@ -176,8 +337,8 @@ export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
                     >
                       Cancel
                     </Button>
-                    <Button type="submit" size="sm">
-                      Save Owner
+                    <Button type="submit" size="sm" disabled={savingReassign}>
+                      {savingReassign ? 'Saving...' : 'Save Owner'}
                     </Button>
                   </div>
                 </form>
@@ -273,7 +434,11 @@ export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
                     const meta = ACTIVITY_TYPE_META[act.type];
                     const fuStatus =
                       act.type === 'follow_up'
-                        ? deriveFollowUpStatus(act, CRM_TODAY_DATE)
+                        ? act.status === 'Completed'
+                          ? 'Completed'
+                          : act.date < getTodayIsoDate()
+                          ? 'Overdue'
+                          : 'Pending'
                         : null;
                     return (
                       <div

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Check,
@@ -11,11 +11,32 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { CRM_TODAY_DATE } from '@/data/crmOpsData';
-import { EmployeeRecord, RoleCategory, TeamRecord } from '@/types/erp';
+import {
+  EmployeeRecord,
+  OrgStore,
+  RoleCategory,
+  RoleTemplate,
+  TeamRecord,
+  TenantBranch,
+} from '@/types/erp';
 import { buildEmptyProfile, clampProfileToCeiling } from '@/services/permissions';
+import {
+  type BackendBranchPayload,
+  type BackendRolePayload,
+  type BackendStorePayload,
+  type BackendTeamPayload,
+  type BackendUserPayload,
+  backendBranchToTenantBranch,
+  backendRoleToRoleTemplate,
+  backendStoreToOrgStore,
+  backendTeamToTeamRecord,
+  backendUserToEmployeeRecord,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
 import {
   Button,
   Card,
@@ -44,18 +65,62 @@ export const EmployeesPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const teams = useAppStore((s) => s.tenantTeams[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const roleTemplates = useAppStore((s) => s.tenantRoleTemplates[s.activeTenantId] ?? []);
-
-  const upsertEmployee = useAppStore((s) => s.upsertEmployee);
-  const upsertTeam = useAppStore((s) => s.upsertTeam);
-  const deleteTeam = useAppStore((s) => s.deleteTeam);
-  const toggleEmployeeStatus = useAppStore((s) => s.toggleEmployeeStatus);
-  const resendEmployeeInvitation = useAppStore((s) => s.resendEmployeeInvitation);
+  const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, hasCapability, canManageRole } = usePermissions();
+  const canViewEmployees = can('employees', 'view');
+
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [branches, setBranches] = useState<TenantBranch[]>(tenant?.branches ?? []);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [roleTemplates, setRoleTemplates] = useState<RoleTemplate[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [savingEmp, setSavingEmp] = useState(false);
+  const [savingTeam, setSavingTeam] = useState(false);
+
+  const loadDirectoryData = useCallback(async () => {
+    if (!canViewEmployees) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [usersRes, teamsRes, rolesRes, branchesRes, storesRes] = await Promise.all([
+        apiRequest<BackendUserPayload[]>('/users'),
+        apiRequest<BackendTeamPayload[]>('/teams').catch(() => []),
+        apiRequest<BackendRolePayload[]>('/roles').catch(() => []),
+        apiRequest<BackendBranchPayload[]>('/branches').catch(() => []),
+        apiRequest<BackendStorePayload[]>('/stores').catch(() => []),
+      ]);
+
+      const roleMap = new Map<string, BackendRolePayload>();
+      for (const r of rolesRes ?? []) {
+        roleMap.set(r.id, r);
+        roleMap.set(r.code, r);
+      }
+
+      setRoleTemplates((rolesRes ?? []).map(backendRoleToRoleTemplate));
+      setEmployees((usersRes ?? []).map((u) => backendUserToEmployeeRecord(u, roleMap)));
+      setTeams((teamsRes ?? []).map(backendTeamToTeamRecord));
+      if (Array.isArray(branchesRes) && branchesRes.length > 0) {
+        setBranches(branchesRes.map(backendBranchToTenantBranch));
+      }
+      setStores((storesRes ?? []).map(backendStoreToOrgStore));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load employee directory',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewEmployees, addToast]);
+
+  useEffect(() => {
+    loadDirectoryData();
+  }, [loadDirectoryData, activeTenantId]);
 
   const activeTab: 'employees' | 'teams' =
     searchParams.get('tab') === 'teams' ? 'teams' : 'employees';
@@ -169,7 +234,7 @@ export const EmployeesPage: React.FC = () => {
 
   if (!user || !tenant) return null;
 
-  if (!can('employees', 'view')) {
+  if (!canViewEmployees) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -221,7 +286,7 @@ export const EmployeesPage: React.FC = () => {
       name: '',
       description: '',
       leadId: '',
-      branchId: tenant.branches[0]?.id ?? '',
+      branchId: branches[0]?.id ?? '',
       memberIds: [],
     });
     setTeamDrawerOpen(true);
@@ -235,13 +300,13 @@ export const EmployeesPage: React.FC = () => {
       name: team.name,
       description: team.description ?? '',
       leadId: team.leadId ?? '',
-      branchId: team.branchId ?? tenant.branches[0]?.id ?? '',
+      branchId: team.branchId ?? branches[0]?.id ?? '',
       memberIds: [...team.memberIds],
     });
     setTeamDrawerOpen(true);
   };
 
-  const handleSaveTeam = (e: React.FormEvent) => {
+  const handleSaveTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!teamForm.name.trim()) {
       setTeamError('Team name is required.');
@@ -251,27 +316,44 @@ export const EmployeesPage: React.FC = () => {
       setTeamError('Select at least one team member.');
       return;
     }
-    const lead = employees.find((x) => x.id === teamForm.leadId);
-    const res = upsertTeam(
-      {
-        id: editingTeam?.id ?? `${activeTenantId}-team-${Date.now().toString(36)}`,
+    setSavingTeam(true);
+    setTeamError(null);
+    try {
+      const body = {
         name: teamForm.name.trim(),
-        description: teamForm.description.trim() || undefined,
-        leadId: lead?.id,
-        leadName: lead?.name,
+        description: teamForm.description.trim() || null,
+        leadId: teamForm.leadId || null,
+        branchId: teamForm.branchId || null,
         memberIds: teamForm.memberIds,
-        branchId: teamForm.branchId || undefined,
-        createdBy: editingTeam?.createdBy ?? user.name,
-        createdAt: editingTeam?.createdAt ?? '',
-        status: 'Active',
-      },
-      !editingTeam
-    );
-    if (!res.ok) {
-      setTeamError(res.error ?? 'Could not save team.');
-      return;
+      };
+      if (editingTeam) {
+        await apiRequest(`/teams/${editingTeam.id}`, { method: 'PATCH', body });
+        addToast({ title: `Team "${body.name}" updated`, tone: 'success' });
+      } else {
+        await apiRequest('/teams', { method: 'POST', body });
+        addToast({ title: `Team "${body.name}" created`, tone: 'success' });
+      }
+      setTeamDrawerOpen(false);
+      await loadDirectoryData();
+    } catch (err) {
+      setTeamError(err instanceof ApiError ? err.message : 'Could not save team.');
+    } finally {
+      setSavingTeam(false);
     }
-    setTeamDrawerOpen(false);
+  };
+
+  const handleDeleteTeam = async (team: TeamRecord) => {
+    try {
+      await apiRequest(`/teams/${team.id}`, { method: 'DELETE' });
+      addToast({ title: `Removed team "${team.name}"`, tone: 'warning' });
+      await loadDirectoryData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to delete team',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
   };
 
   const canModifyTargetUser = (target: EmployeeRecord): boolean => {
@@ -283,14 +365,14 @@ export const EmployeesPage: React.FC = () => {
 
   const availableBranches = (() => {
     if (user.roleCategory === 'company_super_admin' || user.roleCategory === 'company_admin') {
-      return tenant.branches;
+      return branches;
     }
     const allowedIds = user.delegationCeiling?.allowedBranchIds;
     if (allowedIds && !allowedIds.includes('*')) {
-      const restricted = tenant.branches.filter((b) => allowedIds.includes(b.id));
+      const restricted = branches.filter((b) => allowedIds.includes(b.id));
       if (restricted.length > 0) return restricted;
     }
-    return tenant.branches;
+    return branches;
   })();
 
   const eligibleManagers = employees.filter(
@@ -305,8 +387,7 @@ export const EmployeesPage: React.FC = () => {
       : employees.filter((e) => e.status === 'active' && e.id !== draft?.id);
 
   const openCreateForm = () => {
-    const defaultBranch = availableBranches[0] ?? tenant.branches[0];
-    const seq = employees.length + 101;
+    const defaultBranch = availableBranches[0] ?? branches[0];
     const defaultMgr = managerOptions[0];
 
     setFormMode('create');
@@ -318,10 +399,10 @@ export const EmployeesPage: React.FC = () => {
     setShowConfirmPassword(false);
     setFormError(null);
     setDraft({
-      id: `${activeTenantId}-emp-${Date.now().toString(36)}`,
+      id: '',
       tenantId: activeTenantId,
       environment: 'tenant',
-      employeeCode: `${tenant.id.toUpperCase().slice(0, 3)}-${seq}`,
+      employeeCode: 'Auto-generated',
       name: '',
       email: '',
       username: '',
@@ -338,7 +419,7 @@ export const EmployeesPage: React.FC = () => {
       reportingManagerName: defaultMgr?.name ?? '',
       joiningDate: CRM_TODAY_DATE,
       employmentStatus: 'Permanent',
-      invitationStatus: 'Pending Invite',
+      invitationStatus: 'Accepted',
       roleCategory: 'field_sales_executive',
       roleLabel: '',
       assignedRoles: [],
@@ -353,7 +434,8 @@ export const EmployeesPage: React.FC = () => {
     const matchedTpl =
       roleTemplates.find(
         (t) => t.category === emp.roleCategory && t.name === emp.roleLabel
-      ) ?? roleTemplates.find((t) => t.category === emp.roleCategory);
+      ) ?? roleTemplates.find((t) => t.name === emp.roleLabel)
+        ?? roleTemplates.find((t) => t.category === emp.roleCategory);
 
     setViewEmpId(null);
     setFormMode('edit');
@@ -401,12 +483,12 @@ export const EmployeesPage: React.FC = () => {
     });
   };
 
-  const handleSaveForm = (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft) return;
 
     const trimmedName = draft.name.trim();
-    const trimmedPhone = draft.phone.trim();
+    const phoneDigits = to10DigitPhone(draft.phone);
     const trimmedEmail = draft.email.trim();
     const trimmedDesignation = draft.designation.trim();
 
@@ -414,22 +496,11 @@ export const EmployeesPage: React.FC = () => {
       setFormError('Full Name is required.');
       return;
     }
-    if (!trimmedPhone) {
-      setFormError('Mobile Number is required.');
-      return;
-    }
-    const phoneDigits = trimmedPhone.startsWith('+91')
-      ? trimmedPhone.slice(3).replace(/\s+/g, '')
-      : '';
     if (!/^\d{10}$/.test(phoneDigits)) {
-      setFormError('Mobile Number must start with +91 followed by a 10-digit number.');
+      setFormError('Mobile Number must include a valid 10-digit number.');
       return;
     }
-    if (!trimmedEmail) {
-      setFormError('Work Email is required for employee login.');
-      return;
-    }
-    if (!/\S+@\S+\.\S+/.test(trimmedEmail)) {
+    if (!trimmedEmail || !/\S+@\S+\.\S+/.test(trimmedEmail)) {
       setFormError('Enter a valid Work Email address.');
       return;
     }
@@ -452,6 +523,10 @@ export const EmployeesPage: React.FC = () => {
         setFormError('Password must include at least one number.');
         return;
       }
+      if (!/[^A-Za-z0-9]/.test(empPassword)) {
+        setFormError('Password must include at least one special character.');
+        return;
+      }
       if (empPassword !== empConfirmPassword) {
         setFormError('Passwords do not match.');
         return;
@@ -471,47 +546,104 @@ export const EmployeesPage: React.FC = () => {
     }
 
     setFormError(null);
+    setSavingEmp(true);
 
-    const derivedUsername = trimmedEmail
-      ? trimmedEmail.split('@')[0].toLowerCase()
-      : trimmedName.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
+    try {
+      let savedId = draft.id;
+      if (formMode === 'create') {
+        const created = await apiRequest<BackendUserPayload>('/users', {
+          method: 'POST',
+          body: {
+            fullName: trimmedName,
+            email: trimmedEmail,
+            phone: phoneDigits,
+            password: empPassword,
+            designation: trimmedDesignation || draft.roleLabel,
+            branchId: draft.branchId || null,
+            storeId: draft.storeId || null,
+            reportingManagerId: draft.reportingManagerId || null,
+            status: draft.status === 'active' ? 'ACTIVE' : 'INACTIVE',
+            roleId: selectedRoleId,
+          },
+        });
+        savedId = created.id;
+        addToast({
+          title: `Employee "${created.fullName}" created`,
+          description: `${created.employeeCode} is ready to sign in.`,
+          tone: 'success',
+        });
+      } else {
+        await apiRequest(`/users/${draft.id}`, {
+          method: 'PATCH',
+          body: {
+            fullName: trimmedName,
+            phone: phoneDigits,
+            designation: trimmedDesignation || draft.roleLabel,
+            branchId: draft.branchId || null,
+            storeId: draft.storeId || null,
+            reportingManagerId: draft.reportingManagerId || null,
+            status: draft.status === 'active' ? 'ACTIVE' : 'INACTIVE',
+            ...(selectedRoleId ? { roleId: selectedRoleId } : {}),
+            ...(empPassword ? { password: empPassword } : {}),
+          },
+        });
+        addToast({ title: `Updated ${trimmedName}`, tone: 'success' });
+      }
 
-    const initials = trimmedName
-      .split(/\s+/)
-      .filter(Boolean)
-      .map((p) => p[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase();
+      setFormOpen(false);
+      await loadDirectoryData();
+      if (returnToViewAfterSave && savedId) {
+        setReturnToViewAfterSave(false);
+        setViewEmpId(savedId);
+      }
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Failed to save employee.');
+    } finally {
+      setSavingEmp(false);
+    }
+  };
 
-    const branchObj = tenant.branches.find((b) => b.id === draft.branchId);
-    const storeObj = stores.find((s) => s.id === draft.storeId && s.branchId === draft.branchId);
-    const mgrObj = employees.find((m) => m.id === draft.reportingManagerId);
-    const savedId = draft.id;
+  const handleToggleEmployeeStatus = async (emp: EmployeeRecord) => {
+    try {
+      const nextStatus = emp.status === 'active' ? 'INACTIVE' : 'ACTIVE';
+      await apiRequest(`/users/${emp.id}/status`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+      addToast({
+        title: `${emp.name} ${nextStatus === 'ACTIVE' ? 'activated' : 'deactivated'}`,
+        tone: nextStatus === 'ACTIVE' ? 'success' : 'warning',
+      });
+      setStatusTarget(null);
+      await loadDirectoryData();
+    } catch (err) {
+      addToast({
+        title: 'Status update failed',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  };
 
-    upsertEmployee(
-      {
-        ...draft,
-        name: trimmedName,
-        phone: trimmedPhone,
-        email: trimmedEmail,
-        username: derivedUsername,
-        designation: trimmedDesignation || draft.roleLabel,
-        avatarInitials: initials || 'NE',
-        branchName: branchObj?.name ?? draft.branchName,
-        storeId: storeObj?.id,
-        storeName: storeObj?.name,
-        reportingManagerId: mgrObj?.id,
-        reportingManagerName: mgrObj?.name,
-        password: empPassword ? empPassword : draft.password,
-        invitationStatus: 'Accepted',
-      },
-      formMode === 'create'
-    );
-    setFormOpen(false);
-    if (returnToViewAfterSave) {
-      setReturnToViewAfterSave(false);
-      setViewEmpId(savedId);
+  const handleResendInvite = async (emp: EmployeeRecord) => {
+    setResendingId(emp.id);
+    try {
+      await apiRequest(`/users/${emp.id}/resend-invite`, { method: 'POST' });
+      addToast({
+        title: 'Login invitation sent',
+        description: `Activation invite sent to ${emp.email}.`,
+        tone: 'success',
+      });
+      setResendTarget(null);
+      await loadDirectoryData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to send invitation',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setResendingId(null);
     }
   };
 
@@ -643,7 +775,11 @@ export const EmployeesPage: React.FC = () => {
 
       {/* Employees Table */}
       <Card className="overflow-hidden">
-        {paged.length === 0 ? (
+        {loading ? (
+          <CardContent className="p-8 text-center text-sm text-slate-500">
+            Loading employees and access roster...
+          </CardContent>
+        ) : paged.length === 0 ? (
           <CardContent className="p-6">
             <EmptyState
               icon={<Users className="w-6 h-6" />}
@@ -788,7 +924,7 @@ export const EmployeesPage: React.FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {teams.map((tm) => {
                     const branchName =
-                      tenant.branches.find((b) => b.id === tm.branchId)?.name ?? 'All Branches';
+                      branches.find((b) => b.id === tm.branchId)?.name ?? 'All Branches';
                     const memberNames = tm.memberIds
                       .map((id) => employees.find((e) => e.id === id)?.name)
                       .filter(Boolean);
@@ -825,7 +961,7 @@ export const EmployeesPage: React.FC = () => {
                                 type="button"
                                 size="sm"
                                 variant="ghost"
-                                onClick={() => deleteTeam(tm.id)}
+                                onClick={() => handleDeleteTeam(tm)}
                                 title="Remove team"
                               >
                                 <Trash2 className="w-3.5 h-3.5 text-rose-600" />
@@ -895,7 +1031,7 @@ export const EmployeesPage: React.FC = () => {
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
               >
                 <option value="">All Branches</option>
-                {tenant.branches.map((b) => (
+                {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -966,7 +1102,9 @@ export const EmployeesPage: React.FC = () => {
           </div>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">{editingTeam ? 'Save Team' : 'Create Team'}</Button>
+            <Button type="submit" disabled={savingTeam}>
+              {savingTeam ? 'Saving...' : editingTeam ? 'Save Team' : 'Create Team'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>
@@ -1157,9 +1295,9 @@ export const EmployeesPage: React.FC = () => {
             <Button type="button" variant="outline" onClick={requestClose}>
               Cancel
             </Button>
-            <Button type="submit" form="employee-editor-form">
+            <Button type="submit" form="employee-editor-form" disabled={savingEmp}>
               <Check className="w-3.5 h-3.5" />
-              {formMode === 'create' ? 'Create Employee' : 'Save Changes'}
+              {savingEmp ? 'Saving...' : formMode === 'create' ? 'Create Employee' : 'Save Changes'}
             </Button>
           </>
         )}
@@ -1433,11 +1571,12 @@ export const EmployeesPage: React.FC = () => {
               </div>
               {(formMode === 'create' || empPassword.length > 0 || empConfirmPassword.length > 0) && (
                 <div className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/80 grid grid-cols-2 gap-1.5 text-[11.5px]">
-                  {[
+                    {[
                     { ok: empPassword.length >= 8, label: 'At least 8 characters' },
                     { ok: /[A-Z]/.test(empPassword), label: '1 uppercase letter' },
                     { ok: /[a-z]/.test(empPassword), label: '1 lowercase letter' },
                     { ok: /[0-9]/.test(empPassword), label: '1 number' },
+                    { ok: /[^A-Za-z0-9]/.test(empPassword), label: '1 special character' },
                     {
                       ok: empPassword.length > 0 && empPassword === empConfirmPassword,
                       label: 'Passwords match',
@@ -1470,7 +1609,7 @@ export const EmployeesPage: React.FC = () => {
       <ConfirmDialog
         open={Boolean(statusTarget)}
         onClose={() => setStatusTarget(null)}
-        onConfirm={() => statusTarget && toggleEmployeeStatus(statusTarget.id)}
+        onConfirm={() => statusTarget && handleToggleEmployeeStatus(statusTarget)}
         title={
           statusTarget?.status === 'active'
             ? `Deactivate ${statusTarget.name}?`
@@ -1490,12 +1629,7 @@ export const EmployeesPage: React.FC = () => {
         onClose={() => setResendTarget(null)}
         onConfirm={() => {
           if (!resendTarget || resendingId) return;
-          const targetId = resendTarget.id;
-          setResendingId(targetId);
-          resendEmployeeInvitation(targetId);
-          window.setTimeout(() => {
-            setResendingId((curr) => (curr === targetId ? null : curr));
-          }, 500);
+          void handleResendInvite(resendTarget);
         }}
         title="Resend login invitation to this employee?"
         description={`This will send a fresh onboarding setup link to ${resendTarget?.name} (${resendTarget?.email || resendTarget?.username}) and update the invitation status to Pending Invite.`}

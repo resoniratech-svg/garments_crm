@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Lock } from 'lucide-react';
+import { BarChart3, Lock, TrendingUp } from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -16,6 +16,16 @@ import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { computeAvailableStock } from '@/data/inventoryData';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendStockBalancePayload,
+  backendBalanceToFrontend,
+} from '@/services/catalogInventoryMapper';
+import {
+  BackendWarehousePayload,
+  backendWarehouseToOrgWarehouse,
+} from '@/services/rbacMapper';
+import type { OrgWarehouse, StockBalanceRecord } from '@/types/erp';
 import {
   Button,
   Card,
@@ -28,21 +38,89 @@ import {
   StatusPill,
 } from '@/components/ui/primitives';
 
+interface BackendAnalyticsPayload {
+  kpis: {
+    confirmedOrdersValue: number;
+    collectedPaymentsValue: number;
+    callsLogged: number;
+    totalVisits: number;
+    completedVisits: number;
+    delayedVisits: number;
+  };
+  leaderboard: Array<{
+    userId: string;
+    employeeName: string;
+    ordersCount: number;
+    ordersValue: number;
+  }>;
+  charts: {
+    dailyRevenueTrend: Array<{ date: string; amount: number }>;
+    quotationsByStatus: Array<{ status: string; count: number; amount: number }>;
+    leadsFunnel: Array<{ status: string; count: number }>;
+    activeTargets: Array<{ id: string; name: string; periodType: string; targetAmount: number }>;
+  };
+}
+
 export const AnalyticsPage: React.FC = () => {
   const navigate = useNavigate();
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const datasets = useAppStore((s) => s.tenantDatasets[s.activeTenantId]);
-  const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const tasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
-  const calls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
-  const visits = useAppStore((s) => s.tenantVisits[s.activeTenantId] ?? []);
-
+  const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, canSeeSensitive, hasCapability } = usePermissions();
+  const canViewAnalytics = can('analytics', 'view');
+
+  const [analytics, setAnalytics] = useState<BackendAnalyticsPayload | null>(null);
+  const [balances, setBalances] = useState<StockBalanceRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [tasksCount, setTasksCount] = useState(0);
+  const [staffCount, setStaffCount] = useState(0);
+
+  const loadAnalytics = useCallback(async () => {
+    if (!canViewAnalytics) return;
+    try {
+      const [aRes, bRes, wRes, tRes, uRes] = await Promise.allSettled([
+        apiRequest<BackendAnalyticsPayload>('/reports/analytics'),
+        can('inventory', 'view')
+          ? apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100')
+          : Promise.resolve({ items: [] }),
+        can('inventory', 'view')
+          ? apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100')
+          : Promise.resolve({ items: [] }),
+        can('tasks', 'view')
+          ? apiRequest<{ pagination?: { total: number }; items?: unknown[] }>('/tasks?pageSize=1')
+          : Promise.resolve<{ pagination?: { total: number }; items?: unknown[] }>({ pagination: { total: 0 }, items: [] }),
+        can('employees', 'view')
+          ? apiRequest<{ pagination?: { total: number }; items?: unknown[] }>('/users?pageSize=1')
+          : Promise.resolve<{ pagination?: { total: number }; items?: unknown[] }>({ pagination: { total: 0 }, items: [] }),
+      ]);
+
+      if (aRes.status === 'fulfilled') setAnalytics(aRes.value);
+      if (bRes.status === 'fulfilled') {
+        setBalances((bRes.value.items ?? []).map(backendBalanceToFrontend));
+      }
+      if (wRes.status === 'fulfilled') {
+        setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+      }
+      if (tRes.status === 'fulfilled') {
+        setTasksCount(tRes.value.pagination?.total ?? tRes.value.items?.length ?? 0);
+      }
+      if (uRes.status === 'fulfilled') {
+        setStaffCount(uRes.value.pagination?.total ?? uRes.value.items?.length ?? 0);
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load analytics',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewAnalytics, can, addToast]);
+
+  useEffect(() => {
+    void loadAnalytics();
+  }, [loadAnalytics]);
 
   if (!tenant || !user) return null;
 
-  if (!can('analytics', 'view')) {
+  if (!canViewAnalytics) {
     return (
       <div className="space-y-6">
         <PageHeader breadcrumbs={[{ label: tenant.name }, { label: 'Analytics' }]} title="Analytics" badge={<StatusPill tone="locked">Unauthorized</StatusPill>} />
@@ -57,11 +135,21 @@ export const AnalyticsPage: React.FC = () => {
     canSeeSensitive('revenue') &&
     (hasCapability('viewSalesReports') || role === 'company_super_admin' || role === 'sales_manager');
 
+  const trendData = (analytics?.charts.dailyRevenueTrend ?? []).map((p) => ({
+    period: p.date,
+    revenue: p.amount,
+  }));
+
+  const targetChartData = (analytics?.charts.activeTargets ?? []).map((t) => ({
+    name: t.name.slice(0, 14),
+    targetAmount: t.targetAmount,
+  }));
+
   const activityData = [
-    { metric: 'Tasks', count: tasks.length },
-    { metric: 'Calls', count: calls.length },
-    { metric: 'Visits', count: visits.length },
-    { metric: 'Active Staff', count: datasets?.kpis.activeEmployees ?? 0 },
+    { metric: 'Tasks', count: tasksCount },
+    { metric: 'Calls', count: analytics?.kpis.callsLogged ?? 0 },
+    { metric: 'Visits', count: analytics?.kpis.totalVisits ?? 0 },
+    { metric: 'Active Staff', count: staffCount },
   ];
 
   const warehouseStockData = warehouses.map((w) => {
@@ -79,52 +167,66 @@ export const AnalyticsPage: React.FC = () => {
         breadcrumbs={[{ label: tenant.name, to: '/dashboard' }, { label: 'Insights' }, { label: 'Analytics' }]}
         title="Workspace Analytics"
         description={`Interactive trends and comparative insights for ${tenant.name} (strictly scoped by role).`}
-        badge={<StatusPill tone="accent" hideIcon>{activeTenantId.toUpperCase()}</StatusPill>}
+        badge={<StatusPill tone="accent" hideIcon>{tenant.code}</StatusPill>}
         onNavigate={(to) => navigate(to)}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {showSalesCharts && datasets && (
+        {showSalesCharts && (
           <>
             <Card className="lg:col-span-7">
               <CardHeader>
                 <div>
-                  <CardTitle>Revenue vs Collections ({tenant.currency})</CardTitle>
-                  <CardDescription>6-month comparative trajectory</CardDescription>
+                  <CardTitle>Confirmed Revenue Trend ({tenant.currency})</CardTitle>
+                  <CardDescription>Daily confirmed sales order trajectory</CardDescription>
                 </div>
               </CardHeader>
               <CardContent className="h-72">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={datasets.salesTrend} margin={{ top: 10, right: 12, left: 4, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                    <XAxis dataKey="period" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                    <Tooltip formatter={(v: number) => fmt(v)} />
-                    <Area type="monotone" dataKey="revenue" name="Revenue" stroke={tenant.theme.accent} fill={tenant.theme.accentSoft} strokeWidth={2} />
-                    <Area type="monotone" dataKey="collections" name="Collections" stroke="#10B981" fill="transparent" strokeWidth={2} />
-                  </AreaChart>
-                </ResponsiveContainer>
+                {trendData.length === 0 ? (
+                  <EmptyState
+                    icon={<TrendingUp className="w-5 h-5" />}
+                    title="No revenue data in period"
+                    description="Confirm sales orders to populate revenue trend."
+                  />
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={trendData} margin={{ top: 10, right: 12, left: 4, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                      <XAxis dataKey="period" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                      <Tooltip formatter={(v: number) => fmt(v)} />
+                      <Area type="monotone" dataKey="revenue" name="Revenue" stroke={tenant.theme.accent} fill={tenant.theme.accentSoft} strokeWidth={2} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
               </CardContent>
             </Card>
 
             <Card className="lg:col-span-5">
               <CardHeader>
                 <div>
-                  <CardTitle>Branch Revenue vs Target</CardTitle>
-                  <CardDescription>Monthly performance per branch</CardDescription>
+                  <CardTitle>Active Sales Targets</CardTitle>
+                  <CardDescription>Configured revenue quotas across teams and stores</CardDescription>
                 </div>
               </CardHeader>
               <CardContent className="h-72">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={tenant.branches} margin={{ top: 10, right: 12, left: 4, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                    <XAxis dataKey="code" tick={{ fontSize: 12, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                    <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
-                    <Tooltip formatter={(v: number) => fmt(v)} />
-                    <Bar dataKey="revenueMonthly" name="Achieved" fill={tenant.theme.accent} radius={[6, 6, 0, 0]} />
-                    <Bar dataKey="targetMonthly" name="Target" fill="#CBD5E1" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+                {targetChartData.length === 0 ? (
+                  <EmptyState
+                    icon={<BarChart3 className="w-5 h-5" />}
+                    title="No active targets"
+                    description="Assign sales targets to visualize quotas."
+                  />
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={targetChartData} margin={{ top: 10, right: 12, left: 4, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                      <YAxis tick={{ fontSize: 11, fill: '#64748B' }} axisLine={false} tickLine={false} />
+                      <Tooltip formatter={(v: number) => fmt(v)} />
+                      <Bar dataKey="targetAmount" name="Target" fill={tenant.theme.accent} radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
               </CardContent>
             </Card>
           </>

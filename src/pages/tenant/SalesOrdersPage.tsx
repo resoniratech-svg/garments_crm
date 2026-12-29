@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -17,7 +17,35 @@ import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { getTenantTodayDate } from '@/utils/date';
-import { CommercialLineItem, SalesOrderRecord, SalesOrderStatus } from '@/types/erp';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendSalesOrderPayload,
+  backendSalesOrderToFrontend,
+} from '@/services/salesBillingMapper';
+import { BackendCustomerPayload, backendCustomerToFrontend } from '@/services/crmMapper';
+import {
+  BackendProductPayload,
+  backendProductToFrontend,
+  BackendStockBalancePayload,
+  backendBalanceToFrontend,
+  resolveLocationIds,
+} from '@/services/catalogInventoryMapper';
+import {
+  BackendStorePayload,
+  backendStoreToOrgStore,
+  BackendWarehousePayload,
+  backendWarehouseToOrgWarehouse,
+} from '@/services/rbacMapper';
+import {
+  CommercialLineItem,
+  CustomerRecord,
+  OrgStore,
+  OrgWarehouse,
+  ProductRecord,
+  SalesOrderRecord,
+  SalesOrderStatus,
+  StockBalanceRecord,
+} from '@/types/erp';
 import { LineItemsEditor } from '@/components/sales/LineItemsEditor';
 import { computeAvailableStock } from '@/data/inventoryData';
 import {
@@ -35,21 +63,18 @@ import {
 
 export const SalesOrdersPage: React.FC = () => {
   const navigate = useNavigate();
-  const orders = useAppStore((s) => s.tenantSalesOrders[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-
-  const createDirectOrder = useAppStore((s) => s.createDirectOrder);
-  const confirmSalesOrder = useAppStore((s) => s.confirmSalesOrder);
-  const cancelSalesOrder = useAppStore((s) => s.cancelSalesOrder);
-  const deleteSalesOrder = useAppStore((s) => s.deleteSalesOrder);
-  const createInvoice = useAppStore((s) => s.createInvoice);
   const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, hasCapability, scopeOf, directReportIds } = usePermissions();
+  const canViewOrders = can('sales_orders', 'view');
+
+  const [orders, setOrders] = useState<SalesOrderRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [balances, setBalances] = useState<StockBalanceRecord[]>([]);
+  const [submitting, setSubmitting] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<'all' | SalesOrderStatus>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -168,34 +193,164 @@ export const SalesOrdersPage: React.FC = () => {
     setFormError(null);
   };
 
-  const handleCreateDirect = (e: React.FormEvent) => {
+  const loadData = useCallback(async () => {
+    if (!canViewOrders) return;
+    try {
+      const [oRes, cRes, pRes, wRes, sRes, bRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendSalesOrderPayload[] }>('/sales-orders?pageSize=100'),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
+        apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100'),
+        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100'),
+      ]);
+      if (oRes.status === 'fulfilled') {
+        setOrders((oRes.value.items ?? []).map(backendSalesOrderToFrontend));
+      }
+      if (cRes.status === 'fulfilled') {
+        setCustomers((cRes.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));
+      }
+      if (pRes.status === 'fulfilled') {
+        setProducts((pRes.value.items ?? []).map((p: BackendProductPayload) => backendProductToFrontend(p)));
+      }
+      if (wRes.status === 'fulfilled') {
+        setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+      }
+      if (sRes.status === 'fulfilled') {
+        setStores((sRes.value.items ?? []).map(backendStoreToOrgStore));
+      }
+      if (bRes.status === 'fulfilled') {
+        setBalances((bRes.value.items ?? []).map(backendBalanceToFrontend));
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load sales orders',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewOrders, addToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleCreateDirect = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!custId) {
+      setFormError('Select a customer before creating the order.');
+      return;
+    }
     if (lines.length === 0) {
       setFormError('Add at least one product line item before creating the order.');
       return;
     }
     setFormError(null);
-    createDirectOrder({
-      customerId: custId,
-      customerAddress: custAddress,
-      warehouseId: whId,
-      lines,
-      paymentTerms,
-      deliveryDate,
-      submitForApproval,
-      initialStatus,
-    });
-    setDirectOpen(false);
+    setSubmitting(true);
+    try {
+      const loc = resolveLocationIds(whId, warehouses, stores);
+      const mappedLines = lines.map((l) => {
+        const gross = Math.round((l.quantity * l.unitPrice + Number.EPSILON) * 100) / 100;
+        const discAmt =
+          Math.round(((gross * (l.discountPct || 0)) / 100 + Number.EPSILON) * 100) / 100;
+        const taxAmt =
+          Math.round((((gross - discAmt) * (l.taxPct || 0)) / 100 + Number.EPSILON) * 100) / 100;
+        return {
+          productId: l.productId,
+          productVariantId: l.variantId,
+          description: l.productName,
+          orderedQuantity: l.quantity,
+          unitPrice: l.unitPrice,
+          discountAmount: discAmt,
+          taxAmount: taxAmt,
+        };
+      });
+      await apiRequest<BackendSalesOrderPayload>('/sales-orders', {
+        method: 'POST',
+        body: {
+          customerId: custId,
+          warehouseId: loc.warehouseId,
+          storeId: loc.storeId,
+          expectedDeliveryDate: deliveryDate || undefined,
+          paymentTerms: paymentTerms.trim() || undefined,
+          confirmImmediately: !submitForApproval && initialStatus === 'Confirmed',
+          lines: mappedLines,
+        },
+      });
+      addToast({ title: 'Sales order created', tone: 'success' });
+      setDirectOpen(false);
+      await loadData();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to create sales order.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleConfirm = (orderId: string) => {
+  const handleConfirm = async (order: SalesOrderRecord) => {
     setReservationError(null);
-    const res = confirmSalesOrder(orderId);
-    if (!res.ok) {
-      setReservationError(res.error ?? 'Insufficient available stock to confirm order.');
+    try {
+      if (order.status === 'Pending Approval') {
+        await apiRequest(`/sales-orders/${order.id}/review`, {
+          method: 'POST',
+          body: { decision: 'APPROVED' },
+        });
+      } else {
+        await apiRequest(`/sales-orders/${order.id}/confirm`, {
+          method: 'POST',
+        });
+      }
+      addToast({
+        title: `${order.orderNumber} confirmed`,
+        description: 'Inventory reserved for fulfilment.',
+        tone: 'success',
+      });
+      await loadData();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Insufficient available stock to confirm order.';
+      setReservationError(msg);
       addToast({
         title: 'Stock reservation blocked',
-        description: res.error,
+        description: msg,
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleCancelOrder = async (orderId: string) => {
+    try {
+      await apiRequest(`/sales-orders/${orderId}/cancel`, {
+        method: 'POST',
+        body: { reason: 'Cancelled from Sales Orders view' },
+      });
+      addToast({ title: 'Sales order cancelled', tone: 'info' });
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Cancel failed',
+        description: err instanceof Error ? err.message : 'Unable to cancel sales order',
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleCreateInvoice = async (o: SalesOrderRecord) => {
+    try {
+      await apiRequest('/invoices', {
+        method: 'POST',
+        body: {
+          salesOrderId: o.id,
+          dueDate: computeDueDateFromTerms(o.paymentTerms),
+          paymentTerms: o.paymentTerms,
+        },
+      });
+      addToast({ title: `Invoice created for ${o.orderNumber}`, tone: 'success' });
+      navigate('/invoices');
+    } catch (err) {
+      addToast({
+        title: 'Invoice generation failed',
+        description: err instanceof Error ? err.message : 'Unable to create invoice',
         tone: 'error',
       });
     }
@@ -359,12 +514,15 @@ export const SalesOrdersPage: React.FC = () => {
                         >
                           <Eye className="w-4 h-4" />
                         </button>
-                        {(can('sales_orders', 'edit') || canCreate) && (
+                        {(can('sales_orders', 'edit') || canCreate) &&
+                          (o.status === 'Draft' ||
+                            o.status === 'Pending Approval' ||
+                            o.status === 'Confirmed') && (
                           <button
                             type="button"
-                            onClick={() => deleteSalesOrder(o.id)}
-                            title="Delete order"
-                            aria-label={`Delete order ${o.orderNumber}`}
+                            onClick={() => void handleCancelOrder(o.id)}
+                            title="Cancel order"
+                            aria-label={`Cancel order ${o.orderNumber}`}
                             className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-rose-600 hover:bg-rose-50 hover:border-rose-200 transition-colors"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -512,7 +670,9 @@ export const SalesOrdersPage: React.FC = () => {
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">Create Direct Order</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Creating...' : 'Create Direct Order'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>
@@ -624,9 +784,9 @@ export const SalesOrdersPage: React.FC = () => {
                 <Button
                   size="sm"
                   onClick={() => {
-                    const id = viewingOrder.id;
+                    const ord = viewingOrder;
                     setViewingOrder(null);
-                    handleConfirm(id);
+                    void handleConfirm(ord);
                   }}
                 >
                   <Check className="w-3.5 h-3.5" /> Confirm & Reserve
@@ -659,14 +819,7 @@ export const SalesOrdersPage: React.FC = () => {
                     onClick={() => {
                       const o = viewingOrder;
                       setViewingOrder(null);
-                      createInvoice({
-                        orderId: o.id,
-                        customerId: o.customerId,
-                        lines: o.lines,
-                        dueDate: computeDueDateFromTerms(o.paymentTerms),
-                        terms: o.paymentTerms,
-                      });
-                      navigate('/invoices');
+                      void handleCreateInvoice(o);
                     }}
                   >
                     <Receipt className="w-3.5 h-3.5" /> Create Invoice
@@ -692,7 +845,7 @@ export const SalesOrdersPage: React.FC = () => {
                   onClick={() => {
                     const id = viewingOrder.id;
                     setViewingOrder(null);
-                    cancelSalesOrder(id);
+                    void handleCancelOrder(id);
                   }}
                 >
                   <X className="w-3.5 h-3.5 text-rose-600" /> Cancel Order

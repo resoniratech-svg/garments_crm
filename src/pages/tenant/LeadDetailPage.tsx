@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -18,11 +18,25 @@ import {
   UserPlus,
   XCircle,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { filterByDataScope } from '@/services/permissions';
-import { CRM_TODAY_DATE, deriveFollowUpStatus } from '@/data/crmOpsData';
-import { CrmActivityRecord, LeadStatus } from '@/types/erp';
+import {
+  type BackendCallLogPayload,
+  type BackendFieldVisitPayload,
+  type BackendFollowUpPayload,
+  type BackendLeadPayload,
+  FRONTEND_TO_BACKEND_LEAD_STATUS,
+  backendCallToFrontend,
+  backendFollowUpToActivity,
+  backendLeadToFrontend,
+} from '@/services/crmMapper';
+import {
+  CallLogRecord,
+  CrmActivityRecord,
+  LeadRecord,
+  LeadStatus,
+} from '@/types/erp';
 import { CallLoggerDrawer } from '@/components/crm/CallLoggerDrawer';
 import { ConvertLeadDrawer } from '@/components/crm/ConvertLeadDrawer';
 import { LeadEditorDrawer } from '@/components/crm/LeadEditorDrawer';
@@ -60,14 +74,20 @@ const LEAD_STATUS_TONE: Record<
 export const LeadDetailPage: React.FC = () => {
   const { leadId } = useParams<{ leadId: string }>();
   const navigate = useNavigate();
+  const addToast = useAppStore((s) => s.addToast);
 
-  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const allCalls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
-  const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const addLeadNote = useAppStore((s) => s.addLeadNote);
-  const updateLeadStatus = useAppStore((s) => s.updateLeadStatus);
+  const { user, tenant, can } = usePermissions();
+  const canViewLeads = can('leads', 'view');
 
-  const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+  const [lead, setLead] = useState<LeadRecord | null>(null);
+  const [leadCalls, setLeadCalls] = useState<CallLogRecord[]>([]);
+  const [leadFollowUps, setLeadFollowUps] = useState<
+    Array<CrmActivityRecord & { derivedStatus: 'Pending' | 'Overdue' | 'Completed' }>
+  >([]);
+  const [leadNotes, setLeadNotes] = useState<CrmActivityRecord[]>([]);
+  const [leadVisits, setLeadVisits] = useState<CrmActivityRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [savingAction, setSavingAction] = useState(false);
 
   const [callDrawerOpen, setCallDrawerOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -82,46 +102,105 @@ export const LeadDetailPage: React.FC = () => {
   const [lostDrawerOpen, setLostDrawerOpen] = useState(false);
   const [lostReason, setLostReason] = useState('');
 
-  const leadScope = scopeOf('leads');
-  const scopedLeads = useMemo(
-    () => filterByDataScope(allLeads, user, leadScope, directReportIds),
-    [allLeads, user, leadScope, directReportIds]
-  );
+  const loadLeadDetail = useCallback(async () => {
+    if (!canViewLeads || !leadId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const leadRaw = await apiRequest<BackendLeadPayload>(`/leads/${leadId}`);
+      setLead(backendLeadToFrontend(leadRaw));
 
-  const lead = useMemo(
-    () => scopedLeads.find((l) => l.id === leadId) ?? null,
-    [scopedLeads, leadId]
-  );
+      const [callRes, fuRes, noteRes, visitRes] = await Promise.all([
+        apiRequest<{ items: BackendCallLogPayload[] }>(
+          `/calls?targetType=LEAD&leadId=${leadId}&pageSize=50`
+        ).catch(() => ({ items: [] })),
+        apiRequest<{ items: BackendFollowUpPayload[] }>(
+          `/follow-ups?targetType=LEAD&leadId=${leadId}&pageSize=50`
+        ).catch(() => ({ items: [] })),
+        apiRequest<
+          Array<{
+            id: string;
+            title: string;
+            description: string;
+            createdByName: string;
+            createdAt: string;
+          }>
+        >(`/leads/${leadId}/notes`).catch(() => []),
+        apiRequest<{ items: BackendFieldVisitPayload[] }>('/visits?pageSize=50').catch(() => ({
+          items: [],
+        })),
+      ]);
 
-  const leadCalls = useMemo(() => {
-    if (!lead) return [];
-    return allCalls.filter((c) => c.leadId === lead.id);
-  }, [allCalls, lead]);
+      setLeadCalls((callRes.items ?? []).map(backendCallToFrontend));
+      setLeadFollowUps(
+        (fuRes.items ?? [])
+          .map((f) => {
+            const act = backendFollowUpToActivity(f);
+            const derivedStatus =
+              f.derivedStatus === 'COMPLETED' || f.derivedStatus === 'CANCELLED'
+                ? ('Completed' as const)
+                : f.derivedStatus === 'OVERDUE'
+                ? ('Overdue' as const)
+                : ('Pending' as const);
+            return { ...act, derivedStatus };
+          })
+          .sort((a, b) => a.date.localeCompare(b.date))
+      );
+      setLeadNotes(
+        (noteRes ?? []).map((n) => ({
+          id: n.id,
+          type: 'note',
+          customerId: '',
+          customerName: '',
+          employeeId: '',
+          employeeName: n.createdByName,
+          title: n.title,
+          description: n.description,
+          date: n.createdAt.slice(0, 10),
+          timestamp: n.createdAt.slice(0, 10),
+        }))
+      );
+      setLeadVisits(
+        (visitRes.items ?? [])
+          .filter((v) => v.leadId === leadId)
+          .map((v) => ({
+            id: v.id,
+            type: 'visit' as const,
+            leadId: v.leadId ?? undefined,
+            customerId: v.customerId ?? '',
+            customerName: v.targetName,
+            employeeId: v.employeeId,
+            employeeName: v.employeeName,
+            title: v.purpose,
+            description: v.remarks ?? v.outcome ?? '',
+            date: v.plannedDate,
+            time: v.plannedTime,
+            timestamp: `${v.plannedDate} ${v.plannedTime}`,
+            status:
+              v.status === 'COMPLETED'
+                ? 'Completed'
+                : v.status === 'CANCELLED'
+                ? 'Cancelled'
+                : 'Scheduled',
+            linkedVisitId: v.id,
+          }))
+      );
+    } catch {
+      setLead(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewLeads, leadId]);
 
-  const leadFollowUps = useMemo(() => {
-    if (!lead) return [];
-    return activities
-      .filter((a) => a.type === 'follow_up' && a.leadId === lead.id)
-      .map((a) => ({
-        ...a,
-        derivedStatus: deriveFollowUpStatus(a, CRM_TODAY_DATE),
-      }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-  }, [activities, lead]);
+  useEffect(() => {
+    loadLeadDetail();
+  }, [loadLeadDetail]);
 
   const nextFollowUp = useMemo(() => {
     return leadFollowUps.find((f) => f.derivedStatus !== 'Completed') ?? null;
   }, [leadFollowUps]);
-
-  const leadNotes = useMemo(() => {
-    if (!lead) return [];
-    return activities.filter((a) => a.type === 'note' && a.leadId === lead.id);
-  }, [activities, lead]);
-
-  const leadVisits = useMemo(() => {
-    if (!lead) return [];
-    return activities.filter((a) => a.type === 'visit' && a.leadId === lead.id);
-  }, [activities, lead]);
 
   if (!tenant || !user) return null;
 
@@ -156,16 +235,20 @@ export const LeadDetailPage: React.FC = () => {
     return (
       <div className="space-y-6">
         <PageHeader
-          breadcrumbs={[{ label: tenant.name }, { label: 'Leads', to: '/leads' }, { label: 'Not Found' }]}
-          title="Lead Not Available"
+          breadcrumbs={[{ label: tenant.name }, { label: 'Leads', to: '/leads' }, { label: loading ? 'Loading' : 'Not Found' }]}
+          title={loading ? 'Loading Lead...' : 'Lead Not Available'}
           onNavigate={(to) => navigate(to)}
         />
         <Card>
           <CardContent className="p-6">
             <EmptyState
               icon={<UserPlus className="w-6 h-6" />}
-              title="Lead not found in your scope"
-              description="This lead does not exist in the current tenant or falls outside your data scope."
+              title={loading ? 'Loading lead details...' : 'Lead not found in your scope'}
+              description={
+                loading
+                  ? 'Fetching lead data from server.'
+                  : 'This lead does not exist in the current tenant or falls outside your data scope.'
+              }
               action={
                 <Button size="sm" onClick={() => navigate('/leads')}>
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -185,26 +268,65 @@ export const LeadDetailPage: React.FC = () => {
     : lead.leadName;
   const isClosed = lead.status === 'Converted' || lead.status === 'Lost';
 
-  const handleCreateNote = (e: React.FormEvent) => {
+  const handleStatusUpdate = async (st: LeadStatus, reasonText?: string) => {
+    setSavingAction(true);
+    try {
+      await apiRequest(`/leads/${lead.id}`, {
+        method: 'PATCH',
+        body: {
+          status: FRONTEND_TO_BACKEND_LEAD_STATUS[st],
+          ...(reasonText ? { lostReason: reasonText } : {}),
+        },
+      });
+      await loadLeadDetail();
+      addToast({ title: `Lead updated to ${st}`, tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Status update failed',
+        description: err instanceof ApiError ? err.message : 'Unable to update lead.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handleCreateNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!noteBody.trim()) return;
-    addLeadNote({
-      leadId: lead.id,
-      title: noteTitle || 'Lead Note',
-      description: noteBody,
-    });
-    setNoteTitle('');
-    setNoteBody('');
-    setNoteDrawerOpen(false);
+    setSavingAction(true);
+    try {
+      await apiRequest(`/leads/${lead.id}/notes`, {
+        method: 'POST',
+        body: {
+          title: noteTitle.trim() || 'Lead Note',
+          description: noteBody.trim(),
+        },
+      });
+      setNoteTitle('');
+      setNoteBody('');
+      setNoteDrawerOpen(false);
+      await loadLeadDetail();
+      addToast({ title: 'Lead note added', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to save note',
+        description: err instanceof ApiError ? err.message : 'Unable to save note.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingAction(false);
+    }
   };
 
   const handleConvert = () => {
     setConvertOpen(true);
   };
 
-  const handleMarkLost = (e: React.FormEvent) => {
+  const handleMarkLost = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateLeadStatus(lead.id, 'Lost', lostReason);
+    if (!lostReason.trim()) return;
+    await handleStatusUpdate('Lost', lostReason.trim());
     setLostReason('');
     setLostDrawerOpen(false);
   };
@@ -401,8 +523,8 @@ export const LeadDetailPage: React.FC = () => {
                     <button
                       key={st}
                       type="button"
-                      disabled={lead.status === st}
-                      onClick={() => updateLeadStatus(lead.id, st)}
+                      disabled={lead.status === st || savingAction}
+                      onClick={() => handleStatusUpdate(st)}
                       className={cn(
                         'px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors',
                         lead.status === st
@@ -547,7 +669,7 @@ export const LeadDetailPage: React.FC = () => {
                       {call.outcome}
                     </StatusPill>
                     <span className="font-mono text-slate-600">
-                      {call.callDate ?? CRM_TODAY_DATE} • {call.durationLabel}
+                      {call.callDate ?? call.timestamp} • {call.durationLabel}
                     </span>
                   </div>
                   <p className="text-slate-700">{call.remarks || 'No discussion notes.'}</p>
@@ -657,6 +779,7 @@ export const LeadDetailPage: React.FC = () => {
       <CallLoggerDrawer
         open={callDrawerOpen}
         onClose={() => setCallDrawerOpen(false)}
+        onSaved={loadLeadDetail}
         initialTargetType="lead"
         initialLeadId={lead.id}
         lockTarget
@@ -665,6 +788,7 @@ export const LeadDetailPage: React.FC = () => {
       <ScheduleFollowUpDrawer
         open={scheduleOpen}
         onClose={() => setScheduleOpen(false)}
+        onSaved={loadLeadDetail}
         targetType="lead"
         leadId={lead.id}
         entityName={displayName}
@@ -674,18 +798,21 @@ export const LeadDetailPage: React.FC = () => {
       <CompleteFollowUpDrawer
         activity={completingFollowUp}
         onClose={() => setCompletingFollowUp(null)}
+        onSaved={loadLeadDetail}
         onScheduleNext={() => setScheduleOpen(true)}
       />
 
       <LeadEditorDrawer
         open={editOpen}
         onClose={() => setEditOpen(false)}
+        onSaved={loadLeadDetail}
         lead={lead}
       />
 
       <ConvertLeadDrawer
         lead={convertOpen ? lead : null}
         onClose={() => setConvertOpen(false)}
+        onConverted={loadLeadDetail}
       />
 
       {/* Add Note Drawer */}

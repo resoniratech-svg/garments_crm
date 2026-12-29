@@ -21,6 +21,7 @@ import { StatusPill } from '@/components/ui/primitives';
 import { CommandSearchModal } from '@/components/shell/CommandSearchModal';
 import { NotificationsDrawer } from '@/components/shell/NotificationsDrawer';
 import { captureBrowserGps, getTodayIsoDate, isFieldStaffCheckInRole } from '@/utils/gps';
+import { apiRequest } from '@/services/apiClient';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const currentUser = useAppStore((s) => s.currentUser);
@@ -29,7 +30,6 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const mobileMenuOpen = useAppStore((s) => s.mobileMenuOpen);
   const notificationsOpen = useAppStore((s) => s.notificationsDrawerOpen);
-  const tenantNotifications = useAppStore((s) => s.tenantNotifications);
   const allAttendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
   const checkInAttendance = useAppStore((s) => s.checkInAttendance);
   const checkOutAttendance = useAppStore((s) => s.checkOutAttendance);
@@ -42,8 +42,26 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const { can, hasCapability, tenant } = usePermissions();
   const [shiftBannerDismissed, setShiftBannerDismissed] = useState(false);
   const [checkingShiftGps, setCheckingShiftGps] = useState(false);
+  const [liveUnreadCount, setLiveUnreadCount] = useState(0);
   const navigate = useNavigate();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
+  const canReadNotifications = environment === 'tenant' && can('notifications', 'view');
+
+  useEffect(() => {
+    if (!canReadNotifications) return;
+    let active = true;
+    apiRequest<{ unreadCount?: number }>('/notifications?pageSize=1')
+      .then((res) => {
+        if (active && typeof res.unreadCount === 'number') {
+          setLiveUnreadCount(res.unreadCount);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [canReadNotifications, notificationsOpen, activeTenantId]);
 
   const notifWrapperRef = useRef<HTMLDivElement | null>(null);
 
@@ -84,12 +102,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     }))
     .filter((section) => section.items.length > 0);
 
-  const unreadCount =
-    environment === 'platform'
-      ? 2
-      : tenantNotifications[activeTenantId].filter(
-          (n) => !n.read && (!n.requiredModule || can(n.requiredModule, 'view'))
-        ).length;
+  const unreadCount = environment === 'platform' ? 2 : liveUnreadCount;
 
   const renderSidebarContent = (isMobile = false) => {
     const labelVisClass = isMobile

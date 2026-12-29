@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   Mail,
@@ -8,10 +8,17 @@ import {
   PhoneCall,
   XCircle,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { CRM_TODAY_DATE, deriveFollowUpStatus } from '@/data/crmOpsData';
-import { LeadRecord, LeadStatus } from '@/types/erp';
+import {
+  type BackendCallLogPayload,
+  type BackendFollowUpPayload,
+  FRONTEND_TO_BACKEND_LEAD_STATUS,
+  backendCallToFrontend,
+  backendFollowUpToActivity,
+} from '@/services/crmMapper';
+import { CallLogRecord, CrmActivityRecord, LeadRecord, LeadStatus } from '@/types/erp';
 import {
   Button,
   Drawer,
@@ -34,40 +41,79 @@ interface LeadViewModalProps {
   lead: LeadRecord | null;
   onClose: () => void;
   onEdit: (lead: LeadRecord) => void;
+  onUpdated?: () => void;
 }
 
 export const LeadViewModal: React.FC<LeadViewModalProps> = ({
   lead,
   onClose,
   onEdit,
+  onUpdated,
 }) => {
-  const allCalls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
-  const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const updateLeadStatus = useAppStore((s) => s.updateLeadStatus);
+  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can } = usePermissions();
 
+  const [leadCalls, setLeadCalls] = useState<CallLogRecord[]>([]);
+  const [leadFollowUps, setLeadFollowUps] = useState<
+    Array<CrmActivityRecord & { derivedStatus: 'Pending' | 'Overdue' | 'Completed' }>
+  >([]);
+  const [leadNotes, setLeadNotes] = useState<CrmActivityRecord[]>([]);
   const [confirmLost, setConfirmLost] = useState(false);
   const [lostReason, setLostReason] = useState('');
+  const [savingStatus, setSavingStatus] = useState(false);
 
-  const leadFollowUps = useMemo(() => {
-    if (!lead) return [];
-    return activities
-      .filter((a) => a.type === 'follow_up' && a.leadId === lead.id)
-      .map((a) => ({ ...a, derivedStatus: deriveFollowUpStatus(a, CRM_TODAY_DATE) }))
-      .sort((a, b) => (a.date < b.date ? 1 : -1));
-  }, [activities, lead]);
+  const loadModalDetails = useCallback(async (leadId: string) => {
+    const [callRes, fuRes, noteRes] = await Promise.all([
+      apiRequest<{ items: BackendCallLogPayload[] }>(
+        `/calls?targetType=LEAD&leadId=${leadId}&pageSize=50`
+      ).catch(() => ({ items: [] })),
+      apiRequest<{ items: BackendFollowUpPayload[] }>(
+        `/follow-ups?targetType=LEAD&leadId=${leadId}&pageSize=50`
+      ).catch(() => ({ items: [] })),
+      apiRequest<
+        Array<{
+          id: string;
+          title: string;
+          description: string;
+          createdByName: string;
+          createdAt: string;
+        }>
+      >(`/leads/${leadId}/notes`).catch(() => []),
+    ]);
 
-  const leadCalls = useMemo(() => {
-    if (!lead) return [];
-    return allCalls.filter((c) => c.leadId === lead.id);
-  }, [allCalls, lead]);
+    setLeadCalls((callRes.items ?? []).map(backendCallToFrontend));
+    setLeadFollowUps(
+      (fuRes.items ?? []).map((f) => {
+        const act = backendFollowUpToActivity(f);
+        const derivedStatus =
+          f.derivedStatus === 'COMPLETED' || f.derivedStatus === 'CANCELLED'
+            ? 'Completed'
+            : f.derivedStatus === 'OVERDUE'
+            ? 'Overdue'
+            : 'Pending';
+        return { ...act, derivedStatus };
+      })
+    );
+    setLeadNotes(
+      (noteRes ?? []).map((n) => ({
+        id: n.id,
+        type: 'note',
+        customerId: '',
+        customerName: '',
+        employeeId: '',
+        employeeName: n.createdByName,
+        title: n.title,
+        description: n.description,
+        date: n.createdAt.slice(0, 10),
+        timestamp: n.createdAt.slice(0, 10),
+      }))
+    );
+  }, []);
 
-  const leadNotes = useMemo(() => {
-    if (!lead) return [];
-    return activities
-      .filter((a) => a.type === 'note' && a.leadId === lead.id)
-      .sort((a, b) => (a.date < b.date ? 1 : -1));
-  }, [activities, lead]);
+  useEffect(() => {
+    if (!lead) return;
+    loadModalDetails(lead.id);
+  }, [lead, loadModalDetails]);
 
   const branchName = useMemo(() => {
     if (!lead || !tenant) return 'Main Branch';
@@ -80,10 +126,34 @@ export const LeadViewModal: React.FC<LeadViewModalProps> = ({
     onClose();
   };
 
-  const handleConfirmLost = (e: React.FormEvent) => {
+  const handleStatusChange = async (st: LeadStatus, reason?: string) => {
+    if (!lead) return;
+    setSavingStatus(true);
+    try {
+      await apiRequest(`/leads/${lead.id}`, {
+        method: 'PATCH',
+        body: {
+          status: FRONTEND_TO_BACKEND_LEAD_STATUS[st],
+          ...(reason ? { lostReason: reason } : {}),
+        },
+      });
+      addToast({ title: `Lead updated to ${st}`, tone: 'success' });
+      onUpdated?.();
+    } catch (err) {
+      addToast({
+        title: 'Status update failed',
+        description: err instanceof ApiError ? err.message : 'Unable to update lead.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingStatus(false);
+    }
+  };
+
+  const handleConfirmLost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!lead || !lostReason.trim()) return;
-    updateLeadStatus(lead.id, 'Lost', lostReason.trim());
+    await handleStatusChange('Lost', lostReason.trim());
     setConfirmLost(false);
     setLostReason('');
   };
@@ -121,7 +191,8 @@ export const LeadViewModal: React.FC<LeadViewModalProps> = ({
                         <button
                           key={st}
                           type="button"
-                          onClick={() => updateLeadStatus(lead.id, st)}
+                          disabled={savingStatus}
+                          onClick={() => handleStatusChange(st)}
                           className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors ${
                             lead.status === st
                               ? 'bg-accent text-white border-accent'
@@ -284,7 +355,7 @@ export const LeadViewModal: React.FC<LeadViewModalProps> = ({
                         <p className="text-slate-700 line-clamp-2">{call.remarks}</p>
                       )}
                       <p className="text-slate-400">
-                        {call.callDate ?? CRM_TODAY_DATE} • {call.employeeName}
+                        {call.callDate ?? call.timestamp} • {call.employeeName}
                       </p>
                     </div>
                   ))}

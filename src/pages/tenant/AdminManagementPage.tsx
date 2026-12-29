@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Check,
@@ -12,8 +12,22 @@ import {
   ShieldCheck,
   UserCog,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
+import {
+  applyDelegationCeilingToAdminEmployee,
+  type BackendBranchPayload,
+  type BackendRolePayload,
+  type BackendUserPayload,
+  backendBranchToTenantBranch,
+  backendUserToEmployeeRecord,
+  CATEGORY_TO_ROLE_CODE,
+  computeUserPermissionOverrides,
+  formatPhoneWithPrefix,
+  mapFrontendScopeToBackend,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
 import {
   DataScope,
   DelegationCeiling,
@@ -42,6 +56,7 @@ interface AdminDelegationDraft {
   id?: string;
   name: string;
   email: string;
+  phone: string;
   username: string;
   employeeCode: string;
   designation: string;
@@ -62,6 +77,28 @@ interface AdminDelegationDraft {
   maxScope: DataScope;
   allowedBranchIds: string[];
   manageableRoles: RoleCategory[];
+}
+
+interface BackendAdminManagementItem {
+  id: string;
+  employeeCode: string | null;
+  fullName: string;
+  email: string;
+  phone: string | null;
+  designation: string | null;
+  status: string;
+  branch: { id: string; branchName: string } | null;
+  delegationCeiling: {
+    id: string;
+    maxScope: string;
+    maxModules: Record<string, { actions?: string[]; scope?: string }>;
+    manageableRoleCodes: string[];
+    allowedBranchIds: string[];
+    delegatableSensitiveFields: Record<string, boolean>;
+    delegatableCapabilities: Record<string, boolean>;
+    note: string | null;
+    isActive: boolean;
+  } | null;
 }
 
 const ASSIGNABLE_ROLE_OPTIONS: Array<{ category: RoleCategory; label: string }> = [
@@ -212,6 +249,7 @@ function draftFromExisting(emp: EmployeeRecord, defaultBranchId: string): AdminD
     id: emp.id,
     name: emp.name,
     email: emp.email,
+    phone: formatPhoneWithPrefix(emp.phone),
     username: emp.username,
     employeeCode: emp.employeeCode,
     designation: emp.designation,
@@ -235,11 +273,17 @@ function draftFromExisting(emp: EmployeeRecord, defaultBranchId: string): AdminD
 
 export const AdminManagementPage: React.FC = () => {
   const navigate = useNavigate();
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const tenantEmployees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const upsertCompanyAdmin = useAppStore((s) => s.upsertCompanyAdmin);
-
+  const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can } = usePermissions();
+  const canManageAdmins = can('admin_management', 'manage');
+
+  const [admins, setAdmins] = useState<EmployeeRecord[]>([]);
+  const [branches, setBranches] = useState<Array<{ id: string; name: string; code: string }>>([]);
+  const [companyAdminBasePerms, setCompanyAdminBasePerms] = useState<string[]>([]);
+  const [availablePermCodes, setAvailablePermCodes] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [viewAdmin, setViewAdmin] = useState<EmployeeRecord | null>(null);
   const [adminPassword, setAdminPassword] = useState('');
@@ -248,11 +292,12 @@ export const AdminManagementPage: React.FC = () => {
   const [showAdminConfirmPassword, setShowAdminConfirmPassword] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const defaultBranchId = tenant?.branches[0]?.id ?? `${activeTenantId}-b1`;
+  const defaultBranchId = branches[0]?.id ?? tenant?.branches[0]?.id ?? '';
 
   const [draft, setDraft] = useState<AdminDelegationDraft>({
     name: '',
     email: '',
+    phone: '+91 ',
     username: '',
     employeeCode: '',
     designation: 'Operations Administrator',
@@ -273,14 +318,57 @@ export const AdminManagementPage: React.FC = () => {
     manageableRoles: ASSIGNABLE_ROLE_OPTIONS.map((r) => r.category),
   });
 
-  const admins = useMemo(
-    () => tenantEmployees.filter((e) => e.roleCategory === 'company_admin'),
-    [tenantEmployees]
-  );
+  const loadAdmins = useCallback(async () => {
+    if (!canManageAdmins) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [adminMgmt, adminUsers, rolesRes, permsRes, branchesRes] = await Promise.all([
+        apiRequest<BackendAdminManagementItem[]>('/admin-management'),
+        apiRequest<BackendUserPayload[]>('/users?roleCode=COMPANY_ADMIN'),
+        apiRequest<BackendRolePayload[]>('/roles'),
+        apiRequest<Array<{ code: string }>>('/permissions'),
+        apiRequest<BackendBranchPayload[]>('/branches').catch(() => []),
+      ]);
+
+      const roleMap = new Map<string, BackendRolePayload>();
+      for (const r of rolesRes ?? []) {
+        roleMap.set(r.id, r);
+        roleMap.set(r.code, r);
+      }
+      const companyAdminRole = roleMap.get('COMPANY_ADMIN');
+      setCompanyAdminBasePerms(companyAdminRole?.permissions ?? []);
+      setAvailablePermCodes(new Set((permsRes ?? []).map((p) => p.code)));
+
+      const branchList = (branchesRes ?? []).map(backendBranchToTenantBranch);
+      setBranches(branchList.map((b) => ({ id: b.id, name: b.name, code: b.code })));
+
+      const ceilingByUserId = new Map(adminMgmt.map((a) => [a.id, a.delegationCeiling]));
+      const mappedAdmins = (adminUsers ?? []).map((u) => {
+        const emp = backendUserToEmployeeRecord(u, roleMap);
+        return applyDelegationCeilingToAdminEmployee(emp, ceilingByUserId.get(u.id) ?? null);
+      });
+      setAdmins(mappedAdmins);
+    } catch (err) {
+      addToast({
+        title: 'Failed to load Company Admins',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canManageAdmins, addToast]);
+
+  useEffect(() => {
+    loadAdmins();
+  }, [loadAdmins]);
 
   if (!tenant || !user) return null;
 
-  if (!can('admin_management', 'manage')) {
+  if (!canManageAdmins) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -307,15 +395,15 @@ export const AdminManagementPage: React.FC = () => {
   }
 
   const openCreateAdmin = () => {
-    const seq = admins.length + 21;
     setDraft({
-      name: 'Nikhil Verma',
-      email: `nikhil.v@${tenant.id}.com`,
-      username: `nikhil.v`,
-      employeeCode: `${tenant.id.toUpperCase().slice(0, 3)}-0${seq}`,
+      name: '',
+      email: '',
+      phone: '+91 ',
+      username: '',
+      employeeCode: '',
       designation: 'Delegated Operations Admin',
       branchId: defaultBranchId,
-      roleLabel: 'Company Admin (Custom)',
+      roleLabel: 'Company Admin',
       manageEmployees: true,
       delegatePermissions: true,
       manageTasks: true,
@@ -348,20 +436,21 @@ export const AdminManagementPage: React.FC = () => {
     setDrawerOpen(true);
   };
 
-  const handleSaveAdmin = (e: React.FormEvent) => {
+  const handleSaveAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = draft.name.trim();
     const trimmedEmail = draft.email.trim();
-    const derivedUsername =
-      draft.username.trim() ||
-      trimmedEmail.split('@')[0] ||
-      trimmedName.toLowerCase().replace(/\s+/g, '.');
+    const phoneDigits = to10DigitPhone(draft.phone);
     if (!trimmedName) {
       setFormError('Full Name is required.');
       return;
     }
     if (!trimmedEmail || !/\S+@\S+\.\S+/.test(trimmedEmail)) {
       setFormError('A valid Work Email is required.');
+      return;
+    }
+    if (!/^\d{10}$/.test(phoneDigits)) {
+      setFormError('A valid 10-digit Mobile Number is required.');
       return;
     }
     const mustValidatePassword =
@@ -383,27 +472,107 @@ export const AdminManagementPage: React.FC = () => {
         setFormError('Password must include at least one number.');
         return;
       }
+      if (!/[^A-Za-z0-9]/.test(adminPassword)) {
+        setFormError('Password must include at least one special character.');
+        return;
+      }
       if (adminPassword !== adminConfirmPassword) {
         setFormError('Passwords do not match.');
         return;
       }
     }
     setFormError(null);
+    setSaving(true);
+
     const { permissions, delegationCeiling } = buildProfileFromDraft(draft);
-    upsertCompanyAdmin({
-      id: draft.id,
-      name: trimmedName,
-      email: trimmedEmail,
-      username: derivedUsername,
-      employeeCode: draft.employeeCode,
-      designation: draft.designation,
-      branchId: draft.branchId,
-      roleLabel: draft.roleLabel,
-      password: adminPassword ? adminPassword : draft.id ? undefined : undefined,
-      permissions,
-      delegationCeiling,
-    });
-    setDrawerOpen(false);
+    const backendMaxScope = mapFrontendScopeToBackend(draft.maxScope);
+    const allowedBranchIds = draft.allowedBranchIds.includes('*')
+      ? []
+      : draft.allowedBranchIds.filter(Boolean);
+    const manageableRoleCodes = Array.from(
+      new Set(draft.manageableRoles.map((r) => CATEGORY_TO_ROLE_CODE[r]).filter(Boolean))
+    );
+    const dataScopes =
+      backendMaxScope === 'COMPANY'
+        ? [{ module: '*', scopeType: 'COMPANY' as const, scopeReferenceId: null }]
+        : draft.branchId
+        ? [{ module: '*', scopeType: 'BRANCH' as const, scopeReferenceId: draft.branchId }]
+        : [];
+
+    try {
+      let targetUserId = draft.id;
+      if (!targetUserId) {
+        const created = await apiRequest<BackendUserPayload>('/users', {
+          method: 'POST',
+          body: {
+            fullName: trimmedName,
+            email: trimmedEmail,
+            phone: phoneDigits,
+            password: adminPassword,
+            employeeCode: draft.employeeCode.trim() || null,
+            designation: draft.designation.trim() || 'Company Admin',
+            branchId: draft.branchId || null,
+            roleCodes: ['COMPANY_ADMIN'],
+            dataScopes,
+          },
+        });
+        targetUserId = created.id;
+      } else {
+        await apiRequest(`/users/${targetUserId}`, {
+          method: 'PATCH',
+          body: {
+            fullName: trimmedName,
+            phone: phoneDigits,
+            designation: draft.designation.trim() || 'Company Admin',
+            branchId: draft.branchId || null,
+            ...(adminPassword ? { password: adminPassword } : {}),
+          },
+        });
+        await apiRequest(`/users/${targetUserId}/data-scopes`, {
+          method: 'PUT',
+          body: { dataScopes },
+        });
+      }
+
+      await apiRequest(`/admin-management/${targetUserId}/ceiling`, {
+        method: 'PUT',
+        body: {
+          maxScope: backendMaxScope,
+          maxModules: delegationCeiling.maxModules,
+          manageableRoleCodes,
+          allowedBranchIds,
+          delegatableSensitiveFields: delegationCeiling.delegatableSensitiveFields,
+          delegatableCapabilities: delegationCeiling.delegatableCapabilities,
+          note: delegationCeiling.note,
+          isActive: true,
+        },
+      });
+
+      if (availablePermCodes.size > 0) {
+        const overrides = computeUserPermissionOverrides({
+          baseRolePermissions: companyAdminBasePerms,
+          targetProfile: permissions,
+          availablePermissionCodes: availablePermCodes,
+        });
+        await apiRequest(`/users/${targetUserId}/permissions`, {
+          method: 'PUT',
+          body: { overrides },
+        });
+      }
+
+      addToast({
+        title: draft.id ? 'Company Admin updated' : 'Company Admin created',
+        description: `${trimmedName} saved with delegation ceiling.`,
+        tone: 'success',
+      });
+      setDrawerOpen(false);
+      await loadAdmins();
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Unexpected server error';
+      setFormError(msg);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const previewBuilt = buildProfileFromDraft(draft);
@@ -449,7 +618,11 @@ export const AdminManagementPage: React.FC = () => {
 
       {/* Company Admins Table */}
       <Card className="overflow-hidden">
-        {admins.length === 0 ? (
+        {loading ? (
+          <CardContent className="p-8 text-center text-sm text-slate-500">
+            Loading Company Admins...
+          </CardContent>
+        ) : admins.length === 0 ? (
           <CardContent className="p-6">
             <EmptyState
               icon={<UserCog className="w-6 h-6" />}
@@ -554,7 +727,12 @@ export const AdminManagementPage: React.FC = () => {
             parsed.allowedBranchIds.includes('*')
               ? 'All Branches'
               : parsed.allowedBranchIds
-                  .map((id) => tenant.branches.find((b) => b.id === id)?.name ?? id)
+                  .map(
+                    (id) =>
+                      branches.find((b) => b.id === id)?.name ??
+                      tenant.branches.find((b) => b.id === id)?.name ??
+                      id
+                  )
                   .join(', ');
           const scopeLabel =
             parsed.maxScope === 'company'
@@ -697,18 +875,23 @@ export const AdminManagementPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Employee Code</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Employee Code (Optional — Auto-generated if empty)
+              </label>
               <input
                 type="text"
-                readOnly
+                readOnly={Boolean(draft.id)}
                 value={draft.employeeCode}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 text-xs font-mono cursor-default"
+                onChange={(e) => setDraft({ ...draft, employeeCode: e.target.value })}
+                placeholder="Auto-generated (e.g. EMP-0002)"
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono"
               />
             </div>
-            <div className="sm:col-span-2">
+            <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Work Email *</label>
               <input
                 required
+                readOnly={Boolean(draft.id)}
                 type="email"
                 value={draft.email}
                 onChange={(e) => {
@@ -716,6 +899,20 @@ export const AdminManagementPage: React.FC = () => {
                   if (formError) setFormError(null);
                 }}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Mobile Number (10 digits) *</label>
+              <input
+                required
+                type="tel"
+                value={draft.phone}
+                onChange={(e) => {
+                  setDraft({ ...draft, phone: e.target.value });
+                  if (formError) setFormError(null);
+                }}
+                placeholder="+91 9876543210"
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-mono"
               />
             </div>
             <div>
@@ -777,6 +974,7 @@ export const AdminManagementPage: React.FC = () => {
                 { ok: /[A-Z]/.test(adminPassword), label: '1 uppercase letter' },
                 { ok: /[a-z]/.test(adminPassword), label: '1 lowercase letter' },
                 { ok: /[0-9]/.test(adminPassword), label: '1 number' },
+                { ok: /[^A-Za-z0-9]/.test(adminPassword), label: '1 special character' },
                 {
                   ok: adminPassword.length > 0 && adminPassword === adminConfirmPassword,
                   label: 'Passwords match',
@@ -873,7 +1071,7 @@ export const AdminManagementPage: React.FC = () => {
                 onChange={(e) => setDraft({ ...draft, branchId: e.target.value })}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
               >
-                {tenant.branches.map((b) => (
+                {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name} ({b.code})
                   </option>
@@ -891,7 +1089,7 @@ export const AdminManagementPage: React.FC = () => {
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
               >
                 <option value="*">All Branches</option>
-                {tenant.branches.map((b) => (
+                {branches.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
@@ -956,8 +1154,12 @@ export const AdminManagementPage: React.FC = () => {
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">
-              {draft.id ? 'Save Delegation Changes' : 'Create Admin & Issue Credentials'}
+            <Button type="submit" disabled={saving}>
+              {saving
+                ? 'Saving...'
+                : draft.id
+                ? 'Save Delegation Changes'
+                : 'Create Admin & Issue Credentials'}
             </Button>
           </ModalActions>
         </form>

@@ -1,9 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Download, FileSpreadsheet, Lock } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
+import {
+  type BackendCustomerPayload,
+  backendCustomerToFrontend,
+} from '@/services/crmMapper';
+import { CustomerLedgerEntry, CustomerRecord } from '@/types/erp';
 import {
   Button,
   Card,
@@ -14,27 +20,78 @@ import {
   StatusPill,
 } from '@/components/ui/primitives';
 
+interface BackendLedgerResponse {
+  entries: Array<{
+    id: string;
+    customerId: string;
+    customerName: string;
+    date: string;
+    type: 'Invoice' | 'Payment' | 'Credit Note' | 'Adjustment';
+    reference: string;
+    debit: number;
+    credit: number;
+    notes: string | null;
+    runningBalance?: number;
+  }>;
+}
+
 export const CustomerLedgerPage: React.FC = () => {
   const navigate = useNavigate();
-  const entries = useAppStore((s) => s.tenantLedgerEntries[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const logTenantAudit = useAppStore((s) => s.logTenantAudit);
   const addToast = useAppStore((s) => s.addToast);
   const { tenant, can, canSeeSensitive } = usePermissions();
+  const canViewLedger = can('customer_ledger', 'view');
 
+  const [entries, setEntries] = useState<CustomerLedgerEntry[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('all');
 
+  const loadLedger = useCallback(async () => {
+    if (!canViewLedger) return;
+    try {
+      const qs =
+        selectedCustomerId !== 'all'
+          ? `?customerId=${encodeURIComponent(selectedCustomerId)}`
+          : '';
+      const [ledgerRes, custRes] = await Promise.all([
+        apiRequest<BackendLedgerResponse>(`/customers/ledger${qs}`),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+          items: [],
+        })),
+      ]);
+      setEntries(
+        (ledgerRes.entries ?? []).map((e) => ({
+          id: e.id,
+          customerId: e.customerId,
+          customerName: e.customerName,
+          date: e.date.slice(0, 10),
+          type: e.type,
+          reference: e.reference,
+          debit: Number(e.debit ?? 0),
+          credit: Number(e.credit ?? 0),
+          notes: e.notes ?? '',
+        }))
+      );
+      setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load customer ledger',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  }, [canViewLedger, selectedCustomerId, addToast]);
+
+  useEffect(() => {
+    loadLedger();
+  }, [loadLedger]);
+
   const filteredWithRunningBalance = useMemo(() => {
-    const base =
-      selectedCustomerId === 'all'
-        ? entries
-        : entries.filter((e) => e.customerId === selectedCustomerId);
     let running = 0;
-    return base.map((e) => {
+    return entries.map((e) => {
       running += e.debit - e.credit;
       return { ...e, runningBalance: running };
     });
-  }, [entries, selectedCustomerId]);
+  }, [entries]);
 
   if (!tenant) return null;
 
@@ -66,19 +123,35 @@ export const CustomerLedgerPage: React.FC = () => {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => {
-                logTenantAudit({
-                  action: 'Exported Customer Ledger Statement',
-                  module: 'Customer Ledger',
-                  recordRef: selectedCustomerId === 'all' ? 'ALL-ACCOUNTS' : selectedCustomerId,
-                  outcome: 'Exported',
-                  changeSummary: `Exported ${filteredWithRunningBalance.length} ledger rows.`,
-                });
-                addToast({
-                  title: 'Ledger statement exported',
-                  description: `Exported ${filteredWithRunningBalance.length} ledger rows and logged to Audit Logs.`,
-                  tone: 'success',
-                });
+              onClick={async () => {
+                try {
+                  const qs =
+                    selectedCustomerId !== 'all'
+                      ? `?customerId=${encodeURIComponent(selectedCustomerId)}`
+                      : '';
+                  const res = await apiRequest<{ csv: string; exportedCount: number }>(
+                    `/customers/ledger/export${qs}`
+                  );
+                  const blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `customer-ledger-${tenant.id}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  addToast({
+                    title: 'Ledger statement exported',
+                    description: `Exported ${res.exportedCount} ledger rows and logged to Audit Logs.`,
+                    tone: 'success',
+                  });
+                } catch (err) {
+                  addToast({
+                    title: 'Export failed',
+                    description:
+                      err instanceof ApiError ? err.message : 'Unable to export ledger statement.',
+                    tone: 'error',
+                  });
+                }
               }}
             >
               <Download className="w-3.5 h-3.5" /> Export Statement

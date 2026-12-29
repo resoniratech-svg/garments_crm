@@ -8,15 +8,28 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { SAMPLE_MOBILE_CONTACTS } from '@/data/crmOpsData';
-import { CustomerCategory, CustomerRecord, DEFAULT_CUSTOMER_CATEGORIES } from '@/types/erp';
+import {
+  type BackendCustomerPayload,
+  type BackendLeadPayload,
+  backendCustomerToFrontend,
+  backendLeadToFrontend,
+} from '@/services/crmMapper';
+import { type BackendUserPayload, to10DigitPhone } from '@/services/rbacMapper';
+import {
+  CustomerCategory,
+  CustomerRecord,
+  DEFAULT_CUSTOMER_CATEGORIES,
+  LeadRecord,
+} from '@/types/erp';
 import { Button, Modal, ModalCancelButton, StatusPill } from '@/components/ui/primitives';
 
 interface ContactImportModalProps {
   open: boolean;
   onClose: () => void;
+  onImported?: () => void;
 }
 
 interface PreviewRow {
@@ -65,13 +78,20 @@ function normalizeCategory(raw: string): CustomerCategory {
   return hit ?? 'Retail Partner';
 }
 
-export const ContactImportModal: React.FC<ContactImportModalProps> = ({ open, onClose }) => {
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const existingCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const existingLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const importCustomerContacts = useAppStore((s) => s.importCustomerContacts);
+export const ContactImportModal: React.FC<ContactImportModalProps> = ({
+  open,
+  onClose,
+  onImported,
+}) => {
+  const addToast = useAppStore((s) => s.addToast);
   const { user } = usePermissions();
+
+  const [existingCustomers, setExistingCustomers] = useState<CustomerRecord[]>([]);
+  const [existingLeads, setExistingLeads] = useState<LeadRecord[]>([]);
+  const [activeEmployees, setActiveEmployees] = useState<
+    Array<{ id: string; name: string; roleLabel: string }>
+  >([]);
+  const [importing, setImporting] = useState(false);
 
   const [tab, setTab] = useState<'csv' | 'mobile'>('csv');
   const [mobileRows, setMobileRows] = useState<PreviewRow[]>([]);
@@ -82,48 +102,49 @@ export const ContactImportModal: React.FC<ContactImportModalProps> = ({ open, on
   const [defaultOwnerId, setDefaultOwnerId] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeEmployees = useMemo(
-    () => employees.filter((e) => e.status === 'active'),
-    [employees]
-  );
-
   useEffect(() => {
     if (!open) return;
+    let active = true;
     setTab('csv');
     setCsvRows([]);
     setCsvFileName('');
     setCsvError(null);
     setDefaultStatus('Active');
-    setDefaultOwnerId(user?.id ?? activeEmployees[0]?.id ?? '');
+    setDefaultOwnerId(user?.id ?? '');
+    setMobileRows([]);
 
-    const samples = SAMPLE_MOBILE_CONTACTS[activeTenantId] ?? SAMPLE_MOBILE_CONTACTS.alpha;
-    const mapped: PreviewRow[] = samples.map((s) => {
-      const sDigits = s.phone.replace(/\D/g, '');
-      const isCustDup = existingCustomers.some(
-        (c) =>
-          (sDigits.length >= 7 && c.phone.replace(/\D/g, '') === sDigits) ||
-          (s.email && c.email.toLowerCase() === s.email.toLowerCase()) ||
-          c.businessName.toLowerCase() === s.businessName.toLowerCase()
-      );
-      const isLeadDup = existingLeads.some(
-        (l) =>
-          l.status !== 'Converted' &&
-          ((sDigits.length >= 7 && l.mobileNumber.replace(/\D/g, '') === sDigits) ||
-            (s.email && (l.email ?? '').toLowerCase() === s.email.toLowerCase()))
-      );
-      return {
-        id: s.id,
-        contactPerson: s.name,
-        businessName: s.businessName,
-        phone: s.phone,
-        email: s.email,
-        city: s.city,
-        category: s.category,
-        selected: !isCustDup && !isLeadDup,
-      };
+    Promise.all([
+      apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+        items: [],
+      })),
+      apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
+        items: [],
+      })),
+      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+        items: [],
+      })),
+    ]).then(([custRes, leadRes, userRes]) => {
+      if (!active) return;
+      setExistingCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+      setExistingLeads((leadRes.items ?? []).map(backendLeadToFrontend));
+      const emps = (userRes.items ?? [])
+        .filter((u) => u.status === 'ACTIVE')
+        .map((u) => ({
+          id: u.id,
+          name: `${u.firstName} ${u.lastName}`.trim(),
+          roleLabel: u.roleLabel || u.designation || 'Staff',
+        }));
+      if (emps.length === 0 && user) {
+        emps.push({ id: user.id, name: user.name, roleLabel: user.roleLabel || 'Staff' });
+      }
+      setActiveEmployees(emps);
+      setDefaultOwnerId((prev) => prev || user?.id || emps[0]?.id || '');
     });
-    setMobileRows(mapped);
-  }, [open, activeTenantId, existingCustomers, existingLeads, user, activeEmployees]);
+
+    return () => {
+      active = false;
+    };
+  }, [open, user]);
 
   const activeRows = tab === 'csv' ? csvRows : mobileRows;
 
@@ -183,7 +204,7 @@ export const ContactImportModal: React.FC<ContactImportModalProps> = ({ open, on
     const sampleRow = [
       'Loom & Thread Apparels',
       'Ramesh Nair',
-      '+91 98450 22334',
+      '9845022334',
       'ramesh@loomthread.in',
       'Wholesale',
       'Bengaluru',
@@ -264,12 +285,12 @@ export const ContactImportModal: React.FC<ContactImportModalProps> = ({ open, on
         const errors: string[] = [];
         if (!businessName) errors.push('Missing Business Name');
         if (!contactPerson) errors.push('Missing Contact Person');
-        if (!phone || phone.replace(/\D/g, '').length < 7) errors.push('Invalid/Missing Phone');
+        if (!/^[0-9]{10}$/.test(phone)) errors.push('Phone must be 10 digits');
         if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errors.push('Invalid Email');
 
         const isDup = existingCustomers.some(
           (c) =>
-            (phone && c.phone === phone) ||
+            (phone && to10DigitPhone(c.phone) === phone) ||
             (email && c.email.toLowerCase() === email.toLowerCase()) ||
             (businessName && c.businessName.toLowerCase() === businessName.toLowerCase())
         );
@@ -304,29 +325,59 @@ export const ContactImportModal: React.FC<ContactImportModalProps> = ({ open, on
     }
   };
 
-  const handleConfirmImport = () => {
+  const handleConfirmImport = async () => {
     const chosen = activeRows.filter((r) => r.selected && !r.error);
     if (chosen.length === 0) return;
 
-    const owner = employees.find((e) => e.id === defaultOwnerId);
-    importCustomerContacts(
-      chosen.map((r) => ({
-        businessName: r.businessName,
-        contactPerson: r.contactPerson,
-        phone: r.phone,
-        email: r.email,
-        city: r.city,
-        state: r.state,
-        address: r.address,
-        taxId: r.taxId,
-        status: tab === 'csv' ? defaultStatus : 'Active',
-        assignedEmployeeId: tab === 'csv' ? owner?.id : undefined,
-        assignedEmployeeName: tab === 'csv' ? owner?.name : undefined,
-        sourceLabel: tab === 'csv' ? 'CSV / Spreadsheet Upload' : 'Mobile App Contact Preview',
-        category: r.category,
-      }))
-    );
-    onClose();
+    setImporting(true);
+    setCsvError(null);
+    try {
+      const res = await apiRequest<{
+        importedCount: number;
+        errorCount?: number;
+        errors?: Array<{ rowNumber: number; error: string }>;
+      }>('/customers/import', {
+        method: 'POST',
+        body: {
+          rows: chosen.map((r) => ({
+            businessName: r.businessName,
+            contactPerson: r.contactPerson,
+            phone: r.phone,
+            email: r.email || null,
+            city: r.city || null,
+            state: r.state || null,
+            address: r.address || null,
+            taxId: r.taxId || null,
+            category: r.category,
+          })),
+          defaults: {
+            status: tab === 'csv' && defaultStatus === 'Inactive' ? 'INACTIVE' : 'ACTIVE',
+            assignedEmployeeId: defaultOwnerId || undefined,
+            customerSource:
+              tab === 'csv' ? 'CSV / Spreadsheet Upload' : 'Mobile App Contact Preview',
+          },
+        },
+      });
+      if ((res.errorCount ?? 0) > 0 && res.errors?.length) {
+        addToast({
+          title: `Imported ${res.importedCount} customer(s) (${res.errorCount} skipped)`,
+          description: res.errors.map((e) => `Row ${e.rowNumber}: ${e.error}`).join('; '),
+          tone: res.importedCount > 0 ? 'warning' : 'error',
+        });
+      } else {
+        addToast({
+          title: 'Customers imported',
+          description: `Successfully imported ${res.importedCount} account(s).`,
+          tone: 'success',
+        });
+      }
+      onImported?.();
+      onClose();
+    } catch (err) {
+      setCsvError(err instanceof ApiError ? err.message : 'Bulk import failed.');
+    } finally {
+      setImporting(false);
+    }
   };
 
   return (
@@ -348,10 +399,10 @@ export const ContactImportModal: React.FC<ContactImportModalProps> = ({ open, on
             <Button
               type="button"
               size="sm"
-              disabled={selectedCount === 0}
+              disabled={selectedCount === 0 || importing}
               onClick={handleConfirmImport}
             >
-              Save Selected Contacts ({selectedCount})
+              {importing ? 'Importing...' : `Save Selected Contacts (${selectedCount})`}
             </Button>
           </div>
         </div>

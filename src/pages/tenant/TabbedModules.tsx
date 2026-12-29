@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { apiRequest } from '@/services/apiClient';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BarChart3,
@@ -406,22 +407,131 @@ export const ReportsAnalyticsHubPage: React.FC = () => (
   />
 );
 
+interface LiveApprovalRow {
+  id: string;
+  entityId: string;
+  kind: 'quotation' | 'sales_order' | 'stock_adjustment';
+  type: string;
+  module: 'quotations' | 'sales_orders' | 'inventory';
+  reference: string;
+  subject: string;
+  amount?: number;
+  requestedBy: string;
+  submittedAt: string;
+}
+
 const ApprovalsTabPanel: React.FC = () => {
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const tenantDatasets = useAppStore((s) => s.tenantDatasets);
-  const resolvedApprovalIds = useAppStore((s) => s.resolvedApprovalIds[s.activeTenantId] ?? []);
-  const resolveApprovalItem = useAppStore((s) => s.resolveApprovalItem);
+  const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, canSeeSensitive, hasCapability } = usePermissions();
+  const [pendingApprovals, setPendingApprovals] = useState<LiveApprovalRow[]>([]);
+
+  const loadApprovals = useCallback(async () => {
+    if (!tenant || !user) return;
+    const rows: LiveApprovalRow[] = [];
+    const [qRes, soRes, adjRes] = await Promise.allSettled([
+      can('quotations', 'approve') || user.roleCategory === 'company_super_admin'
+        ? apiRequest<{ items: Array<{ id: string; quotationNumber: string; customerName: string; totalAmount: number; status: string; createdByName?: string; createdAt: string }> }>('/quotations?pageSize=50')
+        : Promise.resolve({ items: [] }),
+      can('sales_orders', 'approve') || user.roleCategory === 'company_super_admin'
+        ? apiRequest<{ items: Array<{ id: string; orderNumber: string; customerName: string; totalAmount: number; status: string; createdByName?: string; createdAt: string }> }>('/sales-orders?pageSize=50')
+        : Promise.resolve({ items: [] }),
+      can('inventory', 'approve') || user.roleCategory === 'company_super_admin'
+        ? apiRequest<{ items: Array<{ id: string; adjustmentNumber: string; adjustmentReason: string; status: string; requestedByUser?: { firstName: string; lastName: string }; createdAt: string }> }>('/inventory/adjustments/pending')
+        : Promise.resolve({ items: [] }),
+    ]);
+    if (qRes.status === 'fulfilled') {
+      for (const q of qRes.value.items ?? []) {
+        if (q.status === 'PENDING_APPROVAL') {
+          rows.push({
+            id: `qt-${q.id}`,
+            entityId: q.id,
+            kind: 'quotation',
+            type: 'Quotation Discount',
+            module: 'quotations',
+            reference: q.quotationNumber,
+            subject: `${q.customerName} — Discount approval needed`,
+            amount: Number(q.totalAmount),
+            requestedBy: q.createdByName || 'Sales Rep',
+            submittedAt: String(q.createdAt).slice(0, 10),
+          });
+        }
+      }
+    }
+    if (soRes.status === 'fulfilled') {
+      for (const o of soRes.value.items ?? []) {
+        if (o.status === 'PENDING_APPROVAL') {
+          rows.push({
+            id: `so-${o.id}`,
+            entityId: o.id,
+            kind: 'sales_order',
+            type: 'Sales Order',
+            module: 'sales_orders',
+            reference: o.orderNumber,
+            subject: `${o.customerName} — Order confirmation approval`,
+            amount: Number(o.totalAmount),
+            requestedBy: o.createdByName || 'Sales Rep',
+            submittedAt: String(o.createdAt).slice(0, 10),
+          });
+        }
+      }
+    }
+    if (adjRes.status === 'fulfilled') {
+      for (const a of adjRes.value.items ?? []) {
+        if (a.status === 'PENDING_APPROVAL') {
+          const reqName = a.requestedByUser
+            ? `${a.requestedByUser.firstName} ${a.requestedByUser.lastName}`.trim()
+            : 'Inventory Staff';
+          rows.push({
+            id: `adj-${a.id}`,
+            entityId: a.id,
+            kind: 'stock_adjustment',
+            type: 'Stock Adjustment',
+            module: 'inventory',
+            reference: a.adjustmentNumber,
+            subject: a.adjustmentReason,
+            requestedBy: reqName,
+            submittedAt: String(a.createdAt).slice(0, 10),
+          });
+        }
+      }
+    }
+    setPendingApprovals(rows);
+  }, [tenant, user, can]);
+
+  useEffect(() => {
+    void loadApprovals();
+  }, [loadApprovals]);
+
+  const handleDecision = async (row: LiveApprovalRow, approve: boolean) => {
+    try {
+      if (row.kind === 'quotation') {
+        await apiRequest(`/quotations/${row.entityId}/review`, {
+          method: 'POST',
+          body: { decision: approve ? 'SENT' : 'REJECTED' },
+        });
+      } else if (row.kind === 'sales_order') {
+        await apiRequest(`/sales-orders/${row.entityId}/review`, {
+          method: 'POST',
+          body: { decision: approve ? 'APPROVED' : 'REJECTED' },
+        });
+      } else {
+        await apiRequest(`/inventory/adjustments/${row.entityId}/review`, {
+          method: 'POST',
+          body: { decision: approve ? 'APPROVE' : 'REJECT' },
+        });
+      }
+      addToast({ title: `${row.reference} ${approve ? 'approved' : 'declined'}`, tone: approve ? 'success' : 'info' });
+      await loadApprovals();
+    } catch (err) {
+      addToast({
+        title: 'Approval action failed',
+        description: err instanceof Error ? err.message : 'Unable to review item',
+        tone: 'error',
+      });
+    }
+  };
 
   if (!tenant || !user) return null;
-
-  const data = tenantDatasets[activeTenantId];
-  const pendingApprovals = (data?.approvalQueue ?? []).filter(
-    (item) =>
-      !resolvedApprovalIds.includes(item.id) &&
-      can(item.module, 'view') &&
-      (user.roleCategory === 'company_super_admin' || can(item.module, 'approve'))
-  );
 
   const showRevenue =
     canSeeSensitive('revenue') &&
@@ -482,14 +592,14 @@ const ApprovalsTabPanel: React.FC = () => {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => resolveApprovalItem(apr.id, 'rejected', apr.reference)}
+                    onClick={() => void handleDecision(apr, false)}
                   >
                     <X className="w-3 h-3" />
                     Decline
                   </Button>
                   <Button
                     size="sm"
-                    onClick={() => resolveApprovalItem(apr.id, 'approved', apr.reference)}
+                    onClick={() => void handleDecision(apr, true)}
                   >
                     <Check className="w-3 h-3" />
                     Approve
@@ -505,21 +615,15 @@ const ApprovalsTabPanel: React.FC = () => {
 };
 
 export const NotificationsApprovalsHubPage: React.FC = () => {
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const notifications = useAppStore((s) => s.tenantNotifications[s.activeTenantId] ?? []);
-  const tenantDatasets = useAppStore((s) => s.tenantDatasets);
-  const resolvedApprovalIds = useAppStore((s) => s.resolvedApprovalIds[s.activeTenantId] ?? []);
-  const { user, can } = usePermissions();
+  const { can } = usePermissions();
+  const [unreadCount, setUnreadCount] = useState(0);
 
-  const unreadCount = notifications.filter(
-    (n) => !n.read && (!n.requiredModule || can(n.requiredModule, 'view'))
-  ).length;
-  const openApprovalsCount = (tenantDatasets[activeTenantId]?.approvalQueue ?? []).filter(
-    (item) =>
-      !resolvedApprovalIds.includes(item.id) &&
-      can(item.module, 'view') &&
-      (user?.roleCategory === 'company_super_admin' || can(item.module, 'approve'))
-  ).length;
+  useEffect(() => {
+    if (!can('notifications', 'view')) return;
+    apiRequest<{ unreadCount?: number }>('/notifications?pageSize=1')
+      .then((res) => setUnreadCount(res.unreadCount ?? 0))
+      .catch(() => {});
+  }, [can]);
 
   return (
     <TabbedWorkspaceShell
@@ -540,7 +644,6 @@ export const NotificationsApprovalsHubPage: React.FC = () => {
           label: 'Approvals',
           module: 'notifications',
           icon: <CheckSquare className="w-3.5 h-3.5" />,
-          badge: openApprovalsCount > 0 ? openApprovalsCount : undefined,
           render: () => <ApprovalsTabPanel />,
         },
       ]}

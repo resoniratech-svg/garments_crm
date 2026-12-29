@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { History, Lock, Printer, RefreshCw, Search } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { printPosReceiptHtml } from '@/utils/posPrint';
+import { apiRequest } from '@/services/apiClient';
+import { BackendStoreSalePayload, backendStoreSaleToFrontend } from '@/services/storeOpsMapper';
 import { PosSaleRecord } from '@/types/erp';
 import {
   Button,
@@ -18,12 +20,32 @@ import {
 
 export const SalesHistoryPage: React.FC = () => {
   const navigate = useNavigate();
-  const sales = useAppStore((s) => s.tenantPosSales[s.activeTenantId] ?? []);
+  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can } = usePermissions();
+  const canViewHistory = can('sales_history', 'view');
 
+  const [sales, setSales] = useState<PosSaleRecord[]>([]);
   const [search, setSearch] = useState('');
   const [methodFilter, setMethodFilter] = useState('all');
   const [selectedSale, setSelectedSale] = useState<PosSaleRecord | null>(null);
+
+  const loadData = useCallback(async () => {
+    if (!canViewHistory) return;
+    try {
+      const res = await apiRequest<{ items: BackendStoreSalePayload[] }>('/pos/sales?pageSize=100');
+      setSales((res.items ?? []).map(backendStoreSaleToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load sales history',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewHistory, addToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();

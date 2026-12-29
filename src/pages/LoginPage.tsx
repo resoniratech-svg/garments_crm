@@ -14,36 +14,51 @@ import { ResoniraLogoMark } from '@/components/branding/Logos';
 import { Button, Modal, ModalCancelButton } from '@/components/ui/primitives';
 
 export const LoginPage: React.FC = () => {
-  const loginWithCredentials = useAppStore((s) => s.loginWithCredentials);
+  const loginWithBackend = useAppStore((s) => s.loginWithBackend);
   const addToast = useAppStore((s) => s.addToast);
   const navigate = useNavigate();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [tenantSlug, setTenantSlug] = useState('');
+  const [tenantChoices, setTenantChoices] = useState<
+    Array<{ id: string; slug: string; displayName: string }>
+  >([]);
+  const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setErrorMsg(null);
-    const res = loginWithCredentials({
-      tenantCodeOrId: '',
-      identifier,
-      password,
-    });
-    if (!res.ok) {
-      setErrorMsg(res.error ?? 'Authentication failed.');
-      return;
+    setSubmitting(true);
+    try {
+      const res = await loginWithBackend({
+        identifier,
+        password,
+        tenantSlug: tenantSlug || undefined,
+      });
+      if (!res.ok) {
+        if (res.requiresTenantSelection && res.tenants && res.tenants.length > 0) {
+          setTenantChoices(res.tenants);
+          if (!tenantSlug) setTenantSlug(res.tenants[0].slug);
+        }
+        setErrorMsg(res.error ?? 'Authentication failed.');
+        return;
+      }
+      const state = useAppStore.getState();
+      const targetRoute =
+        state.environment === 'platform'
+          ? '/platform/dashboard'
+          : getDefaultTenantRoute(state.currentUser, state.tenants[state.activeTenantId]);
+      navigate(targetRoute);
+    } finally {
+      setSubmitting(false);
     }
-    const state = useAppStore.getState();
-    const targetRoute =
-      state.environment === 'platform'
-        ? '/platform/dashboard'
-        : getDefaultTenantRoute(state.currentUser, state.tenants[state.activeTenantId]);
-    navigate(targetRoute);
   };
 
   return (
@@ -94,17 +109,46 @@ export const LoginPage: React.FC = () => {
                   htmlFor="login-identifier"
                   className="block text-sm font-semibold text-slate-800 mb-1.5"
                 >
-                  Email
+                  Email or Employee Code
                 </label>
                 <input
                   id="login-identifier"
                   type="text"
                   value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
+                  onChange={(e) => {
+                    setIdentifier(e.target.value);
+                    if (tenantChoices.length > 0) {
+                      setTenantChoices([]);
+                      setTenantSlug('');
+                    }
+                  }}
                   placeholder="name@company.com"
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
                 />
               </div>
+
+              {tenantChoices.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="login-tenant-select"
+                    className="block text-sm font-semibold text-slate-800 mb-1.5"
+                  >
+                    Company Workspace
+                  </label>
+                  <select
+                    id="login-tenant-select"
+                    value={tenantSlug}
+                    onChange={(e) => setTenantSlug(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 focus:border-indigo-500"
+                  >
+                    {tenantChoices.map((t) => (
+                      <option key={t.id} value={t.slug}>
+                        {t.displayName} ({t.slug})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label
@@ -153,8 +197,8 @@ export const LoginPage: React.FC = () => {
                 </button>
               </div>
 
-              <Button type="submit" className="w-full h-10 text-sm">
-                Sign in
+              <Button type="submit" disabled={submitting} className="w-full h-10 text-sm">
+                {submitting ? 'Signing in...' : 'Sign in'}
                 <ArrowRight className="w-4 h-4" />
               </Button>
             </form>

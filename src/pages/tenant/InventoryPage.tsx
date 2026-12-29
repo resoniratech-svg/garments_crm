@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -14,11 +14,32 @@ import {
   Search,
   Wallet,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { computeAvailableStock } from '@/data/inventoryData';
-import { StockBalanceRecord, StockMovementType } from '@/types/erp';
+import {
+  OrgStore,
+  OrgWarehouse,
+  ProductRecord,
+  StockBalanceRecord,
+  StockMovementType,
+} from '@/types/erp';
+import {
+  type BackendProductPayload,
+  type BackendStockBalancePayload,
+  backendBalanceToFrontend,
+  backendProductToFrontend,
+  resolveLocationIds,
+} from '@/services/catalogInventoryMapper';
+import {
+  type BackendStorePayload,
+  type BackendUserPayload,
+  type BackendWarehousePayload,
+  backendStoreToOrgStore,
+  backendWarehouseToOrgWarehouse,
+} from '@/services/rbacMapper';
 import {
   Button,
   Card,
@@ -60,16 +81,65 @@ const ADJUSTMENT_REASONS = [
 
 export const InventoryPage: React.FC = () => {
   const navigate = useNavigate();
-  const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const recordStockOperation = useAppStore((s) => s.recordStockOperation);
-  const updateReorderLevel = useAppStore((s) => s.updateReorderLevel);
+  const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, canSeeSensitive, hasCapability } = usePermissions();
+  const canViewInventory = can('inventory', 'view');
   const branches = tenant?.branches ?? [];
+
+  const [balances, setBalances] = useState<StockBalanceRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [employees, setEmployees] = useState<Array<{ id: string; name: string; designation: string }>>([]);
+  const [loading, setLoading] = useState(true);
+  const [savingOp, setSavingOp] = useState(false);
+  const [savingReorder, setSavingReorder] = useState(false);
+
+  const loadInventoryData = useCallback(async () => {
+    if (!canViewInventory) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [balRes, prodRes, whRes, stRes, userRes] = await Promise.all([
+        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100'),
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100').catch(
+          () => ({ items: [] })
+        ),
+        apiRequest<BackendWarehousePayload[]>('/warehouses').catch(() => []),
+        apiRequest<BackendStorePayload[]>('/stores').catch(() => []),
+        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+          items: [],
+        })),
+      ]);
+
+      setBalances((balRes.items ?? []).map(backendBalanceToFrontend));
+      setProducts((prodRes.items ?? []).map((p) => backendProductToFrontend(p)));
+      setWarehouses((whRes ?? []).map(backendWarehouseToOrgWarehouse));
+      setStores((stRes ?? []).map(backendStoreToOrgStore));
+      setEmployees(
+        (userRes.items ?? []).map((u) => ({
+          id: u.id,
+          name: `${u.firstName} ${u.lastName}`.trim(),
+          designation: u.designation || u.roleLabel || 'Staff',
+        }))
+      );
+    } catch (err) {
+      addToast({
+        title: 'Failed to load inventory',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewInventory, addToast]);
+
+  useEffect(() => {
+    loadInventoryData();
+  }, [loadInventoryData]);
 
   const [tab, setTab] = useState<'all' | 'low_stock'>('all');
   const [search, setSearch] = useState('');
@@ -82,6 +152,7 @@ export const InventoryPage: React.FC = () => {
   const [opVariantId, setOpVariantId] = useState('');
   const [opWarehouseId, setOpWarehouseId] = useState('');
   const [opQty, setOpQty] = useState<number>(10);
+  const [opUnitCost, setOpUnitCost] = useState<string>('');
   const [opSupplier, setOpSupplier] = useState('');
   const [opDate, setOpDate] = useState('2026-12-14');
   const [opReason, setOpReason] = useState('');
@@ -164,6 +235,8 @@ export const InventoryPage: React.FC = () => {
 
   const fmt = (n: number) => formatTenantCurrency(tenant, n);
   const showValuation = canSeeSensitive('costPrice');
+  const canEditUnitCost =
+    user?.roleCategory === 'company_super_admin' || user?.roleCategory === 'inventory_manager';
   const canOperate =
     can('inventory', 'edit') || can('inventory', 'create') || can('inventory', 'manage');
   const canAuthorizeNegative =
@@ -178,13 +251,21 @@ export const InventoryPage: React.FC = () => {
   const openOperation = (type: StockMovementType, row?: StockBalanceRecord) => {
     const defaultVarId = row?.variantId ?? allVariants[0]?.variant.id ?? '';
     const defaultWhId = row?.warehouseId ?? allLocations[0]?.id ?? '';
+    const matchedVar = allVariants.find((x) => x.variant.id === defaultVarId)?.variant;
     setOpType(type);
     setOpVariantSearch('');
     setOpVariantId(defaultVarId);
     setOpWarehouseId(defaultWhId);
     setOpQty(type === 'Cycle Count' && row ? row.onHand : 5);
+    setOpUnitCost(
+      row && row.costPrice > 0
+        ? String(row.costPrice)
+        : matchedVar && matchedVar.costPrice > 0
+        ? String(matchedVar.costPrice)
+        : ''
+    );
     setOpSupplier('');
-    setOpDate('2026-12-14');
+    setOpDate(new Date().toISOString().slice(0, 10));
     setOpReason(
       type === 'Receipt'
         ? 'Supplier stock receipt'
@@ -230,8 +311,14 @@ export const InventoryPage: React.FC = () => {
     );
   }, [allVariants, opVariantSearch]);
 
-  const submitStockOp = (goToQr: boolean, saveAsDraft = false) => {
+  const submitStockOp = async (goToQr: boolean, saveAsDraft = false) => {
     setOpError(null);
+
+    if (!opWarehouseId) {
+      setOpError('Please select a warehouse or store location.');
+      return;
+    }
+    const locIds = resolveLocationIds(opWarehouseId, warehouses, stores);
 
     if (opType === 'Cycle Count' && countMode === 'session') {
       if (countSessionRows.length === 0) {
@@ -246,26 +333,44 @@ export const InventoryPage: React.FC = () => {
           return;
         }
       }
-      countSessionRows.forEach((row) => {
-        const variance = row.physicalQty - row.systemOnHand;
-        recordStockOperation({
-          variantId: row.variantId,
-          warehouseId: opWarehouseId,
-          type: 'Cycle Count',
-          quantity: row.physicalQty,
-          reason: opReason.trim() || COUNT_REASONS[0],
-          date: opDate,
-          remarks: opRemarks,
-          requiresApproval: variance !== 0,
+      setSavingOp(true);
+      try {
+        await apiRequest('/inventory/counts', {
+          method: 'POST',
+          body: {
+            ...locIds,
+            reason: opReason.trim() || COUNT_REASONS[0],
+            referenceNumber: opRef.trim() || undefined,
+            remarks: opRemarks.trim() || undefined,
+            items: countSessionRows.map((row) => ({
+              productVariantId: row.variantId,
+              physicalQuantity: row.physicalQty,
+            })),
+          },
         });
-      });
-      setOpOpen(false);
+        await loadInventoryData();
+        setOpOpen(false);
+        addToast({
+          title: 'Cycle count submitted',
+          description: `${countSessionRows.length} SKU count line(s) recorded.`,
+          tone: 'success',
+        });
+      } catch (err) {
+        setOpError(err instanceof ApiError ? err.message : 'Failed to submit cycle count.');
+      } finally {
+        setSavingOp(false);
+      }
       return;
     }
 
-    const currentOnHand = selectedBalance?.onHand ?? 0;
+    if (!opVariantId) {
+      setOpError('Please select a product variant.');
+      return;
+    }
+
     const currentReserved = selectedBalance?.reserved ?? 0;
     const currentDamaged = selectedBalance?.damaged ?? 0;
+    const currentOnHand = selectedBalance?.onHand ?? 0;
     const currentAvail = selectedBalance ? computeAvailableStock(selectedBalance) : 0;
 
     if (opType === 'Issue') {
@@ -290,10 +395,13 @@ export const InventoryPage: React.FC = () => {
     }
 
     let finalQty = Number(opQty);
-    let classifyAsDamaged = false;
-    let needsApproval = false;
 
-    if (opType === 'Cycle Count') {
+    if (opType === 'Receipt') {
+      if (!Number.isFinite(finalQty) || finalQty <= 0) {
+        setOpError('Receipt quantity must be greater than zero.');
+        return;
+      }
+    } else if (opType === 'Cycle Count') {
       if (finalQty < 0) {
         setOpError('Physical counted quantity cannot be negative.');
         return;
@@ -304,8 +412,6 @@ export const InventoryPage: React.FC = () => {
         );
         return;
       }
-      const variance = finalQty - currentOnHand;
-      needsApproval = variance !== 0;
     } else if (opType === 'Adjustment') {
       const mag = Math.abs(Number(opQty));
       if (!Number.isFinite(mag) || mag === 0) {
@@ -316,8 +422,8 @@ export const InventoryPage: React.FC = () => {
         setOpError('Reason is required for Stock Adjustment.');
         return;
       }
-      finalQty = opAdjDirection === 'Increase' ? mag : -mag;
-      classifyAsDamaged = opAdjDirection === 'Decrease' && opReason === 'Damaged Stock';
+      const delta = opAdjDirection === 'Increase' ? mag : -mag;
+      const classifyAsDamaged = opAdjDirection === 'Decrease' && opReason === 'Damaged Stock';
 
       if (classifyAsDamaged && mag > currentAvail) {
         setOpError(
@@ -325,13 +431,12 @@ export const InventoryPage: React.FC = () => {
         );
         return;
       }
-      if (!classifyAsDamaged && currentOnHand + finalQty < currentReserved + currentDamaged) {
+      if (!classifyAsDamaged && currentOnHand + delta < currentReserved + currentDamaged) {
         setOpError(
-          `Resulting On-Hand (${currentOnHand + finalQty}) cannot violate locked reserved + damaged (${currentReserved + currentDamaged}).`
+          `Resulting On-Hand (${currentOnHand + delta}) cannot violate locked reserved + damaged (${currentReserved + currentDamaged}).`
         );
         return;
       }
-      needsApproval = !canAuthorizeNegative;
       if (!opConfirmStep && !saveAsDraft) {
         setOpConfirmStep(true);
         return;
@@ -346,37 +451,94 @@ export const InventoryPage: React.FC = () => {
         ? COUNT_REASONS[0]
         : '');
 
-    const res = recordStockOperation({
-      variantId: opVariantId,
-      warehouseId: opWarehouseId,
-      type: opType,
-      quantity: finalQty,
-      reason: effectiveReason,
-      reference: opRef,
-      supplier: opSupplier,
-      date: opDate,
-      remarks: opRemarks,
-      allowNegative: false,
-      issueToType: opType === 'Issue' ? opIssueToType : undefined,
-      issueToTarget: opType === 'Issue' ? opIssueToTarget : undefined,
-      adjustmentDirection: opType === 'Adjustment' ? opAdjDirection : undefined,
-      classifyAsDamaged,
-      requiresApproval: needsApproval,
-      saveAsDraft,
-    });
-    if (!res.ok) {
-      setOpError(res.error ?? 'Operation failed.');
-      return;
-    }
-    setOpOpen(false);
-    if (goToQr) {
-      const matched = allVariants.find((x) => x.variant.id === opVariantId);
-      if (matched) {
-        const qtyCopies = Math.max(1, Math.min(500, Number(opQty) || 1));
-        navigate(
-          `/product-catalogue?tab=qr&sku=${encodeURIComponent(matched.variant.sku)}&copies=${qtyCopies}`
-        );
+    setSavingOp(true);
+    try {
+      if (opType === 'Receipt') {
+        const parsedCost = Number(opUnitCost);
+        await apiRequest('/inventory/receipts', {
+          method: 'POST',
+          body: {
+            productVariantId: opVariantId,
+            ...locIds,
+            quantity: Number(opQty),
+            ...(canEditUnitCost && opUnitCost.trim() !== '' && Number.isFinite(parsedCost) && parsedCost >= 0
+              ? { unitCost: parsedCost }
+              : {}),
+            supplierName: opSupplier.trim() || undefined,
+            referenceNumber: opRef.trim() || undefined,
+            occurredAt: opDate || undefined,
+            reason: effectiveReason || undefined,
+            remarks: opRemarks.trim() || undefined,
+          },
+        });
+      } else if (opType === 'Issue') {
+        await apiRequest('/inventory/issues', {
+          method: 'POST',
+          body: {
+            productVariantId: opVariantId,
+            ...locIds,
+            quantity: Number(opQty),
+            reason: effectiveReason,
+            issueToType: opIssueToType,
+            issueToTarget: opIssueToTarget.trim() || undefined,
+            referenceNumber: opRef.trim() || undefined,
+            occurredAt: opDate || undefined,
+            remarks: opRemarks.trim() || undefined,
+            saveAsDraft,
+          },
+        });
+      } else if (opType === 'Cycle Count') {
+        await apiRequest('/inventory/counts', {
+          method: 'POST',
+          body: {
+            ...locIds,
+            reason: effectiveReason,
+            referenceNumber: opRef.trim() || undefined,
+            remarks: opRemarks.trim() || undefined,
+            items: [
+              {
+                productVariantId: opVariantId,
+                physicalQuantity: Number(opQty),
+              },
+            ],
+          },
+        });
+      } else if (opType === 'Adjustment') {
+        await apiRequest('/inventory/adjustments', {
+          method: 'POST',
+          body: {
+            productVariantId: opVariantId,
+            ...locIds,
+            direction: opAdjDirection,
+            quantity: Math.abs(Number(opQty)),
+            reason: effectiveReason,
+            referenceNumber: opRef.trim() || undefined,
+            remarks: opRemarks.trim() || undefined,
+            saveAsDraft,
+          },
+        });
       }
+
+      await loadInventoryData();
+      setOpOpen(false);
+      addToast({
+        title: `${opType} recorded`,
+        description: saveAsDraft ? 'Saved as draft.' : 'Inventory ledger updated.',
+        tone: 'success',
+      });
+      if (goToQr) {
+        const matched = allVariants.find((x) => x.variant.id === opVariantId);
+        if (matched) {
+          const qtyCopies = Math.max(1, Math.min(500, Number(opQty) || 1));
+          navigate(
+            `/product-catalogue?tab=qr&sku=${encodeURIComponent(matched.variant.sku)}&copies=${qtyCopies}`
+          );
+        }
+      }
+    } catch (err) {
+      setOpError(err instanceof ApiError ? err.message : 'Operation failed.');
+    } finally {
+      setSavingOp(false);
     }
   };
 
@@ -397,7 +559,7 @@ export const InventoryPage: React.FC = () => {
         onNavigate={(to) => navigate(to)}
         actions={
           canOperate ? (
-            <Button size="sm" onClick={() => openOperation('Receipt')}>
+            <Button size="sm" disabled={loading} onClick={() => openOperation('Receipt')}>
               <Plus className="w-3.5 h-3.5" /> Record Stock Movement
             </Button>
           ) : undefined
@@ -654,6 +816,7 @@ export const InventoryPage: React.FC = () => {
               <Button
                 type="button"
                 variant="outline"
+                disabled={savingOp}
                 onClick={() => submitStockOp(true)}
               >
                 <QrCode className="w-3.5 h-3.5" />
@@ -664,14 +827,17 @@ export const InventoryPage: React.FC = () => {
               <Button
                 type="button"
                 variant="outline"
+                disabled={savingOp}
                 onClick={() => submitStockOp(false, true)}
               >
                 Save as Draft
               </Button>
             )}
-            <Button type="submit" form="stock-op-form">
+            <Button type="submit" form="stock-op-form" disabled={savingOp}>
               <Check className="w-3.5 h-3.5" />
-              {opConfirmStep
+              {savingOp
+                ? 'Saving...'
+                : opConfirmStep
                 ? `Confirm & ${opType === 'Adjustment' && !canAuthorizeNegative ? 'Submit for Approval' : 'Post Movement'}`
                 : opType === 'Cycle Count'
                 ? countMode === 'single' && selectedBalance && Number(opQty) !== selectedBalance.onHand
@@ -1217,7 +1383,7 @@ export const InventoryPage: React.FC = () => {
                 );
               })()}
 
-              {/* Reference & Supplier / Reorder */}
+              {/* Reference, Supplier & Unit Cost */}
               {(opType === 'Receipt' || opType === 'Issue') && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -1243,6 +1409,23 @@ export const InventoryPage: React.FC = () => {
                         onChange={(e) => setOpSupplier(e.target.value)}
                         placeholder="e.g. Tiruppur Looms Pvt Ltd"
                         className="w-full h-9 px-3 rounded-lg border border-slate-200"
+                      />
+                    </div>
+                  )}
+                  {opType === 'Receipt' && showValuation && (
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Receipt Unit Cost {!canEditUnitCost ? '(Read-Only)' : '(Optional)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={opUnitCost}
+                        disabled={!canEditUnitCost}
+                        onChange={(e) => setOpUnitCost(e.target.value)}
+                        placeholder="e.g. 450"
+                        className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums disabled:bg-slate-100 disabled:text-slate-500"
                       />
                     </div>
                   )}
@@ -1423,9 +1606,33 @@ export const InventoryPage: React.FC = () => {
                       type="button"
                       variant="outline"
                       size="sm"
-                      onClick={() => updateReorderLevel(viewBalance.id, reorderDraft)}
+                      disabled={savingReorder}
+                      onClick={async () => {
+                        setSavingReorder(true);
+                        try {
+                          await apiRequest(`/inventory/balances/${viewBalance.id}/reorder-level`, {
+                            method: 'PATCH',
+                            body: { reorderLevel: reorderDraft },
+                          });
+                          await loadInventoryData();
+                          addToast({
+                            title: 'Reorder level updated',
+                            description: `${viewBalance.sku} alert threshold set to ${reorderDraft}.`,
+                            tone: 'success',
+                          });
+                        } catch (err) {
+                          addToast({
+                            title: 'Update failed',
+                            description:
+                              err instanceof ApiError ? err.message : 'Unable to update reorder level',
+                            tone: 'error',
+                          });
+                        } finally {
+                          setSavingReorder(false);
+                        }
+                      }}
                     >
-                      Save Reorder Level
+                      {savingReorder ? 'Saving...' : 'Save Reorder Level'}
                     </Button>
                   )}
                 </div>

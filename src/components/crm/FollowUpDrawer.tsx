@@ -1,14 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, CalendarPlus, CheckCircle2 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
+import { type BackendUserPayload } from '@/services/rbacMapper';
 import { CrmActivityRecord } from '@/types/erp';
-import { CRM_TODAY_DATE, shiftIsoDate } from '@/data/crmOpsData';
 import { Button, Drawer, ModalActions, ModalCancelButton } from '@/components/ui/primitives';
+
+function tomorrowIso(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
 
 interface ScheduleFollowUpDrawerProps {
   open: boolean;
   onClose: () => void;
+  onSaved?: () => void;
   targetType: 'lead' | 'customer';
   leadId?: string;
   customerId?: string;
@@ -19,23 +27,22 @@ interface ScheduleFollowUpDrawerProps {
 export const ScheduleFollowUpDrawer: React.FC<ScheduleFollowUpDrawerProps> = ({
   open,
   onClose,
+  onSaved,
   targetType,
   leadId,
   customerId,
   entityName,
   defaultEmployeeId,
 }) => {
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const addFollowUpActivity = useAppStore((s) => s.addFollowUpActivity);
+  const addToast = useAppStore((s) => s.addToast);
   const { user } = usePermissions();
 
-  const activeEmployees = useMemo(
-    () => employees.filter((e) => e.status === 'active'),
-    [employees]
-  );
-
+  const [activeEmployees, setActiveEmployees] = useState<
+    Array<{ id: string; name: string; designation: string }>
+  >([]);
+  const [saving, setSaving] = useState(false);
   const [title, setTitle] = useState('');
-  const [date, setDate] = useState(shiftIsoDate(CRM_TODAY_DATE, 1));
+  const [date, setDate] = useState(tomorrowIso);
   const [time, setTime] = useState('11:00');
   const [employeeId, setEmployeeId] = useState('');
   const [notes, setNotes] = useState('');
@@ -43,29 +50,73 @@ export const ScheduleFollowUpDrawer: React.FC<ScheduleFollowUpDrawerProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    let active = true;
     setTitle(entityName ? `Follow-up: ${entityName}` : '');
-    setDate(shiftIsoDate(CRM_TODAY_DATE, 1));
+    setDate(tomorrowIso());
     setTime('11:00');
-    setEmployeeId(defaultEmployeeId || user?.id || activeEmployees[0]?.id || '');
+    setEmployeeId(defaultEmployeeId || user?.id || '');
     setNotes('');
     setReminderSet(true);
-  }, [open, entityName, defaultEmployeeId, user, activeEmployees]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+    apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100')
+      .then((res) => {
+        if (!active) return;
+        const emps = (res.items ?? [])
+          .filter((u) => u.status === 'ACTIVE')
+          .map((u) => ({
+            id: u.id,
+            name: `${u.firstName} ${u.lastName}`.trim(),
+            designation: u.designation || u.roleLabel || 'Staff',
+          }));
+        if (emps.length === 0 && user) {
+          emps.push({ id: user.id, name: user.name, designation: user.roleLabel || 'Staff' });
+        }
+        setActiveEmployees(emps);
+        setEmployeeId((prev) => prev || defaultEmployeeId || user?.id || emps[0]?.id || '');
+      })
+      .catch(() => {
+        if (!active || !user) return;
+        setActiveEmployees([
+          { id: user.id, name: user.name, designation: user.roleLabel || 'Staff' },
+        ]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [open, entityName, defaultEmployeeId, user]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!date) return;
-    addFollowUpActivity({
-      targetType,
-      leadId,
-      customerId,
-      employeeId,
-      title: title.trim() || `Follow-up: ${entityName || 'Account'}`,
-      description: notes.trim() || 'Scheduled follow-up.',
-      date,
-      time,
-      reminderSet,
-    });
-    onClose();
+    setSaving(true);
+    try {
+      await apiRequest('/follow-ups', {
+        method: 'POST',
+        body: {
+          targetType: targetType === 'lead' ? 'LEAD' : 'CUSTOMER',
+          leadId: targetType === 'lead' ? leadId ?? null : null,
+          customerId: targetType === 'customer' ? customerId ?? null : null,
+          assignedEmployeeId: employeeId || undefined,
+          title: title.trim() || `Follow-up: ${entityName || 'Account'}`,
+          description: notes.trim() || null,
+          dueDate: date,
+          dueTime: time || null,
+          reminderSet,
+        },
+      });
+      addToast({ title: 'Follow-up scheduled', tone: 'success' });
+      onSaved?.();
+      onClose();
+    } catch (err) {
+      addToast({
+        title: 'Failed to schedule follow-up',
+        description: err instanceof ApiError ? err.message : 'Unable to save follow-up.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -154,7 +205,9 @@ export const ScheduleFollowUpDrawer: React.FC<ScheduleFollowUpDrawerProps> = ({
 
         <ModalActions>
           <ModalCancelButton />
-          <Button type="submit">Save Follow-up</Button>
+          <Button type="submit" disabled={saving}>
+            {saving ? 'Saving...' : 'Save Follow-up'}
+          </Button>
         </ModalActions>
       </form>
     </Drawer>
@@ -164,16 +217,19 @@ export const ScheduleFollowUpDrawer: React.FC<ScheduleFollowUpDrawerProps> = ({
 interface CompleteFollowUpDrawerProps {
   activity: CrmActivityRecord | null;
   onClose: () => void;
+  onSaved?: () => void;
   onScheduleNext?: (completedActivity: CrmActivityRecord) => void;
 }
 
 export const CompleteFollowUpDrawer: React.FC<CompleteFollowUpDrawerProps> = ({
   activity,
   onClose,
+  onSaved,
   onScheduleNext,
 }) => {
-  const completeFollowUpActivity = useAppStore((s) => s.completeFollowUpActivity);
+  const addToast = useAppStore((s) => s.addToast);
   const [outcomeNotes, setOutcomeNotes] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (activity) {
@@ -181,16 +237,31 @@ export const CompleteFollowUpDrawer: React.FC<CompleteFollowUpDrawerProps> = ({
     }
   }, [activity]);
 
-  const handleComplete = (scheduleAnother: boolean) => {
+  const handleComplete = async (scheduleAnother: boolean) => {
     if (!activity) return;
-    completeFollowUpActivity(
-      activity.id,
-      outcomeNotes.trim() || 'Follow-up completed'
-    );
-    const target = activity;
-    onClose();
-    if (scheduleAnother && onScheduleNext) {
-      onScheduleNext(target);
+    setSaving(true);
+    try {
+      await apiRequest(`/follow-ups/${activity.id}/complete`, {
+        method: 'POST',
+        body: {
+          completionNotes: outcomeNotes.trim() || 'Follow-up completed',
+        },
+      });
+      addToast({ title: 'Follow-up completed', tone: 'success' });
+      const target = activity;
+      onSaved?.();
+      onClose();
+      if (scheduleAnother && onScheduleNext) {
+        onScheduleNext(target);
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to complete follow-up',
+        description: err instanceof ApiError ? err.message : 'Unable to complete follow-up.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -238,15 +309,16 @@ export const CompleteFollowUpDrawer: React.FC<CompleteFollowUpDrawerProps> = ({
                 <Button
                   type="button"
                   variant="outline"
+                  disabled={saving}
                   onClick={() => handleComplete(true)}
                 >
                   <CalendarPlus className="w-3.5 h-3.5" />
                   Complete & Schedule Next
                 </Button>
               )}
-              <Button type="submit">
+              <Button type="submit" disabled={saving}>
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                Complete
+                {saving ? 'Saving...' : 'Complete'}
               </Button>
             </div>
           </ModalActions>

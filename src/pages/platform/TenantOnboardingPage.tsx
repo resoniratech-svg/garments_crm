@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   UserPlus,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { TenantConfig, TenantModuleKey, TenantTheme } from '@/types/erp';
 import { ALL_TENANT_MODULES } from '@/data/tenants';
@@ -68,14 +69,39 @@ const STEPS = [
   { num: 5, label: 'Review & Activate', icon: CheckCircle2 },
 ];
 
+interface OnboardingPlanOption {
+  id: string;
+  name: string;
+  seatLimit: number;
+  storageLimitGb: number;
+  monthlyFee: number;
+  annualFee: number;
+}
+
+interface OnboardingApiResult {
+  tenant: {
+    id: string;
+    workspaceCode: string;
+    name: string;
+  };
+  companySuperAdmin: {
+    id: string;
+    name: string;
+    email: string;
+    employeeCode: string | null;
+  };
+}
+
 export const TenantOnboardingPage: React.FC = () => {
   const navigate = useNavigate();
-  const onboardNewTenant = useAppStore((s) => s.onboardNewTenant);
   const addToast = useAppStore((s) => s.addToast);
 
   const [step, setStep] = useState(1);
+  const [activating, setActivating] = useState(false);
+  const [planOptions, setPlanOptions] = useState<OnboardingPlanOption[]>([]);
   const [activatedResult, setActivatedResult] = useState<{
     tenantId: string;
+    workspaceCode: string;
     adminUsername: string;
   } | null>(null);
 
@@ -109,6 +135,23 @@ export const TenantOnboardingPage: React.FC = () => {
   const [showAdminPass, setShowAdminPass] = useState(false);
   const [showAdminConfirmPass, setShowAdminConfirmPass] = useState(false);
   const [customCurrencyMode, setCustomCurrencyMode] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const plans = await apiRequest<OnboardingPlanOption[]>('/platform/plans');
+        if (active && Array.isArray(plans)) {
+          setPlanOptions(plans);
+        }
+      } catch {
+        // Non-blocking: manual limits and price remain editable
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const validateStep = (s: number): boolean => {
     if (s === 1 && (!form.name.trim() || !form.code.trim())) {
@@ -161,9 +204,56 @@ export const TenantOnboardingPage: React.FC = () => {
     setStep((s) => Math.min(5, s + 1));
   };
 
-  const handleActivate = () => {
-    const res = onboardNewTenant(form);
-    setActivatedResult(res);
+  const handleActivate = async () => {
+    setActivating(true);
+    try {
+      const res = await apiRequest<OnboardingApiResult>('/platform/onboarding', {
+        method: 'POST',
+        body: {
+          name: form.name.trim(),
+          code: form.code.trim().toUpperCase(),
+          legalName: form.legalName.trim() || null,
+          sectorDescriptor: form.sectorDescriptor.trim() || null,
+          region: form.region.trim() || null,
+          currency: form.currency.trim().toUpperCase(),
+          currencySymbol: form.currencySymbol.trim(),
+          timezone: form.timezone.trim(),
+          dateFormat: form.dateFormat.trim(),
+          hqBranchName: form.hqBranchName.trim() || null,
+          hqCity: form.hqCity.trim() || null,
+          logoVariant: form.logoVariant,
+          theme: form.theme,
+          planName: form.plan,
+          billingCycle: form.billingCycle,
+          subscriptionPrice: form.subscriptionPrice,
+          seatsLimit: form.seatsLimit,
+          storageLimitGb: form.storageLimitGb,
+          enabledModules: form.enabledModules,
+          superAdminName: form.superAdminName.trim(),
+          superAdminCode: form.superAdminCode.trim() || null,
+          superAdminEmail: form.superAdminEmail.trim(),
+          superAdminPassword: form.superAdminPassword,
+        },
+      });
+      setActivatedResult({
+        tenantId: res.tenant.id,
+        workspaceCode: res.tenant.workspaceCode,
+        adminUsername: res.companySuperAdmin.email,
+      });
+      addToast({
+        title: `${res.tenant.name} workspace activated`,
+        description: `Code ${res.tenant.workspaceCode} provisioned in PostgreSQL.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Tenant onboarding failed',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setActivating(false);
+    }
   };
 
   return (
@@ -477,6 +567,48 @@ export const TenantOnboardingPage: React.FC = () => {
 
               {step === 3 && (
                 <div className="space-y-5">
+                  {planOptions.length > 0 && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Subscription Tier Preset
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {planOptions.map((tier) => {
+                          const selected = form.plan === tier.name;
+                          return (
+                            <button
+                              key={tier.id}
+                              type="button"
+                              onClick={() =>
+                                setForm({
+                                  ...form,
+                                  plan: tier.name as 'Enterprise' | 'Scale' | 'Growth' | 'Starter',
+                                  seatsLimit: tier.seatLimit,
+                                  storageLimitGb: tier.storageLimitGb,
+                                  subscriptionPrice:
+                                    form.billingCycle === 'Annual'
+                                      ? tier.annualFee
+                                      : tier.monthlyFee,
+                                })
+                              }
+                              className={cn(
+                                'p-3 rounded-xl border text-left transition-all',
+                                selected
+                                  ? 'border-accent bg-accent-soft/40 ring-1 ring-accent'
+                                  : 'border-slate-200 hover:bg-slate-50'
+                              )}
+                            >
+                              <p className="text-xs font-bold text-slate-900">{tier.name}</p>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {tier.seatLimit} seats • {tier.storageLimitGb} GB
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Manual Price & Billing Cycle */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
@@ -771,9 +903,9 @@ export const TenantOnboardingPage: React.FC = () => {
                     <ArrowRight className="w-3.5 h-3.5" />
                   </Button>
                 ) : (
-                  <Button onClick={handleActivate}>
+                  <Button onClick={handleActivate} disabled={activating}>
                     <Rocket className="w-3.5 h-3.5" />
-                    Activate Tenant Workspace
+                    {activating ? 'Activating Workspace...' : 'Activate Tenant Workspace'}
                   </Button>
                 )}
               </div>

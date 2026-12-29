@@ -136,6 +136,24 @@ import { ALL_TENANT_MODULES, TENANT_CONFIGS } from '@/data/tenants';
 import { TENANT_DASHBOARD_DATA } from '@/data/tenantDatasets';
 import { buildCompanySuperAdminProfile, PLATFORM_SUPER_ADMIN } from '@/data/users';
 import {
+  ApiError,
+  apiRequest,
+  clearStoredTokens,
+  fetchAuthorizedAssetBlobUrl,
+  getStoredTokens,
+  saveStoredTokens,
+} from '@/services/apiClient';
+import {
+  type BackendPlatformAdminPayload,
+  type BackendTenantAuthPayload,
+  mapBackendPlatformAdminToUser,
+  mapBackendTenantPayload,
+} from '@/services/authHydration';
+import {
+  type BackendBranchPayload,
+  backendBranchToTenantBranch,
+} from '@/services/rbacMapper';
+import {
   buildStandardRoleTemplates,
   INITIAL_EMPLOYEES,
   INITIAL_PERMISSION_HISTORY,
@@ -178,6 +196,7 @@ export interface OnboardTenantPayload {
 
 interface AppState {
   currentUser: UserAccount | null;
+  authBooting: boolean;
   activeTenantId: TenantId;
   environment: EnvironmentMode;
   sidebarCollapsed: boolean;
@@ -256,6 +275,17 @@ interface AppState {
   };
 
   // Session & Navigation Actions
+  loginWithBackend: (params: {
+    identifier: string;
+    password: string;
+    tenantSlug?: string;
+  }) => Promise<{
+    ok: boolean;
+    error?: string;
+    requiresTenantSelection?: boolean;
+    tenants?: Array<{ id: string; slug: string; displayName: string }>;
+  }>;
+  hydrateAuthSession: () => Promise<void>;
   loginAsDemoRole: (role: RoleCategory, tenantId?: TenantId, specificUserId?: string) => void;
   loginAsEmployee: (employeeId: string, tenantId?: TenantId) => void;
   loginWithCredentials: (params: {
@@ -264,7 +294,7 @@ interface AppState {
     password: string;
   }) => { ok: boolean; error?: string };
   switchTenantDemo: (tenantId: TenantId) => void;
-  signOut: () => void;
+  signOut: (silent?: boolean) => Promise<void>;
   toggleSidebar: () => void;
   setMobileMenuOpen: (open: boolean) => void;
   setCommandSearchOpen: (open: boolean) => void;
@@ -276,6 +306,7 @@ interface AppState {
   dismissToast: (id: string) => void;
 
   // Phase 2 Actions
+  syncTenantConfig: (tenantId: string, updates: Partial<TenantConfig>) => void;
   onboardNewTenant: (payload: OnboardTenantPayload) => { tenantId: string; adminUsername: string };
   updateTenantBranding: (
     tenantId: string,
@@ -682,6 +713,7 @@ export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
   currentUser: null,
+  authBooting: Boolean(getStoredTokens()),
   activeTenantId: 'alpha',
   environment: 'tenant',
   sidebarCollapsed: false,
@@ -803,6 +835,352 @@ export const useAppStore = create<AppState>()(
     maxSupportMinutes: 60,
     enforceMfa: true,
     defaultRegion: 'APAC-South',
+  },
+
+  loginWithBackend: async ({ identifier, password, tenantSlug }) => {
+    const cleanId = identifier.trim();
+    if (!cleanId || !password) {
+      return { ok: false, error: 'Please enter your email/employee code and password.' };
+    }
+
+    type PlatformLoginResp = {
+      environment: 'platform';
+      tokens: { accessToken: string; refreshToken: string };
+      platformAdmin: BackendPlatformAdminPayload;
+    };
+    type TenantLoginResp = BackendTenantAuthPayload & {
+      environment: 'tenant';
+      tokens: { accessToken: string; refreshToken: string };
+    };
+
+    try {
+      const data = await apiRequest<PlatformLoginResp | TenantLoginResp>('/auth/login', {
+        method: 'POST',
+        skipAuth: true,
+        body: {
+          identifier: cleanId,
+          password,
+          ...(tenantSlug?.trim() ? { tenantSlug: tenantSlug.trim() } : {}),
+        },
+      });
+
+      if (data.environment === 'platform') {
+        saveStoredTokens({
+          accessToken: data.tokens.accessToken,
+          refreshToken: data.tokens.refreshToken,
+          environment: 'platform',
+        });
+        const user = mapBackendPlatformAdminToUser(data.platformAdmin);
+        applyTenantCssVariables(null);
+        set({
+          currentUser: user,
+          environment: 'platform',
+          authBooting: false,
+          mobileMenuOpen: false,
+        });
+        get().addToast({
+          title: 'Signed in to Resonira Platform Console',
+          description: `${user.name} (${user.roleLabel})`,
+          tone: 'info',
+        });
+        return { ok: true };
+      }
+
+      saveStoredTokens({
+        accessToken: data.tokens.accessToken,
+        refreshToken: data.tokens.refreshToken,
+        environment: 'tenant',
+      });
+      const { user, tenant } = mapBackendTenantPayload(data);
+      const state = get();
+      const emptyCrm = createDefaultCrmOpsForTenant(tenant);
+      const emptyCat = createDefaultCatalogueTargetsForTenant(tenant);
+      const emptyInv = createDefaultInventoryForTenant(tenant);
+      const emptySB = createDefaultSalesBillingForTenant(tenant);
+      const emptySO = createDefaultStoreOpsForTenant(tenant);
+      const emptyAS = createDefaultAuditSettingsForTenant(tenant);
+      const emptyDataset: TenantDashboardData = state.tenantDatasets[tenant.id] ?? {
+        kpis: {
+          monthlyRevenue: 0,
+          revenueDelta: 'Live Workspace',
+          activeOrders: 0,
+          ordersPendingApproval: 0,
+          openQuotations: 0,
+          quotationConversionRate: '0%',
+          receivablesOutstanding: 0,
+          overdueInvoicesCount: 0,
+          activeCustomers: 0,
+          newCustomersThisMonth: 0,
+          activeEmployees: 1,
+          checkedInToday: 0,
+          lowStockSkus: 0,
+          stockUnitsOnHand: 0,
+          stockValuation: 0,
+          pendingTasksCount: 0,
+          overdueTasksCount: 0,
+          posTodaySales: 0,
+          posTransactionsToday: 0,
+          pendingDispatches: 0,
+          myTargetAmount: 0,
+          myAchievedAmount: 0,
+          directReportsTargetAmount: 0,
+          directReportsAchievedAmount: 0,
+        },
+        salesTrend: [],
+        stockTrend: [],
+        recentActivities: [],
+        approvalQueue: [],
+        tasksPreview: [],
+        lowStockItems: [],
+        notifications: [],
+        topPerformers: [],
+        storeTransactions: [],
+      };
+
+      applyTenantCssVariables(tenant);
+      set((s) => ({
+        currentUser: user,
+        activeTenantId: tenant.id,
+        environment: 'tenant',
+        authBooting: false,
+        mobileMenuOpen: false,
+        tenants: { ...s.tenants, [tenant.id]: tenant },
+        tenantDatasets: { ...s.tenantDatasets, [tenant.id]: emptyDataset },
+        tenantEmployees: { ...s.tenantEmployees, [tenant.id]: s.tenantEmployees[tenant.id] ?? [] },
+        tenantTeams: { ...s.tenantTeams, [tenant.id]: s.tenantTeams[tenant.id] ?? [] },
+        tenantRoleTemplates: { ...s.tenantRoleTemplates, [tenant.id]: s.tenantRoleTemplates[tenant.id] ?? [] },
+        tenantPermissionHistory: { ...s.tenantPermissionHistory, [tenant.id]: s.tenantPermissionHistory[tenant.id] ?? [] },
+        tenantLabelHistory: { ...s.tenantLabelHistory, [tenant.id]: s.tenantLabelHistory[tenant.id] ?? [] },
+        tenantNotifications: { ...s.tenantNotifications, [tenant.id]: s.tenantNotifications[tenant.id] ?? [] },
+        tenantNotificationPrefs: {
+          ...s.tenantNotificationPrefs,
+          [tenant.id]: s.tenantNotificationPrefs[tenant.id] ?? { ...DEFAULT_NOTIFICATION_PREFS },
+        },
+        tenantStores: { ...s.tenantStores, [tenant.id]: s.tenantStores[tenant.id] ?? emptyCrm.stores },
+        tenantWarehouses: { ...s.tenantWarehouses, [tenant.id]: s.tenantWarehouses[tenant.id] ?? emptyCrm.warehouses },
+        tenantLeads: { ...s.tenantLeads, [tenant.id]: s.tenantLeads[tenant.id] ?? emptyCrm.leads },
+        tenantCustomers: { ...s.tenantCustomers, [tenant.id]: s.tenantCustomers[tenant.id] ?? emptyCrm.customers },
+        tenantCalls: { ...s.tenantCalls, [tenant.id]: s.tenantCalls[tenant.id] ?? emptyCrm.calls },
+        activities: { ...s.activities, [tenant.id]: s.activities[tenant.id] ?? emptyCrm.activities },
+        tenantAttendance: { ...s.tenantAttendance, [tenant.id]: s.tenantAttendance[tenant.id] ?? emptyCrm.attendance },
+        tenantLeaves: { ...s.tenantLeaves, [tenant.id]: s.tenantLeaves[tenant.id] ?? [] },
+        tenantLeaveBalances: { ...s.tenantLeaveBalances, [tenant.id]: s.tenantLeaveBalances[tenant.id] ?? {} },
+        tenantVisits: { ...s.tenantVisits, [tenant.id]: s.tenantVisits[tenant.id] ?? emptyCrm.visits },
+        tenantTasks: { ...s.tenantTasks, [tenant.id]: s.tenantTasks[tenant.id] ?? emptyCrm.tasks },
+        tenantMeetings: { ...s.tenantMeetings, [tenant.id]: s.tenantMeetings[tenant.id] ?? emptyCrm.meetings },
+        tenantTargetSettings: { ...s.tenantTargetSettings, [tenant.id]: s.tenantTargetSettings[tenant.id] ?? emptyCat.targetSettings },
+        tenantTargets: { ...s.tenantTargets, [tenant.id]: s.tenantTargets[tenant.id] ?? emptyCat.targets },
+        tenantAttributes: { ...s.tenantAttributes, [tenant.id]: s.tenantAttributes[tenant.id] ?? emptyCat.attributes },
+        tenantCategories: { ...s.tenantCategories, [tenant.id]: s.tenantCategories[tenant.id] ?? emptyCat.categories },
+        tenantProducts: { ...s.tenantProducts, [tenant.id]: s.tenantProducts[tenant.id] ?? emptyCat.products },
+        tenantStockBalances: { ...s.tenantStockBalances, [tenant.id]: s.tenantStockBalances[tenant.id] ?? emptyInv.balances },
+        tenantStockMovements: { ...s.tenantStockMovements, [tenant.id]: s.tenantStockMovements[tenant.id] ?? emptyInv.movements },
+        tenantStockTransfers: { ...s.tenantStockTransfers, [tenant.id]: s.tenantStockTransfers[tenant.id] ?? emptyInv.transfers },
+        tenantQuotations: { ...s.tenantQuotations, [tenant.id]: s.tenantQuotations[tenant.id] ?? emptySB.quotations },
+        tenantSalesOrders: { ...s.tenantSalesOrders, [tenant.id]: s.tenantSalesOrders[tenant.id] ?? emptySB.orders },
+        tenantDispatches: { ...s.tenantDispatches, [tenant.id]: s.tenantDispatches[tenant.id] ?? emptySB.dispatches },
+        tenantInvoices: { ...s.tenantInvoices, [tenant.id]: s.tenantInvoices[tenant.id] ?? emptySB.invoices },
+        tenantPayments: { ...s.tenantPayments, [tenant.id]: s.tenantPayments[tenant.id] ?? emptySB.payments },
+        tenantLedgerEntries: { ...s.tenantLedgerEntries, [tenant.id]: s.tenantLedgerEntries[tenant.id] ?? emptySB.ledger },
+        tenantPosSales: { ...s.tenantPosSales, [tenant.id]: s.tenantPosSales[tenant.id] ?? emptySO.posSales },
+        tenantReturns: { ...s.tenantReturns, [tenant.id]: s.tenantReturns[tenant.id] ?? emptySO.returns },
+        tenantCreditNotes: { ...s.tenantCreditNotes, [tenant.id]: s.tenantCreditNotes[tenant.id] ?? emptySO.creditNotes },
+        tenantStoreCredits: { ...s.tenantStoreCredits, [tenant.id]: s.tenantStoreCredits[tenant.id] ?? emptySO.storeCredits },
+        tenantDailyClosings: { ...s.tenantDailyClosings, [tenant.id]: s.tenantDailyClosings[tenant.id] ?? emptySO.dailyClosings },
+        tenantAuditLogs: { ...s.tenantAuditLogs, [tenant.id]: s.tenantAuditLogs[tenant.id] ?? emptyAS.auditLogs },
+        tenantExtendedSettings: { ...s.tenantExtendedSettings, [tenant.id]: s.tenantExtendedSettings[tenant.id] ?? emptyAS.settings },
+        resolvedApprovalIds: { ...s.resolvedApprovalIds, [tenant.id]: s.resolvedApprovalIds[tenant.id] ?? [] },
+      }));
+      get().addToast({
+        title: `Signed in to ${tenant.name}`,
+        description: `${user.name} (${user.roleLabel})`,
+        tone: 'success',
+      });
+      void (async () => {
+        const patch: Partial<TenantConfig> = {};
+        if (data.tenant.branding?.logoFileId) {
+          const blobUrl = await fetchAuthorizedAssetBlobUrl('/company-settings/logo').catch(
+            () => null
+          );
+          if (blobUrl) patch.logoUrl = blobUrl;
+        }
+        if (data.permissions.includes('org:read')) {
+          const branches = await apiRequest<BackendBranchPayload[]>('/branches').catch(() => null);
+          if (Array.isArray(branches)) {
+            patch.branches = branches.map(backendBranchToTenantBranch);
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          get().syncTenantConfig(tenant.id, patch);
+        }
+      })();
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const details = err.details as
+          | {
+              requiresTenantSelection?: boolean;
+              tenants?: Array<{ id: string; slug: string; displayName: string }>;
+            }
+          | undefined;
+        if (err.status === 409 && details?.requiresTenantSelection) {
+          return {
+            ok: false,
+            error: err.message,
+            requiresTenantSelection: true,
+            tenants: details.tenants ?? [],
+          };
+        }
+        return { ok: false, error: err.message };
+      }
+      return { ok: false, error: 'Unable to reach authentication server.' };
+    }
+  },
+
+  hydrateAuthSession: async () => {
+    const stored = getStoredTokens();
+    if (!stored) {
+      if (get().currentUser) {
+        applyTenantCssVariables(null);
+        set({ currentUser: null, authBooting: false });
+      } else {
+        set({ authBooting: false });
+      }
+      return;
+    }
+
+    set({ authBooting: true });
+    try {
+      if (stored.environment === 'platform') {
+        const admin = await apiRequest<BackendPlatformAdminPayload>('/platform/auth/me');
+        const user = mapBackendPlatformAdminToUser(admin);
+        applyTenantCssVariables(null);
+        set({ currentUser: user, environment: 'platform', authBooting: false });
+        return;
+      }
+
+      const payload = await apiRequest<BackendTenantAuthPayload>('/auth/me');
+      const { user, tenant } = mapBackendTenantPayload(payload);
+      const state = get();
+      const emptyCrm = createDefaultCrmOpsForTenant(tenant);
+      const emptyCat = createDefaultCatalogueTargetsForTenant(tenant);
+      const emptyInv = createDefaultInventoryForTenant(tenant);
+      const emptySB = createDefaultSalesBillingForTenant(tenant);
+      const emptySO = createDefaultStoreOpsForTenant(tenant);
+      const emptyAS = createDefaultAuditSettingsForTenant(tenant);
+      const emptyDataset: TenantDashboardData = state.tenantDatasets[tenant.id] ?? {
+        kpis: {
+          monthlyRevenue: 0,
+          revenueDelta: 'Live Workspace',
+          activeOrders: 0,
+          ordersPendingApproval: 0,
+          openQuotations: 0,
+          quotationConversionRate: '0%',
+          receivablesOutstanding: 0,
+          overdueInvoicesCount: 0,
+          activeCustomers: 0,
+          newCustomersThisMonth: 0,
+          activeEmployees: 1,
+          checkedInToday: 0,
+          lowStockSkus: 0,
+          stockUnitsOnHand: 0,
+          stockValuation: 0,
+          pendingTasksCount: 0,
+          overdueTasksCount: 0,
+          posTodaySales: 0,
+          posTransactionsToday: 0,
+          pendingDispatches: 0,
+          myTargetAmount: 0,
+          myAchievedAmount: 0,
+          directReportsTargetAmount: 0,
+          directReportsAchievedAmount: 0,
+        },
+        salesTrend: [],
+        stockTrend: [],
+        recentActivities: [],
+        approvalQueue: [],
+        tasksPreview: [],
+        lowStockItems: [],
+        notifications: [],
+        topPerformers: [],
+        storeTransactions: [],
+      };
+      applyTenantCssVariables(tenant);
+      set((s) => ({
+        currentUser: user,
+        activeTenantId: tenant.id,
+        environment: 'tenant',
+        authBooting: false,
+        tenants: { ...s.tenants, [tenant.id]: tenant },
+        tenantDatasets: { ...s.tenantDatasets, [tenant.id]: emptyDataset },
+        tenantEmployees: { ...s.tenantEmployees, [tenant.id]: s.tenantEmployees[tenant.id] ?? [] },
+        tenantTeams: { ...s.tenantTeams, [tenant.id]: s.tenantTeams[tenant.id] ?? [] },
+        tenantRoleTemplates: { ...s.tenantRoleTemplates, [tenant.id]: s.tenantRoleTemplates[tenant.id] ?? [] },
+        tenantPermissionHistory: { ...s.tenantPermissionHistory, [tenant.id]: s.tenantPermissionHistory[tenant.id] ?? [] },
+        tenantLabelHistory: { ...s.tenantLabelHistory, [tenant.id]: s.tenantLabelHistory[tenant.id] ?? [] },
+        tenantNotifications: { ...s.tenantNotifications, [tenant.id]: s.tenantNotifications[tenant.id] ?? [] },
+        tenantNotificationPrefs: {
+          ...s.tenantNotificationPrefs,
+          [tenant.id]: s.tenantNotificationPrefs[tenant.id] ?? { ...DEFAULT_NOTIFICATION_PREFS },
+        },
+        tenantStores: { ...s.tenantStores, [tenant.id]: s.tenantStores[tenant.id] ?? emptyCrm.stores },
+        tenantWarehouses: { ...s.tenantWarehouses, [tenant.id]: s.tenantWarehouses[tenant.id] ?? emptyCrm.warehouses },
+        tenantLeads: { ...s.tenantLeads, [tenant.id]: s.tenantLeads[tenant.id] ?? emptyCrm.leads },
+        tenantCustomers: { ...s.tenantCustomers, [tenant.id]: s.tenantCustomers[tenant.id] ?? emptyCrm.customers },
+        tenantCalls: { ...s.tenantCalls, [tenant.id]: s.tenantCalls[tenant.id] ?? emptyCrm.calls },
+        activities: { ...s.activities, [tenant.id]: s.activities[tenant.id] ?? emptyCrm.activities },
+        tenantAttendance: { ...s.tenantAttendance, [tenant.id]: s.tenantAttendance[tenant.id] ?? emptyCrm.attendance },
+        tenantLeaves: { ...s.tenantLeaves, [tenant.id]: s.tenantLeaves[tenant.id] ?? [] },
+        tenantLeaveBalances: { ...s.tenantLeaveBalances, [tenant.id]: s.tenantLeaveBalances[tenant.id] ?? {} },
+        tenantVisits: { ...s.tenantVisits, [tenant.id]: s.tenantVisits[tenant.id] ?? emptyCrm.visits },
+        tenantTasks: { ...s.tenantTasks, [tenant.id]: s.tenantTasks[tenant.id] ?? emptyCrm.tasks },
+        tenantMeetings: { ...s.tenantMeetings, [tenant.id]: s.tenantMeetings[tenant.id] ?? emptyCrm.meetings },
+        tenantTargetSettings: { ...s.tenantTargetSettings, [tenant.id]: s.tenantTargetSettings[tenant.id] ?? emptyCat.targetSettings },
+        tenantTargets: { ...s.tenantTargets, [tenant.id]: s.tenantTargets[tenant.id] ?? emptyCat.targets },
+        tenantAttributes: { ...s.tenantAttributes, [tenant.id]: s.tenantAttributes[tenant.id] ?? emptyCat.attributes },
+        tenantCategories: { ...s.tenantCategories, [tenant.id]: s.tenantCategories[tenant.id] ?? emptyCat.categories },
+        tenantProducts: { ...s.tenantProducts, [tenant.id]: s.tenantProducts[tenant.id] ?? emptyCat.products },
+        tenantStockBalances: { ...s.tenantStockBalances, [tenant.id]: s.tenantStockBalances[tenant.id] ?? emptyInv.balances },
+        tenantStockMovements: { ...s.tenantStockMovements, [tenant.id]: s.tenantStockMovements[tenant.id] ?? emptyInv.movements },
+        tenantStockTransfers: { ...s.tenantStockTransfers, [tenant.id]: s.tenantStockTransfers[tenant.id] ?? emptyInv.transfers },
+        tenantQuotations: { ...s.tenantQuotations, [tenant.id]: s.tenantQuotations[tenant.id] ?? emptySB.quotations },
+        tenantSalesOrders: { ...s.tenantSalesOrders, [tenant.id]: s.tenantSalesOrders[tenant.id] ?? emptySB.orders },
+        tenantDispatches: { ...s.tenantDispatches, [tenant.id]: s.tenantDispatches[tenant.id] ?? emptySB.dispatches },
+        tenantInvoices: { ...s.tenantInvoices, [tenant.id]: s.tenantInvoices[tenant.id] ?? emptySB.invoices },
+        tenantPayments: { ...s.tenantPayments, [tenant.id]: s.tenantPayments[tenant.id] ?? emptySB.payments },
+        tenantLedgerEntries: { ...s.tenantLedgerEntries, [tenant.id]: s.tenantLedgerEntries[tenant.id] ?? emptySB.ledger },
+        tenantPosSales: { ...s.tenantPosSales, [tenant.id]: s.tenantPosSales[tenant.id] ?? emptySO.posSales },
+        tenantReturns: { ...s.tenantReturns, [tenant.id]: s.tenantReturns[tenant.id] ?? emptySO.returns },
+        tenantCreditNotes: { ...s.tenantCreditNotes, [tenant.id]: s.tenantCreditNotes[tenant.id] ?? emptySO.creditNotes },
+        tenantStoreCredits: { ...s.tenantStoreCredits, [tenant.id]: s.tenantStoreCredits[tenant.id] ?? emptySO.storeCredits },
+        tenantDailyClosings: { ...s.tenantDailyClosings, [tenant.id]: s.tenantDailyClosings[tenant.id] ?? emptySO.dailyClosings },
+        tenantAuditLogs: { ...s.tenantAuditLogs, [tenant.id]: s.tenantAuditLogs[tenant.id] ?? emptyAS.auditLogs },
+        tenantExtendedSettings: { ...s.tenantExtendedSettings, [tenant.id]: s.tenantExtendedSettings[tenant.id] ?? emptyAS.settings },
+        resolvedApprovalIds: { ...s.resolvedApprovalIds, [tenant.id]: s.resolvedApprovalIds[tenant.id] ?? [] },
+      }));
+      void (async () => {
+        const patch: Partial<TenantConfig> = {};
+        if (payload.tenant.branding?.logoFileId) {
+          const blobUrl = await fetchAuthorizedAssetBlobUrl('/company-settings/logo').catch(
+            () => null
+          );
+          if (blobUrl) patch.logoUrl = blobUrl;
+        }
+        if (payload.permissions.includes('org:read')) {
+          const branches = await apiRequest<BackendBranchPayload[]>('/branches').catch(() => null);
+          if (Array.isArray(branches)) {
+            patch.branches = branches.map(backendBranchToTenantBranch);
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          get().syncTenantConfig(tenant.id, patch);
+        }
+      })();
+    } catch {
+      clearStoredTokens();
+      applyTenantCssVariables(null);
+      set({ currentUser: null, authBooting: false });
+    }
   },
 
   loginAsDemoRole: (role, tenantId, specificUserId) => {
@@ -1007,19 +1385,29 @@ export const useAppStore = create<AppState>()(
     });
   },
 
-  signOut: () => {
+  signOut: async (silent = false) => {
+    const stored = getStoredTokens();
+    if (stored) {
+      const endpoint =
+        stored.environment === 'platform' ? '/platform/auth/logout' : '/auth/logout';
+      await apiRequest(endpoint, { method: 'POST', retryOnAuthError: false }).catch(() => {});
+      clearStoredTokens();
+    }
     applyTenantCssVariables(null);
     set({
       currentUser: null,
+      authBooting: false,
       notificationsDrawerOpen: false,
       commandSearchOpen: false,
       mobileMenuOpen: false,
     });
-    get().addToast({
-      title: 'Signed out cleanly',
-      description: 'Session ended. Select an account or enter credentials to continue.',
-      tone: 'info',
-    });
+    if (!silent) {
+      get().addToast({
+        title: 'Signed out cleanly',
+        description: 'Session ended. Enter credentials to continue.',
+        tone: 'info',
+      });
+    }
   },
 
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
@@ -1382,6 +1770,18 @@ export const useAppStore = create<AppState>()(
     });
 
     return { tenantId, adminUsername: superAdmin.username };
+  },
+
+  syncTenantConfig: (tenantId, updates) => {
+    const existing = get().tenants[tenantId];
+    if (!existing) return;
+    const updated: TenantConfig = { ...existing, ...updates };
+    if (get().activeTenantId === tenantId && get().environment === 'tenant') {
+      applyTenantCssVariables(updated);
+    }
+    set((s) => ({
+      tenants: { ...s.tenants, [tenantId]: updated },
+    }));
   },
 
   updateTenantBranding: (tenantId, updates) => {
@@ -7106,6 +7506,7 @@ export const useAppStore = create<AppState>()(
       partialize: (state) => {
         const {
           toasts: _toasts,
+          authBooting: _boot,
           commandSearchOpen: _cmd,
           notificationsDrawerOpen: _notif,
           mobileMenuOpen: _mob,

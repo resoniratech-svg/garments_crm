@@ -1,24 +1,40 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, UserCheck } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { DEFAULT_CUSTOMER_CATEGORIES, LeadRecord } from '@/types/erp';
+import {
+  type BackendCustomerPayload,
+  backendCustomerToFrontend,
+} from '@/services/crmMapper';
+import { type BackendUserPayload } from '@/services/rbacMapper';
+import {
+  CustomerRecord,
+  DEFAULT_CUSTOMER_CATEGORIES,
+  LeadRecord,
+} from '@/types/erp';
 import { Button, Drawer, ModalActions, ModalCancelButton, StatusPill } from '@/components/ui/primitives';
 import { CustomerViewModal } from '@/components/crm/CustomerViewModal';
 
 interface ConvertLeadDrawerProps {
   lead: LeadRecord | null;
   onClose: () => void;
+  onConverted?: () => void;
 }
 
 const normalizeDigits = (val?: string) => (val ?? '').replace(/\D/g, '');
 
-export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onClose }) => {
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const convertLeadToCustomer = useAppStore((s) => s.convertLeadToCustomer);
-  const { tenant } = usePermissions();
+export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({
+  lead,
+  onClose,
+  onConverted,
+}) => {
+  const addToast = useAppStore((s) => s.addToast);
+  const { tenant, user } = usePermissions();
 
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [activeEmployees, setActiveEmployees] = useState<Array<{ id: string; name: string }>>([]);
+  const [saving, setSaving] = useState(false);
   const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
 
   const [businessName, setBusinessName] = useState('');
@@ -32,11 +48,6 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
   const [showOptional, setShowOptional] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const activeEmployees = useMemo(
-    () => employees.filter((e) => e.status === 'active'),
-    [employees]
-  );
-
   const availableCategories = useMemo(() => {
     const set = new Set<string>(DEFAULT_CUSTOMER_CATEGORIES);
     customers.forEach((c) => {
@@ -47,6 +58,7 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
 
   useEffect(() => {
     if (!lead) return;
+    let active = true;
     const branch = tenant?.branches.find((b) => b.id === lead.branchId);
     setBusinessName(lead.companyName?.trim() || lead.leadName);
     setCategory('');
@@ -58,7 +70,33 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
     setNotes(lead.notes ?? '');
     setShowOptional(false);
     setFormError(null);
-  }, [lead, tenant]);
+
+    Promise.all([
+      apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+        items: [],
+      })),
+      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+        items: [],
+      })),
+    ]).then(([custRes, userRes]) => {
+      if (!active) return;
+      setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+      const emps = (userRes.items ?? [])
+        .filter((u) => u.status === 'ACTIVE')
+        .map((u) => ({
+          id: u.id,
+          name: `${u.firstName} ${u.lastName}`.trim(),
+        }));
+      if (emps.length === 0 && user) {
+        emps.push({ id: user.id, name: user.name });
+      }
+      setActiveEmployees(emps);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [lead, tenant, user]);
 
   const existingCustomerMatch = useMemo(() => {
     if (!lead) return null;
@@ -74,7 +112,7 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
     );
   }, [lead, customers]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!lead) return;
 
@@ -90,20 +128,34 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
       return;
     }
 
-    const created = convertLeadToCustomer(lead.id, {
-      businessName: businessName.trim(),
-      category: category.trim(),
-      assignedEmployeeId,
-      city: city.trim(),
-      state: state.trim(),
-      address: address.trim(),
-      taxId: taxId.trim(),
-      notes: notes.trim(),
-    });
-
-    if (created) {
+    setSaving(true);
+    setFormError(null);
+    try {
+      const converted = await apiRequest<BackendCustomerPayload>(
+        `/customers/convert-lead/${lead.id}`,
+        {
+          method: 'POST',
+          body: {
+            businessName: businessName.trim(),
+            category: category.trim(),
+            address: address.trim() || null,
+            city: city.trim() || null,
+            state: state.trim() || null,
+            taxId: taxId.trim() || null,
+            assignedEmployeeId: assignedEmployeeId || undefined,
+          },
+        }
+      );
+      const mapped = backendCustomerToFrontend(converted);
+      setCustomers((prev) => [mapped, ...prev]);
+      addToast({ title: 'Lead converted to customer', tone: 'success' });
+      onConverted?.();
       onClose();
-      setViewingCustomerId(created.id);
+      setViewingCustomerId(mapped.id);
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Unable to convert lead.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -288,9 +340,9 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({ lead, onCl
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">
+            <Button type="submit" disabled={saving}>
               <UserCheck className="w-3.5 h-3.5" />
-              Confirm Conversion
+              {saving ? 'Converting...' : 'Confirm Conversion'}
             </Button>
           </ModalActions>
         </form>

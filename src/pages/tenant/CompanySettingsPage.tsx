@@ -11,6 +11,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { apiRequest, ApiError, fetchAuthorizedAssetBlobUrl } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { TenantConfig, TenantExtendedSettings, TenantTheme } from '@/types/erp';
@@ -79,15 +80,54 @@ function buildThemeFromHex(hex: string): TenantTheme {
   };
 }
 
+interface BackendCompanySettingsResponse {
+  branding: {
+    name: string;
+    legalName: string | null;
+    sectorDescriptor: string | null;
+    logoFileId: string | null;
+    logoVariant: string | null;
+    theme: Partial<TenantTheme> | null;
+  };
+  locale: {
+    currency: string;
+    currencySymbol: string;
+    timezone: string;
+    dateFormat: string;
+    taxLabel: string;
+    defaultTaxRate: number;
+    workingHours: string;
+  };
+  numbering: {
+    quotePrefix: string;
+    orderPrefix: string;
+    invoicePrefix: string;
+    paymentPrefix: string;
+    invoiceFooterNote: string;
+  };
+  rules: {
+    quoteApprovalDiscountThreshold: number;
+    transferRequiresApproval: boolean;
+    sessionTimeoutMinutes: number;
+    requireMfaForAdmins: boolean;
+    attendanceConsentNotice: boolean;
+  };
+}
+
 export const CompanySettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
   const extSettings = useAppStore((s) => s.tenantExtendedSettings[s.activeTenantId]);
-  const updateTenantBranding = useAppStore((s) => s.updateTenantBranding);
-  const updateTenantExtendedSettings = useAppStore((s) => s.updateTenantExtendedSettings);
+  const syncTenantConfig = useAppStore((s) => s.syncTenantConfig);
+  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can, user } = usePermissions();
+  const canViewSettings = can('company_settings', 'view');
 
   const [activeTab, setActiveTab] = useState<'branding' | 'locale' | 'numbering' | 'rules'>('branding');
+  const [loading, setLoading] = useState(true);
+  const [savingBranding, setSavingBranding] = useState(false);
+  const [savingPolicies, setSavingPolicies] = useState(false);
+
   const [name, setName] = useState(tenant?.name ?? '');
   const [legalName, setLegalName] = useState(tenant?.legalName ?? '');
   const [sectorDescriptor, setSectorDescriptor] = useState(tenant?.sectorDescriptor ?? '');
@@ -95,6 +135,10 @@ export const CompanySettingsPage: React.FC = () => {
     tenant?.logoVariant ?? 'hex'
   );
   const [logoUrl, setLogoUrl] = useState<string | undefined>(tenant?.logoUrl);
+  const [pendingLogoDataUrl, setPendingLogoDataUrl] = useState<string | null>(null);
+  const [pendingLogoName, setPendingLogoName] = useState<string | undefined>(undefined);
+  const [logoRemoved, setLogoRemoved] = useState(false);
+  const [hadServerLogo, setHadServerLogo] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [theme, setTheme] = useState<TenantTheme>(tenant?.theme ?? BRAND_PALETTES[0].theme);
@@ -105,21 +149,69 @@ export const CompanySettingsPage: React.FC = () => {
   const [extDraft, setExtDraft] = useState<TenantExtendedSettings | null>(extSettings ?? null);
 
   useEffect(() => {
-    if (!tenant) return;
-    setName(tenant.name);
-    setLegalName(tenant.legalName);
-    setSectorDescriptor(tenant.sectorDescriptor);
-    setLogoUrl(tenant.logoUrl);
-    setLogoError(null);
-    setTheme(tenant.theme);
-    setCurrency(tenant.currency);
-    setTimezone(tenant.timezone);
-    setDateFormat(tenant.dateFormat);
-  }, [tenant]);
+    if (!canViewSettings || !tenant) {
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiRequest<BackendCompanySettingsResponse>('/company-settings');
+        if (!active) return;
 
-  useEffect(() => {
-    if (extSettings) setExtDraft(extSettings);
-  }, [extSettings, activeTenantId]);
+        setName(res.branding.name);
+        setLegalName(res.branding.legalName ?? '');
+        setSectorDescriptor(res.branding.sectorDescriptor ?? '');
+        if (res.branding.theme?.accent) {
+          setTheme(buildThemeFromHex(res.branding.theme.accent));
+        }
+        setCurrency(res.locale.currency);
+        setTimezone(res.locale.timezone);
+        setDateFormat(res.locale.dateFormat);
+        setExtDraft({
+          taxLabel: res.locale.taxLabel,
+          defaultTaxRate: res.locale.defaultTaxRate,
+          workingHours: res.locale.workingHours,
+          quotePrefix: res.numbering.quotePrefix,
+          orderPrefix: res.numbering.orderPrefix,
+          invoicePrefix: res.numbering.invoicePrefix,
+          paymentPrefix: res.numbering.paymentPrefix,
+          invoiceFooterNote: res.numbering.invoiceFooterNote ?? '',
+          quoteApprovalDiscountThreshold: res.rules.quoteApprovalDiscountThreshold,
+          transferRequiresApproval: res.rules.transferRequiresApproval,
+          sessionTimeoutMinutes: res.rules.sessionTimeoutMinutes,
+          requireMfaForAdmins: res.rules.requireMfaForAdmins,
+          attendanceConsentNotice: res.rules.attendanceConsentNotice,
+        });
+
+        setHadServerLogo(Boolean(res.branding.logoFileId));
+        setPendingLogoDataUrl(null);
+        setLogoRemoved(false);
+        if (res.branding.logoFileId) {
+          const blobUrl = await fetchAuthorizedAssetBlobUrl('/company-settings/logo');
+          if (active && blobUrl) {
+            setLogoUrl(blobUrl);
+            syncTenantConfig(activeTenantId, { logoUrl: blobUrl });
+          }
+        } else if (active) {
+          setLogoUrl(undefined);
+        }
+      } catch (err) {
+        if (active) {
+          addToast({
+            title: 'Failed to load company settings',
+            description: err instanceof ApiError ? err.message : 'Unexpected server error',
+            tone: 'error',
+          });
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [activeTenantId, canViewSettings]);
 
   if (!tenant) return null;
 
@@ -168,33 +260,128 @@ export const CompanySettingsPage: React.FC = () => {
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setLogoUrl(reader.result);
+        setPendingLogoDataUrl(reader.result);
+        setPendingLogoName(file.name);
+        setLogoRemoved(false);
       }
     };
     reader.readAsDataURL(file);
   };
 
-  const handleSaveBranding = (e: React.FormEvent) => {
+  const handleSaveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateTenantBranding(tenant.id, {
-      name: name.trim() || tenant.name,
-      legalName: legalName.trim() || tenant.legalName,
-      sectorDescriptor: sectorDescriptor.trim() || tenant.sectorDescriptor,
-      logoVariant,
-      logoUrl,
-      theme,
-    });
+    setSavingBranding(true);
+    try {
+      if (pendingLogoDataUrl) {
+        await apiRequest('/company-settings/logo', {
+          method: 'POST',
+          body: { dataUrl: pendingLogoDataUrl, fileName: pendingLogoName },
+        });
+        setPendingLogoDataUrl(null);
+        setHadServerLogo(true);
+        setLogoRemoved(false);
+      } else if (logoRemoved && hadServerLogo) {
+        await apiRequest('/company-settings/logo', { method: 'DELETE' });
+        setHadServerLogo(false);
+        setLogoRemoved(false);
+      }
+
+      const updated = await apiRequest<BackendCompanySettingsResponse>(
+        '/company-settings/branding',
+        {
+          method: 'PUT',
+          body: {
+            name: name.trim() || tenant.name,
+            legalName: legalName.trim() || null,
+            sectorDescriptor: sectorDescriptor.trim() || null,
+            logoVariant,
+            theme,
+          },
+        }
+      );
+
+      let nextLogoUrl = logoUrl;
+      if (updated.branding.logoFileId && !pendingLogoDataUrl) {
+        const blobUrl = await fetchAuthorizedAssetBlobUrl('/company-settings/logo');
+        if (blobUrl) nextLogoUrl = blobUrl;
+      } else if (!updated.branding.logoFileId) {
+        nextLogoUrl = undefined;
+      }
+      setLogoUrl(nextLogoUrl);
+
+      syncTenantConfig(tenant.id, {
+        name: updated.branding.name,
+        legalName: updated.branding.legalName ?? updated.branding.name,
+        sectorDescriptor: updated.branding.sectorDescriptor ?? '',
+        logoVariant,
+        logoUrl: nextLogoUrl,
+        theme,
+      });
+
+      addToast({
+        title: 'Company branding updated',
+        description: `Applied ${updated.branding.name} identity and accent palette across workspace.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Failed to save branding',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setSavingBranding(false);
+    }
   };
 
-  const handleSaveExtended = (e: React.FormEvent) => {
+  const handleSaveExtended = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!extDraft) return;
+    setSavingPolicies(true);
     const symMap: Record<string, string> = { INR: '₹', USD: '$', EUR: '€', GBP: '£' };
-    updateTenantExtendedSettings(extDraft, {
-      currency,
-      currencySymbol: symMap[currency] ?? '$',
-      timezone,
-      dateFormat,
-    });
+    const nextSym = symMap[currency] ?? '$';
+    try {
+      const updated = await apiRequest<BackendCompanySettingsResponse>(
+        '/company-settings/policies',
+        {
+          method: 'PUT',
+          body: {
+            currency,
+            currencySymbol: nextSym,
+            timezone,
+            dateFormat,
+            taxLabel: extDraft.taxLabel,
+            defaultTaxRate: Number(extDraft.defaultTaxRate),
+            workingHours: extDraft.workingHours,
+            quotePrefix: extDraft.quotePrefix,
+            orderPrefix: extDraft.orderPrefix,
+            invoicePrefix: extDraft.invoicePrefix,
+            paymentPrefix: extDraft.paymentPrefix,
+            invoiceFooterNote: extDraft.invoiceFooterNote || null,
+            quoteApprovalDiscountThreshold: Number(extDraft.quoteApprovalDiscountThreshold),
+            transferRequiresApproval: extDraft.transferRequiresApproval,
+            sessionTimeoutMinutes: Number(extDraft.sessionTimeoutMinutes),
+            requireMfaForAdmins: extDraft.requireMfaForAdmins,
+            attendanceConsentNotice: extDraft.attendanceConsentNotice,
+          },
+        }
+      );
+      syncTenantConfig(tenant.id, {
+        currency: updated.locale.currency,
+        currencySymbol: updated.locale.currencySymbol,
+        timezone: updated.locale.timezone,
+        dateFormat: updated.locale.dateFormat,
+      });
+      addToast({ title: 'Company policies saved', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to save company policies',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setSavingPolicies(false);
+    }
   };
 
   return (
@@ -331,6 +518,8 @@ export const CompanySettingsPage: React.FC = () => {
                             size="sm"
                             onClick={() => {
                               setLogoUrl(undefined);
+                              setPendingLogoDataUrl(null);
+                              setLogoRemoved(true);
                               setLogoError(null);
                               if (logoInputRef.current) logoInputRef.current.value = '';
                             }}
@@ -366,9 +555,9 @@ export const CompanySettingsPage: React.FC = () => {
                 </div>
 
                 <div className="pt-2 flex justify-end">
-                  <Button type="submit">
+                  <Button type="submit" disabled={loading || savingBranding}>
                     <Save className="w-3.5 h-3.5" />
-                    Save & Apply Branding
+                    {savingBranding ? 'Saving Branding...' : 'Save & Apply Branding'}
                   </Button>
                 </div>
               </form>
@@ -466,7 +655,9 @@ export const CompanySettingsPage: React.FC = () => {
                 <input type="text" value={extDraft.workingHours} onChange={(e) => setExtDraft({ ...extDraft, workingHours: e.target.value })} className="w-full h-9 px-3 rounded-lg border border-slate-200" />
               </div>
               <div className="sm:col-span-3 flex justify-end pt-2">
-                <Button type="submit"><Save className="w-3.5 h-3.5" /> Save Localization & Tax</Button>
+                <Button type="submit" disabled={loading || savingPolicies}>
+                  <Save className="w-3.5 h-3.5" /> {savingPolicies ? 'Saving...' : 'Save Localization & Tax'}
+                </Button>
               </div>
             </form>
           </CardContent>
@@ -506,7 +697,9 @@ export const CompanySettingsPage: React.FC = () => {
                 <textarea rows={2} value={extDraft.invoiceFooterNote} onChange={(e) => setExtDraft({ ...extDraft, invoiceFooterNote: e.target.value })} className="w-full p-2.5 rounded-lg border border-slate-200" />
               </div>
               <div className="flex justify-end">
-                <Button type="submit"><Save className="w-3.5 h-3.5" /> Save Numbering & Templates</Button>
+                <Button type="submit" disabled={loading || savingPolicies}>
+                  <Save className="w-3.5 h-3.5" /> {savingPolicies ? 'Saving...' : 'Save Numbering & Templates'}
+                </Button>
               </div>
             </form>
           </CardContent>
@@ -551,7 +744,9 @@ export const CompanySettingsPage: React.FC = () => {
               </div>
 
               <div className="flex justify-end">
-                <Button type="submit"><Save className="w-3.5 h-3.5" /> Save Security & Approval Rules</Button>
+                <Button type="submit" disabled={loading || savingPolicies}>
+                  <Save className="w-3.5 h-3.5" /> {savingPolicies ? 'Saving...' : 'Save Security & Approval Rules'}
+                </Button>
               </div>
             </form>
           </CardContent>

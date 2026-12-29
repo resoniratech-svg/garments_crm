@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -15,6 +15,7 @@ import {
   UserMinus,
   Users,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { CRM_TODAY_DATE, deriveTaskStatus } from '@/data/crmOpsData';
@@ -26,7 +27,26 @@ import {
   buildEmptyProfile,
   clampProfileToCeiling,
 } from '@/services/permissions';
-import { EmployeeRecord, PermissionProfile, RoleCategory } from '@/types/erp';
+import {
+  EmployeeRecord,
+  OrgStore,
+  PermissionProfile,
+  RoleCategory,
+  RoleTemplate,
+  TenantBranch,
+} from '@/types/erp';
+import {
+  type BackendBranchPayload,
+  type BackendRolePayload,
+  type BackendStorePayload,
+  type BackendUserPayload,
+  backendBranchToTenantBranch,
+  backendRoleToRoleTemplate,
+  backendStoreToOrgStore,
+  backendUserToEmployeeRecord,
+  computeUserPermissionOverrides,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
 import { PermissionMatrixEditor } from '@/components/permissions/PermissionMatrixEditor';
 import {
   Button,
@@ -59,9 +79,6 @@ export const EmployeeProfilePage: React.FC = () => {
   const fromSearch = (location.state as { fromSearch?: string } | null)?.fromSearch ?? '';
   const backPath = `/employees${fromSearch}`;
 
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const roleTemplates = useAppStore((s) => s.tenantRoleTemplates[s.activeTenantId] ?? []);
   const attendanceRecords = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
   const tenantTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
   const tenantCalls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
@@ -69,18 +86,20 @@ export const EmployeeProfilePage: React.FC = () => {
   const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
   const permissionHistory = useAppStore((s) => s.tenantPermissionHistory[s.activeTenantId] ?? []);
   const auditLogs = useAppStore((s) => s.tenantAuditLogs[s.activeTenantId] ?? []);
-
-  const upsertEmployee = useAppStore((s) => s.upsertEmployee);
-  const toggleEmployeeStatus = useAppStore((s) => s.toggleEmployeeStatus);
-  const resendEmployeeInvitation = useAppStore((s) => s.resendEmployeeInvitation);
-  const updateEmployeePermissions = useAppStore((s) => s.updateEmployeePermissions);
+  const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, canSeeSensitive, hasCapability, canManageRole } = usePermissions();
+  const canViewEmployees = can('employees', 'view');
 
-  const emp = useMemo(
-    () => employees.find((e) => e.id === employeeId) ?? null,
-    [employees, employeeId]
-  );
+  const [emp, setEmp] = useState<EmployeeRecord | null>(null);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [branches, setBranches] = useState<TenantBranch[]>(tenant?.branches ?? []);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [rawRoles, setRawRoles] = useState<BackendRolePayload[]>([]);
+  const [roleTemplates, setRoleTemplates] = useState<RoleTemplate[]>([]);
+  const [availablePermCodes, setAvailablePermCodes] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   const [editMode, setEditMode] = useState(false);
   const [editDraft, setEditDraft] = useState<EmployeeRecord | null>(null);
@@ -94,15 +113,61 @@ export const EmployeeProfilePage: React.FC = () => {
   const [statusConfirmOpen, setStatusConfirmOpen] = useState(false);
   const [resendConfirmOpen, setResendConfirmOpen] = useState(false);
 
-  useEffect(() => {
-    if (emp) {
-      setEditingPerms(emp.permissions);
+  const loadEmployeeProfile = useCallback(async () => {
+    if (!canViewEmployees || !employeeId) {
+      setLoading(false);
+      return;
     }
-  }, [emp]);
+    setLoading(true);
+    try {
+      const [userRes, usersRes, rolesRes, permsRes, branchesRes, storesRes] = await Promise.all([
+        apiRequest<BackendUserPayload>(`/users/${employeeId}`),
+        apiRequest<BackendUserPayload[]>('/users').catch(() => []),
+        apiRequest<BackendRolePayload[]>('/roles').catch(() => []),
+        apiRequest<Array<{ code: string }>>('/permissions').catch(() => []),
+        apiRequest<BackendBranchPayload[]>('/branches').catch(() => []),
+        apiRequest<BackendStorePayload[]>('/stores').catch(() => []),
+      ]);
+
+      const roleMap = new Map<string, BackendRolePayload>();
+      for (const r of rolesRes ?? []) {
+        roleMap.set(r.id, r);
+        roleMap.set(r.code, r);
+      }
+
+      setRawRoles(rolesRes ?? []);
+      setRoleTemplates((rolesRes ?? []).map(backendRoleToRoleTemplate));
+      setAvailablePermCodes(new Set((permsRes ?? []).map((p) => p.code)));
+      setEmployees((usersRes ?? []).map((u) => backendUserToEmployeeRecord(u, roleMap)));
+      if (Array.isArray(branchesRes) && branchesRes.length > 0) {
+        setBranches(branchesRes.map(backendBranchToTenantBranch));
+      }
+      setStores((storesRes ?? []).map(backendStoreToOrgStore));
+
+      const mappedEmp = backendUserToEmployeeRecord(userRes, roleMap);
+      setEmp(mappedEmp);
+      setEditingPerms(mappedEmp.permissions);
+    } catch (err) {
+      setEmp(null);
+      if (!(err instanceof ApiError && err.status === 404)) {
+        addToast({
+          title: 'Failed to load employee profile',
+          description: err instanceof ApiError ? err.message : 'Unexpected server error',
+          tone: 'error',
+        });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewEmployees, employeeId, addToast]);
+
+  useEffect(() => {
+    loadEmployeeProfile();
+  }, [loadEmployeeProfile]);
 
   if (!user || !tenant) return null;
 
-  if (!can('employees', 'view')) {
+  if (!canViewEmployees) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -127,6 +192,27 @@ export const EmployeeProfilePage: React.FC = () => {
                 </Button>
               }
             />
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          breadcrumbs={[
+            { label: 'Organization' },
+            { label: 'Employees', to: backPath },
+            { label: 'Employee Profile' },
+          ]}
+          title="Employee Profile"
+          onNavigate={(to) => navigate(to)}
+        />
+        <Card>
+          <CardContent className="p-8 text-center text-sm text-slate-500">
+            Loading employee profile...
           </CardContent>
         </Card>
       </div>
@@ -187,10 +273,10 @@ export const EmployeeProfilePage: React.FC = () => {
   const availableBranches = (() => {
     const allowedIds = user.delegationCeiling?.allowedBranchIds;
     if (allowedIds && !allowedIds.includes('*')) {
-      const restricted = tenant.branches.filter((b) => allowedIds.includes(b.id));
+      const restricted = branches.filter((b) => allowedIds.includes(b.id));
       if (restricted.length > 0) return restricted;
     }
-    return tenant.branches;
+    return branches;
   })();
 
   const eligibleManagers = employees.filter(
@@ -254,12 +340,12 @@ export const EmployeeProfilePage: React.FC = () => {
     });
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editDraft) return;
 
     const trimmedName = editDraft.name.trim();
-    const trimmedPhone = editDraft.phone.trim();
+    const phoneDigits = to10DigitPhone(editDraft.phone);
     const trimmedEmail = editDraft.email.trim();
     const trimmedDesignation = editDraft.designation.trim();
 
@@ -267,17 +353,8 @@ export const EmployeeProfilePage: React.FC = () => {
       setEditError('Full Name is required.');
       return;
     }
-    if (!trimmedPhone) {
-      setEditError('Mobile Number is required.');
-      return;
-    }
-    if (
-      (editDraft.invitationStatus === 'Pending Invite' ||
-        editDraft.invitationStatus === 'Accepted' ||
-        editDraft.invitationStatus === 'Expired') &&
-      !trimmedEmail
-    ) {
-      setEditError('Work Email is required for employees with login access.');
+    if (!/^\d{10}$/.test(phoneDigits)) {
+      setEditError('Mobile Number must contain 10 digits.');
       return;
     }
     if (trimmedEmail && !/\S+@\S+\.\S+/.test(trimmedEmail)) {
@@ -294,47 +371,106 @@ export const EmployeeProfilePage: React.FC = () => {
     }
 
     setEditError(null);
+    setSaving(true);
+    try {
+      await apiRequest(`/users/${emp.id}`, {
+        method: 'PATCH',
+        body: {
+          fullName: trimmedName,
+          phone: phoneDigits,
+          designation: trimmedDesignation || editDraft.roleLabel,
+          branchId: editDraft.branchId || null,
+          storeId: editDraft.storeId || null,
+          reportingManagerId: editDraft.reportingManagerId || null,
+          status: editDraft.status === 'active' ? 'ACTIVE' : 'INACTIVE',
+          ...(selectedRoleId ? { roleId: selectedRoleId } : {}),
+        },
+      });
+      addToast({ title: `Updated ${trimmedName}`, tone: 'success' });
+      setEditMode(false);
+      setEditDraft(null);
+      await loadEmployeeProfile();
+    } catch (err) {
+      setEditError(err instanceof ApiError ? err.message : 'Failed to save changes.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
-    const derivedUsername = trimmedEmail
-      ? trimmedEmail.split('@')[0].toLowerCase()
-      : trimmedName
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '.')
-          .replace(/^\.+|\.+$/g, '');
+  const handleSavePermissionOverrides = async () => {
+    if (!editingPerms) return;
+    setSaving(true);
+    try {
+      const baseRole = rawRoles.find(
+        (r) => r.name === emp.roleLabel || r.code === emp.assignedRoles[0]
+      );
+      const overrides = computeUserPermissionOverrides({
+        baseRolePermissions: baseRole?.permissions ?? [],
+        targetProfile: editingPerms,
+        availablePermissionCodes: availablePermCodes,
+      });
+      await apiRequest(`/users/${emp.id}/permissions`, {
+        method: 'PUT',
+        body: { overrides },
+      });
+      addToast({ title: `Permission overrides saved for ${emp.name}`, tone: 'success' });
+      await loadEmployeeProfile();
+    } catch (err) {
+      addToast({
+        title: 'Failed to save permission overrides',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
 
-    const initials = trimmedName
-      .split(/\s+/)
-      .filter(Boolean)
-      .map((p) => p[0])
-      .join('')
-      .slice(0, 2)
-      .toUpperCase();
+  const handleToggleStatus = async () => {
+    setSaving(true);
+    try {
+      const nextStatus = emp.status === 'active' ? 'INACTIVE' : 'ACTIVE';
+      await apiRequest(`/users/${emp.id}/status`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+      addToast({
+        title: `${emp.name} ${nextStatus === 'ACTIVE' ? 'activated' : 'deactivated'}`,
+        tone: nextStatus === 'ACTIVE' ? 'success' : 'warning',
+      });
+      setStatusConfirmOpen(false);
+      await loadEmployeeProfile();
+    } catch (err) {
+      addToast({
+        title: 'Failed to update status',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
 
-    const branchObj = tenant.branches.find((b) => b.id === editDraft.branchId);
-    const storeObj = stores.find(
-      (s) => s.id === editDraft.storeId && s.branchId === editDraft.branchId
-    );
-    const mgrObj = employees.find((m) => m.id === editDraft.reportingManagerId);
-
-    upsertEmployee(
-      {
-        ...editDraft,
-        name: trimmedName,
-        phone: trimmedPhone,
-        email: trimmedEmail,
-        username: derivedUsername,
-        designation: trimmedDesignation || editDraft.roleLabel,
-        avatarInitials: initials || emp.avatarInitials,
-        branchName: branchObj?.name ?? editDraft.branchName,
-        storeId: storeObj?.id,
-        storeName: storeObj?.name,
-        reportingManagerId: mgrObj?.id,
-        reportingManagerName: mgrObj?.name,
-      },
-      false
-    );
-    setEditMode(false);
-    setEditDraft(null);
+  const handleResendInvite = async () => {
+    setSaving(true);
+    try {
+      await apiRequest(`/users/${emp.id}/resend-invite`, { method: 'POST' });
+      addToast({
+        title: 'Invitation sent',
+        description: `Fresh onboarding invitation issued to ${emp.email}.`,
+        tone: 'success',
+      });
+      setResendConfirmOpen(false);
+      await loadEmployeeProfile();
+    } catch (err) {
+      addToast({
+        title: 'Failed to send invitation',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   // Activity data filtered by date range (when permitted)
@@ -797,10 +933,11 @@ export const EmployeeProfilePage: React.FC = () => {
                 </div>
                 <Button
                   size="sm"
-                  onClick={() => updateEmployeePermissions(emp.id, editingPerms)}
+                  disabled={saving}
+                  onClick={handleSavePermissionOverrides}
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Save Permission Overrides
+                  {saving ? 'Saving...' : 'Save Permission Overrides'}
                 </Button>
               </div>
               <PermissionMatrixEditor
@@ -1462,8 +1599,8 @@ export const EmployeeProfilePage: React.FC = () => {
       {/* Activate / Deactivate Confirmation */}
       <ConfirmDialog
         open={statusConfirmOpen}
-        onClose={() => setStatusConfirmOpen(false)}
-        onConfirm={() => toggleEmployeeStatus(emp.id)}
+        onClose={() => !saving && setStatusConfirmOpen(false)}
+        onConfirm={handleToggleStatus}
         title={emp.status === 'active' ? `Deactivate ${emp.name}?` : `Activate ${emp.name}?`}
         description={
           emp.status === 'active'
@@ -1477,8 +1614,8 @@ export const EmployeeProfilePage: React.FC = () => {
       {/* Resend Invitation Confirmation */}
       <ConfirmDialog
         open={resendConfirmOpen}
-        onClose={() => setResendConfirmOpen(false)}
-        onConfirm={() => resendEmployeeInvitation(emp.id)}
+        onClose={() => !saving && setResendConfirmOpen(false)}
+        onConfirm={handleResendInvite}
         title={`Resend invitation to ${emp.name}?`}
         description={`This will issue a new onboarding setup link to ${emp.email || emp.username} and refresh the invitation status to Pending Invite.`}
         confirmLabel="Resend Invitation"

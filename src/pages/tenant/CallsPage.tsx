@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Eye,
@@ -9,11 +9,19 @@ import {
   PhoneOutgoing,
   Search,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { filterByDataScope } from '@/services/permissions';
-import { CRM_TODAY_DATE, deriveFollowUpStatus } from '@/data/crmOpsData';
-import { CustomerRecord, LeadRecord } from '@/types/erp';
+import {
+  type BackendCallLogPayload,
+  type BackendCustomerPayload,
+  type BackendLeadPayload,
+  backendCallToFrontend,
+  backendCustomerToFrontend,
+  backendLeadToFrontend,
+} from '@/services/crmMapper';
+import { getTodayIsoDate } from '@/utils/gps';
+import { CallLogRecord, CustomerRecord, LeadRecord } from '@/types/erp';
 import { CALL_OUTCOMES } from '@/components/crm/CallLoggerDrawer';
 import { LeadViewModal } from '@/components/crm/LeadViewModal';
 import { LeadEditorDrawer } from '@/components/crm/LeadEditorDrawer';
@@ -31,11 +39,14 @@ import {
 
 export const CallsPage: React.FC = () => {
   const navigate = useNavigate();
-  const allCalls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
-  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+  const addToast = useAppStore((s) => s.addToast);
+  const { user, tenant, can } = usePermissions();
+  const canViewCalls = can('calls', 'view');
+
+  const [scopedCalls, setScopedCalls] = useState<CallLogRecord[]>([]);
+  const [allLeads, setAllLeads] = useState<LeadRecord[]>([]);
+  const [allCustomers, setAllCustomers] = useState<CustomerRecord[]>([]);
+  const [loading, setLoading] = useState(true);
 
   const [search, setSearch] = useState('');
   const [targetFilter, setTargetFilter] = useState<'all' | 'lead' | 'customer'>('all');
@@ -50,19 +61,48 @@ export const CallsPage: React.FC = () => {
   const [editingCustomer, setEditingCustomer] = useState<CustomerRecord | null>(null);
   const [customerEditorOpen, setCustomerEditorOpen] = useState(false);
 
-  const callScope = scopeOf('calls');
-  const scopedCalls = useMemo(
-    () => filterByDataScope(allCalls, user, callScope, directReportIds),
-    [allCalls, user, callScope, directReportIds]
-  );
+  const loadCallsData = useCallback(async () => {
+    if (!canViewCalls) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [callRes, leadRes, custRes] = await Promise.all([
+        apiRequest<{ items: BackendCallLogPayload[] }>('/calls?pageSize=100'),
+        apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
+          items: [],
+        })),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+          items: [],
+        })),
+      ]);
+      setScopedCalls((callRes.items ?? []).map(backendCallToFrontend));
+      setAllLeads((leadRes.items ?? []).map(backendLeadToFrontend));
+      setAllCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load call logs',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewCalls, addToast]);
+
+  useEffect(() => {
+    loadCallsData();
+  }, [loadCallsData]);
 
   const filtered = useMemo(() => {
+    const todayIso = getTodayIsoDate();
     const q = search.trim().toLowerCase();
     return scopedCalls.filter((c) => {
       const resolvedTarget = c.targetType ?? (c.leadId && !c.customerId ? 'lead' : 'customer');
       if (targetFilter !== 'all' && resolvedTarget !== targetFilter) return false;
       if (outcomeFilter !== 'all' && c.outcome !== outcomeFilter) return false;
-      if (dateFilter && (c.callDate ?? CRM_TODAY_DATE) !== dateFilter) return false;
+      if (dateFilter && (c.callDate ?? todayIso) !== dateFilter) return false;
       if (q) {
         const hay = `${c.customerName} ${c.leadName ?? ''} ${c.contactPerson} ${c.phone} ${c.remarks}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -70,12 +110,6 @@ export const CallsPage: React.FC = () => {
       return true;
     });
   }, [scopedCalls, search, targetFilter, outcomeFilter, dateFilter]);
-
-  const activityById = useMemo(() => {
-    const map = new Map<string, (typeof activities)[number]>();
-    activities.forEach((a) => map.set(a.id, a));
-    return map;
-  }, [activities]);
 
   const hasActiveFilters =
     Boolean(search.trim()) ||
@@ -232,8 +266,12 @@ export const CallsPage: React.FC = () => {
           <CardContent className="p-6">
             <EmptyState
               icon={<PhoneCall className="w-6 h-6" />}
-              title="No matching call logs"
-              description="Adjust your search or filters. Calls are logged directly from the Leads and Customers screens."
+              title={loading ? 'Loading call logs...' : 'No matching call logs'}
+              description={
+                loading
+                  ? 'Fetching communication history from server.'
+                  : 'Adjust your search or filters. Calls are logged directly from the Leads and Customers screens.'
+              }
             />
           </CardContent>
         ) : (
@@ -251,19 +289,14 @@ export const CallsPage: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filtered.map((c) => {
-                  const linkedAct = c.linkedFollowUpActivityId
-                    ? activityById.get(c.linkedFollowUpActivityId)
-                    : undefined;
-                  const fuDerived =
-                    c.followUpCompleted || linkedAct?.status === 'Completed'
-                      ? 'Completed'
-                      : linkedAct
-                      ? deriveFollowUpStatus(linkedAct, CRM_TODAY_DATE)
-                      : c.followUpDate && c.followUpDate < CRM_TODAY_DATE
-                      ? 'Overdue'
-                      : c.followUpDate
-                      ? 'Pending'
-                      : null;
+                  const todayIso = getTodayIsoDate();
+                  const fuDerived = c.followUpCompleted
+                    ? 'Completed'
+                    : c.followUpDate && c.followUpDate < todayIso
+                    ? 'Overdue'
+                    : c.followUpDate
+                    ? 'Pending'
+                    : null;
 
                   const isLeadCall =
                     (c.targetType === 'lead' || Boolean(c.leadId)) && !c.customerId;
@@ -314,7 +347,7 @@ export const CallsPage: React.FC = () => {
                           {c.employeeName}
                         </p>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          {c.callDate ?? CRM_TODAY_DATE} • {timeOnly}
+                          {c.callDate ?? todayIso} • {timeOnly}
                         </p>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
@@ -380,11 +413,13 @@ export const CallsPage: React.FC = () => {
           setEditingLead(leadToEdit);
           setLeadEditorOpen(true);
         }}
+        onUpdated={loadCallsData}
       />
 
       <LeadEditorDrawer
         open={leadEditorOpen}
         onClose={() => setLeadEditorOpen(false)}
+        onSaved={loadCallsData}
         lead={editingLead}
       />
 
@@ -395,11 +430,13 @@ export const CallsPage: React.FC = () => {
           setEditingCustomer(custToEdit);
           setCustomerEditorOpen(true);
         }}
+        onUpdated={loadCallsData}
       />
 
       <CustomerEditorDrawer
         open={customerEditorOpen}
         onClose={() => setCustomerEditorOpen(false)}
+        onSaved={loadCallsData}
         editingCustomer={editingCustomer}
       />
     </div>

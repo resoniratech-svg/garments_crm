@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -14,7 +14,26 @@ import {
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
-import { CreditNoteRecord, ReturnExchangeRecord, ReturnResolution } from '@/types/erp';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendCreditNotePayload,
+  backendCreditNoteToFrontend,
+  BackendReturnPayload,
+  backendReturnToFrontend,
+  BackendStoreSalePayload,
+  backendStoreSaleToFrontend,
+  frontendReturnResolutionToBackend,
+} from '@/services/storeOpsMapper';
+import { BackendProductPayload, backendProductToFrontend } from '@/services/catalogInventoryMapper';
+import { BackendCustomerPayload, backendCustomerToFrontend } from '@/services/crmMapper';
+import {
+  CreditNoteRecord,
+  CustomerRecord,
+  PosSaleRecord,
+  ProductRecord,
+  ReturnExchangeRecord,
+  ReturnResolution,
+} from '@/types/erp';
 import {
   Button,
   Card,
@@ -31,22 +50,22 @@ import { cn } from '@/components/branding/Logos';
 export const ReturnsExchangesPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const returns = useAppStore((s) => s.tenantReturns[s.activeTenantId] ?? []);
-  const creditNotes = useAppStore((s) => s.tenantCreditNotes[s.activeTenantId] ?? []);
-  const storeCredits = useAppStore((s) => s.tenantStoreCredits[s.activeTenantId] ?? {});
-  const posSales = useAppStore((s) => s.tenantPosSales[s.activeTenantId] ?? []);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-
-  const createReturnRequest = useAppStore((s) => s.createReturnRequest);
-  const inspectReturn = useAppStore((s) => s.inspectReturn);
-  const approveReturnResolution = useAppStore((s) => s.approveReturnResolution);
+  const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, hasCapability } = usePermissions();
+  const canViewReturns = can('returns_exchanges', 'view');
+
+  const [returns, setReturns] = useState<ReturnExchangeRecord[]>([]);
+  const [creditNotes, setCreditNotes] = useState<CreditNoteRecord[]>([]);
+  const [storeCredits, setStoreCredits] = useState<Record<string, number>>({});
+  const [posSales, setPosSales] = useState<PosSaleRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [submitting, setSubmitting] = useState(false);
 
   const [tab, setTab] = useState<'returns' | 'credits'>('returns');
   const [createOpen, setCreateOpen] = useState(false);
-  const [selectedSaleId, setSelectedSaleId] = useState(posSales[0]?.id ?? '');
+  const [selectedSaleId, setSelectedSaleId] = useState('');
   const [selectedLineId, setSelectedLineId] = useState('');
   const [retQty, setRetQty] = useState(1);
   const [retReason, setRetReason] = useState('Customer requested variant exchange');
@@ -56,6 +75,50 @@ export const ReturnsExchangesPage: React.FC = () => {
   const [inspectTarget, setInspectTarget] = useState<ReturnExchangeRecord | null>(null);
   const [inspectOutcome, setInspectOutcome] = useState<'Accepted for Restock' | 'Damaged / Non-Sellable' | 'Rejected'>('Accepted for Restock');
   const [inspectNotes, setInspectNotes] = useState('');
+
+  const loadData = useCallback(async () => {
+    if (!canViewReturns) return;
+    try {
+      const [rRes, cnRes, scRes, sRes, pRes, cRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendReturnPayload[] }>('/returns?pageSize=100'),
+        apiRequest<{ items: BackendCreditNotePayload[] }>('/returns/credit-notes'),
+        apiRequest<{ balances: Record<string, number> }>('/pos/store-credits'),
+        apiRequest<{ items: BackendStoreSalePayload[] }>('/pos/sales?pageSize=100'),
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
+      ]);
+      if (rRes.status === 'fulfilled') {
+        setReturns((rRes.value.items ?? []).map(backendReturnToFrontend));
+      }
+      if (cnRes.status === 'fulfilled') {
+        setCreditNotes((cnRes.value.items ?? []).map(backendCreditNoteToFrontend));
+      }
+      if (scRes.status === 'fulfilled') {
+        setStoreCredits(scRes.value.balances ?? {});
+      }
+      if (sRes.status === 'fulfilled') {
+        const list = (sRes.value.items ?? []).map(backendStoreSaleToFrontend);
+        setPosSales(list);
+        setSelectedSaleId((prev) => prev || list[0]?.id || '');
+      }
+      if (pRes.status === 'fulfilled') {
+        setProducts((pRes.value.items ?? []).map((p: BackendProductPayload) => backendProductToFrontend(p)));
+      }
+      if (cRes.status === 'fulfilled') {
+        setCustomers((cRes.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load returns',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewReturns, addToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   useEffect(() => {
     const billParam = searchParams.get('bill');
@@ -157,39 +220,82 @@ export const ReturnsExchangesPage: React.FC = () => {
     win.print();
   };
 
-  const handleCreateReturn = (e: React.FormEvent) => {
+  const handleCreateReturn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSale || !saleLine) return;
     const qty = Math.min(saleLine.quantity, Math.max(1, Number(retQty)));
-    const refundAmt = Math.round(qty * saleLine.unitPrice * (1 + (saleLine.taxPct || 0) / 100));
-    createReturnRequest({
-      sourceBillNumber: selectedSale.billNumber,
-      sourceSaleId: selectedSale.id,
-      customerId: selectedSale.customerId,
-      customerName: selectedSale.customerName,
-      variantId: saleLine.variantId,
-      sku: saleLine.sku,
-      productName: saleLine.productName,
-      quantity: qty,
-      unitPrice: saleLine.unitPrice,
-      refundAmount: refundAmt,
-      reason: retReason,
-      resolution,
-      exchangeVariantId: resolution === 'Exchange' ? exchangeVarId || flatVariants[0]?.variant.id : undefined,
-    });
-    setCreateOpen(false);
+    setSubmitting(true);
+    try {
+      await apiRequest<BackendReturnPayload>('/returns', {
+        method: 'POST',
+        body: {
+          storeSaleId: selectedSale.id,
+          storeSaleLineId: saleLine.id,
+          productVariantId: saleLine.variantId,
+          quantity: qty,
+          returnReason: retReason,
+          resolution: frontendReturnResolutionToBackend(resolution),
+          exchangeVariantId:
+            resolution === 'Exchange'
+              ? exchangeVarId || flatVariants[0]?.variant.id
+              : undefined,
+        },
+      });
+      addToast({ title: 'Return logged (pending inspection)', tone: 'success' });
+      setCreateOpen(false);
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Return request failed',
+        description: err instanceof Error ? err.message : 'Unable to create return request',
+        tone: 'error',
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleInspectSubmit = (e: React.FormEvent) => {
+  const handleInspectSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inspectTarget) return;
-    inspectReturn({
-      returnId: inspectTarget.id,
-      outcome: inspectOutcome,
-      notes: inspectNotes || 'Physical condition verified at counter.',
-    });
-    setInspectTarget(null);
-    setInspectNotes('');
+    setSubmitting(true);
+    try {
+      await apiRequest<BackendReturnPayload>(`/returns/${inspectTarget.id}/inspect`, {
+        method: 'POST',
+        body: {
+          outcome: inspectOutcome,
+          notes: inspectNotes || 'Physical condition verified at counter.',
+        },
+      });
+      addToast({ title: `Inspection recorded for ${inspectTarget.returnNumber}`, tone: 'success' });
+      setInspectTarget(null);
+      setInspectNotes('');
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Inspection failed',
+        description: err instanceof Error ? err.message : 'Unable to record inspection',
+        tone: 'error',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleApproveReturn = async (returnId: string) => {
+    try {
+      await apiRequest<BackendReturnPayload>(`/returns/${returnId}/approve`, {
+        method: 'POST',
+      });
+      addToast({ title: 'Return approved & Credit Note issued', tone: 'success' });
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Approval failed',
+        description: err instanceof Error ? err.message : 'Unable to approve return',
+        tone: 'error',
+      });
+    }
   };
 
   return (
@@ -323,7 +429,7 @@ export const ReturnsExchangesPage: React.FC = () => {
                             canApprove && (
                               <Button
                                 size="sm"
-                                onClick={() => approveReturnResolution(r.id)}
+                                onClick={() => void handleApproveReturn(r.id)}
                               >
                                 <Check className="w-3.5 h-3.5" /> Approve & Issue CN
                               </Button>
@@ -521,7 +627,9 @@ export const ReturnsExchangesPage: React.FC = () => {
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">Log Return (Pending Inspection)</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Logging...' : 'Log Return (Pending Inspection)'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>
@@ -577,8 +685,8 @@ export const ReturnsExchangesPage: React.FC = () => {
           </div>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Record Inspection
+            <Button type="submit" disabled={submitting}>
+              <CheckCircle2 className="w-3.5 h-3.5" /> {submitting ? 'Recording...' : 'Record Inspection'}
             </Button>
           </ModalActions>
         </form>

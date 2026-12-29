@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -17,17 +17,18 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { filterByDataScope } from '@/services/permissions';
+import { getWeekDatesFor, shiftIsoDate } from '@/data/crmOpsData';
+import { getTodayIsoDate } from '@/utils/gps';
 import {
-  CRM_TODAY_DATE,
-  addMinutesToTime,
-  getWeekDatesFor,
-  shiftIsoDate,
-  timeToMinutes,
-} from '@/data/crmOpsData';
-import { ScheduleEventType, TaskPriority } from '@/types/erp';
+  type BackendCustomerPayload,
+  type BackendLeadPayload,
+  backendCustomerToFrontend,
+  backendLeadToFrontend,
+} from '@/services/crmMapper';
+import { CustomerRecord, LeadRecord, ScheduleEventType, TaskPriority } from '@/types/erp';
 import { ScheduleEventDrawer } from '@/components/crm/ScheduleEventDrawer';
 import { LeadViewModal } from '@/components/crm/LeadViewModal';
 import { CustomerViewModal } from '@/components/crm/CustomerViewModal';
@@ -49,8 +50,33 @@ import { cn } from '@/components/branding/Logos';
 type CalendarViewMode = 'day' | 'week' | 'month';
 type ScheduleScopeFilter = 'my' | 'direct_reports' | 'company';
 
+interface BackendCalendarEventPayload {
+  id: string;
+  source: 'MEETING' | 'CALENDAR_EVENT' | 'FOLLOW_UP' | 'TASK' | 'FIELD_VISIT' | 'LEAVE';
+  eventType: string;
+  title: string;
+  description: string | null;
+  date: string;
+  startAt: string;
+  endAt: string;
+  employeeId: string;
+  employeeName: string;
+  customerId: string | null;
+  customerName: string | null;
+  leadId: string | null;
+  leadName: string | null;
+  location: string | null;
+  status: string;
+  outcome: string | null;
+  reminderMinutes: number | null;
+  linkedTaskId: string | null;
+  hasConflict: boolean;
+  conflictWith: string[];
+}
+
 interface UnifiedCalendarEvent {
   id: string;
+  backendSource: BackendCalendarEventPayload['source'];
   source: 'activity' | 'task';
   isLeave?: boolean;
   eventType: ScheduleEventType | 'On Leave';
@@ -152,20 +178,21 @@ const OUTCOME_OPTIONS = [
 
 export const CalendarPage: React.FC = () => {
   const navigate = useNavigate();
-  const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const allTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
-  const allLeaves = useAppStore((s) => s.tenantLeaves[s.activeTenantId] ?? []);
-  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const updateScheduleEventStatus = useAppStore((s) => s.updateScheduleEventStatus);
+  const addToast = useAppStore((s) => s.addToast);
+
+  const [backendEvents, setBackendEvents] = useState<BackendCalendarEventPayload[]>([]);
+  const [allLeads, setAllLeads] = useState<LeadRecord[]>([]);
+  const [allCustomers, setAllCustomers] = useState<CustomerRecord[]>([]);
+  const [savingAction, setSavingAction] = useState(false);
 
   const [viewingLeadId, setViewingLeadId] = useState<string | null>(null);
   const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
 
-  const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+  const { user, tenant, can, scopeOf } = usePermissions();
+  const canViewCalendar = can('calendar', 'view');
 
   const [viewMode, setViewMode] = useState<CalendarViewMode>('day');
-  const [selectedDate, setSelectedDate] = useState(CRM_TODAY_DATE);
+  const [selectedDate, setSelectedDate] = useState(getTodayIsoDate);
 
   const calScope = scopeOf('calendar') ?? 'own';
   const defaultScopeToggle: ScheduleScopeFilter =
@@ -186,14 +213,14 @@ export const CalendarPage: React.FC = () => {
   // Unified Schedule Event Drawer (create mode)
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false);
   const [createPresetEmployeeId, setCreatePresetEmployeeId] = useState<string | undefined>(undefined);
-  const [createPresetDate, setCreatePresetDate] = useState<string>(CRM_TODAY_DATE);
+  const [createPresetDate, setCreatePresetDate] = useState<string>(getTodayIsoDate);
 
   // Event Details Drawer
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [detailMode, setDetailMode] = useState<'overview' | 'complete' | 'reschedule'>('overview');
   const [outcomeInput, setOutcomeInput] = useState('Completed Successfully');
   const [remarksInput, setRemarksInput] = useState('');
-  const [rescheduleDate, setRescheduleDate] = useState(CRM_TODAY_DATE);
+  const [rescheduleDate, setRescheduleDate] = useState(getTodayIsoDate);
   const [rescheduleTime, setRescheduleTime] = useState('15:00');
   const [rescheduleDuration, setRescheduleDuration] = useState(45);
   const [rescheduleReason, setRescheduleReason] = useState('');
@@ -223,199 +250,6 @@ export const CalendarPage: React.FC = () => {
       ? 'my'
       : scopeFilter;
 
-  // Build unified schedule list from `activities` + non-duplicate `tenantTasks`
-  const rawUnifiedEvents = useMemo<UnifiedCalendarEvent[]>(() => {
-    const events: UnifiedCalendarEvent[] = [];
-    const linkedTaskIds = new Set<string>();
-
-    activities.forEach((a) => {
-      if (a.type === 'note' || a.type === 'call') return;
-      if (a.type === 'meeting' && !can('calendar', 'view')) return;
-      if (a.type === 'visit' && !can('visits', 'view')) return;
-      if (a.type === 'follow_up' && a.linkedTaskId) {
-        linkedTaskIds.add(a.linkedTaskId);
-      }
-
-      let eventType: ScheduleEventType = 'Customer meeting';
-      if (a.eventCategory) {
-        eventType = a.eventCategory;
-      } else if (a.type === 'visit') {
-        eventType = 'Field visit';
-      } else if (a.type === 'follow_up') {
-        eventType = a.linkedCallId ? 'Call-back' : 'Follow-up';
-      } else if (a.type === 'meeting') {
-        eventType = 'Customer meeting';
-      }
-
-      const startTime = a.time && /^\d{2}:\d{2}$/.test(a.time) ? a.time : '10:00';
-      const durationMinutes = a.durationMinutes ?? 30;
-      const endTime = a.endTime ?? addMinutesToTime(startTime, durationMinutes);
-
-      let status: UnifiedCalendarEvent['status'] = 'Scheduled';
-      if (a.status === 'Completed') status = 'Completed';
-      else if (a.status === 'Cancelled') status = 'Cancelled';
-      else if (a.status === 'Rescheduled') status = 'Rescheduled';
-      else if (a.type === 'follow_up' && a.date < CRM_TODAY_DATE) status = 'Overdue';
-
-      events.push({
-        id: a.id,
-        source: 'activity',
-        eventType,
-        title: a.title,
-        description: a.description,
-        date: a.date,
-        startTime,
-        endTime,
-        durationMinutes,
-        customerId: a.customerId || undefined,
-        leadId: a.leadId || undefined,
-        customerName:
-          a.leadName ||
-          (a.customerName && a.customerName !== 'Internal / General' ? a.customerName : undefined),
-        employeeId: a.employeeId,
-        employeeName: a.employeeName,
-        branchId: a.branchId,
-        location: a.location,
-        status,
-        reminderSet: Boolean(a.reminderSet),
-        outcome: a.outcome,
-        outcomeRemarks: a.outcomeRemarks ?? a.completionNotes,
-        rescheduleReason: a.rescheduleReason,
-        cancelReason: a.cancelReason,
-        linkedVisitId: a.linkedVisitId,
-      });
-    });
-
-    if (can('tasks', 'view')) {
-      const taskScope = scopeOf('tasks');
-      const visibleTasks = filterByDataScope(allTasks, user, taskScope, directReportIds);
-      visibleTasks.forEach((t) => {
-        if (linkedTaskIds.has(t.id)) return;
-        const startTime = t.dueTime && /^\d{2}:\d{2}$/.test(t.dueTime) ? t.dueTime : '17:00';
-        const endTime = addMinutesToTime(startTime, 30);
-        const status: UnifiedCalendarEvent['status'] =
-          t.status === 'Completed'
-            ? 'Completed'
-            : t.dueDate < CRM_TODAY_DATE || t.status === 'Overdue'
-            ? 'Overdue'
-            : 'Scheduled';
-        events.push({
-          id: t.id,
-          source: 'task',
-          eventType: 'Task deadline',
-          title: t.title,
-          description: t.completionRemarks || t.progressNote || t.description,
-          date: t.dueDate,
-          startTime,
-          endTime,
-          durationMinutes: 30,
-          customerId: t.customerId,
-          customerName: t.customerName,
-          employeeId: t.assigneeId,
-          employeeName: t.assigneeName,
-          branchId: t.branchId,
-          status,
-          priority: t.priority,
-          reminderSet: t.reminderSet,
-          outcomeRemarks: t.completionRemarks,
-        });
-      });
-    }
-
-    // Approved Leave blocks
-    if (can('leaves', 'view')) {
-      const leaveScope = scopeOf('leaves') ?? scopeOf('attendance');
-      const visibleLeaves = filterByDataScope(allLeaves, user, leaveScope, directReportIds).filter(
-        (lv) => lv.status === 'Approved'
-      );
-      visibleLeaves.forEach((lv) => {
-        let cur = lv.fromDate;
-        for (let step = 0; step < 31 && cur <= lv.toDate; step += 1) {
-          events.push({
-            id: `${lv.id}-${cur}`,
-            source: 'activity',
-            isLeave: true,
-            eventType: 'On Leave' as ScheduleEventType,
-            title: `${lv.employeeName} — ${lv.leaveType} Leave (${lv.dayMode})`,
-            description: lv.reason,
-            date: cur,
-            startTime: lv.dayMode === 'Second Half' ? '14:00' : '09:00',
-            endTime: lv.dayMode === 'First Half' ? '13:00' : '18:00',
-            durationMinutes: lv.dayMode === 'Full Day' ? 540 : 240,
-            employeeId: lv.employeeId,
-            employeeName: lv.employeeName,
-            branchId: lv.branchId,
-            status: 'Scheduled',
-            reminderSet: false,
-          });
-          cur = shiftIsoDate(cur, 1);
-        }
-      });
-    }
-
-    // Conflict detection across non-cancelled events per employee + date
-    const activeByEmpDate = new Map<string, UnifiedCalendarEvent[]>();
-    events.forEach((ev) => {
-      if (ev.status === 'Cancelled' || ev.status === 'Completed') return;
-      const key = `${ev.employeeId}::${ev.date}`;
-      const list = activeByEmpDate.get(key) ?? [];
-      list.push(ev);
-      activeByEmpDate.set(key, list);
-    });
-
-    activeByEmpDate.forEach((list) => {
-      for (let i = 0; i < list.length; i += 1) {
-        const a = list[i];
-        const aStart = timeToMinutes(a.startTime);
-        const aEnd = Math.max(aStart + 15, timeToMinutes(a.endTime));
-        for (let j = i + 1; j < list.length; j += 1) {
-          const b = list[j];
-          const bStart = timeToMinutes(b.startTime);
-          const bEnd = Math.max(bStart + 15, timeToMinutes(b.endTime));
-          if (aStart < bEnd && bStart < aEnd) {
-            a.hasConflict = true;
-            b.hasConflict = true;
-            a.conflictWith = [...(a.conflictWith ?? []), `${b.startTime} ${b.title}`];
-            b.conflictWith = [...(b.conflictWith ?? []), `${a.startTime} ${a.title}`];
-          }
-        }
-      }
-    });
-
-    return events.sort((a, b) =>
-      a.date !== b.date ? a.date.localeCompare(b.date) : a.startTime.localeCompare(b.startTime)
-    );
-  }, [activities, allTasks, allLeaves, can, directReportIds, scopeOf, user]);
-
-  // Apply authorized Scope filter (My schedule / My direct reports / Company)
-  const scopeAuthorizedEvents = useMemo(() => {
-    if (!user) return [];
-    const byCeiling = filterByDataScope(
-      rawUnifiedEvents,
-      user,
-      calScope,
-      directReportIds
-    );
-    if (effectiveScope === 'my') {
-      return byCeiling.filter((e) => e.employeeId === user.id);
-    }
-    if (effectiveScope === 'direct_reports') {
-      return byCeiling.filter(
-        (e) => e.employeeId === user.id || directReportIds.includes(e.employeeId)
-      );
-    }
-    return byCeiling;
-  }, [rawUnifiedEvents, user, calScope, directReportIds, effectiveScope]);
-
-  const filteredEvents = useMemo(() => {
-    return scopeAuthorizedEvents.filter((ev) => {
-      if (typeFilter !== 'all' && ev.eventType !== typeFilter) return false;
-      if (statusFilter !== 'all' && ev.status !== statusFilter) return false;
-      if (priorityFilter !== 'all' && ev.priority !== priorityFilter) return false;
-      return true;
-    });
-  }, [scopeAuthorizedEvents, typeFilter, statusFilter, priorityFilter]);
-
   const weekDates = useMemo(() => getWeekDatesFor(selectedDate), [selectedDate]);
 
   const monthDays = useMemo(() => {
@@ -429,6 +263,112 @@ export const CalendarPage: React.FC = () => {
     );
   }, [selectedDate]);
 
+  const loadCalendarData = useCallback(async () => {
+    if (!canViewCalendar) return;
+    const rangeStart = monthDays[0] < weekDates[0] ? monthDays[0] : weekDates[0];
+    const mLast = monthDays[monthDays.length - 1];
+    const wLast = weekDates[weekDates.length - 1];
+    const rangeEnd = mLast > wLast ? mLast : wLast;
+    try {
+      const [evRes, leadRes, custRes] = await Promise.all([
+        apiRequest<{ events: BackendCalendarEventPayload[] }>(
+          `/calendar/events?startDate=${rangeStart}&endDate=${rangeEnd}&scope=${effectiveScope}`
+        ),
+        apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
+          items: [],
+        })),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+          items: [],
+        })),
+      ]);
+      setBackendEvents(evRes.events ?? []);
+      setAllLeads((leadRes.items ?? []).map(backendLeadToFrontend));
+      setAllCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load calendar',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  }, [canViewCalendar, monthDays, weekDates, effectiveScope, addToast]);
+
+  useEffect(() => {
+    loadCalendarData();
+  }, [loadCalendarData]);
+
+  const scopeAuthorizedEvents = useMemo<UnifiedCalendarEvent[]>(() => {
+    const mapBackendType = (e: BackendCalendarEventPayload): ScheduleEventType | 'On Leave' => {
+      if (e.source === 'LEAVE' || e.eventType === 'On Leave') return 'On Leave';
+      if (e.source === 'TASK' || e.eventType === 'Task deadline') return 'Task deadline';
+      if (e.source === 'FIELD_VISIT' || e.eventType === 'Field visit' || e.eventType === 'FIELD_VISIT') {
+        return 'Field visit';
+      }
+      if (e.source === 'FOLLOW_UP' || e.eventType === 'Follow-up' || e.eventType === 'FOLLOW_UP') {
+        return 'Follow-up';
+      }
+      if (e.eventType === 'CALL_BACK' || e.eventType === 'Call-back') return 'Call-back';
+      if (e.eventType === 'Sales appointment') return 'Sales appointment';
+      return 'Customer meeting';
+    };
+
+    const mapBackendStatus = (st: string): UnifiedCalendarEvent['status'] => {
+      const up = st.toUpperCase();
+      if (up === 'COMPLETED') return 'Completed';
+      if (up === 'CANCELLED') return 'Cancelled';
+      if (up === 'RESCHEDULED') return 'Rescheduled';
+      if (up === 'OVERDUE' || up === 'MISSED') return 'Overdue';
+      return 'Scheduled';
+    };
+
+    return backendEvents
+      .map((e) => {
+        const startDt = new Date(e.startAt);
+        const endDt = new Date(e.endAt);
+        const durMins = Math.max(
+          15,
+          Math.round((endDt.getTime() - startDt.getTime()) / 60000) || 30
+        );
+        return {
+          id: e.id,
+          backendSource: e.source,
+          source: (e.source === 'TASK' ? 'task' : 'activity') as 'task' | 'activity',
+          isLeave: e.source === 'LEAVE',
+          eventType: mapBackendType(e),
+          title: e.title,
+          description: e.description ?? '',
+          date: e.date,
+          startTime: e.startAt.slice(11, 16),
+          endTime: e.endAt.slice(11, 16),
+          durationMinutes: durMins,
+          customerId: e.customerId ?? undefined,
+          leadId: e.leadId ?? undefined,
+          customerName: e.leadName || e.customerName || undefined,
+          employeeId: e.employeeId,
+          employeeName: e.employeeName,
+          location: e.location ?? undefined,
+          status: mapBackendStatus(e.status),
+          reminderSet: Boolean(e.reminderMinutes && e.reminderMinutes > 0),
+          outcome: e.outcome ?? undefined,
+          linkedVisitId: e.source === 'FIELD_VISIT' ? e.id : undefined,
+          hasConflict: e.hasConflict,
+          conflictWith: e.conflictWith,
+        };
+      })
+      .sort((a, b) =>
+        a.date !== b.date ? a.date.localeCompare(b.date) : a.startTime.localeCompare(b.startTime)
+      );
+  }, [backendEvents]);
+
+  const filteredEvents = useMemo(() => {
+    return scopeAuthorizedEvents.filter((ev) => {
+      if (typeFilter !== 'all' && ev.eventType !== typeFilter) return false;
+      if (statusFilter !== 'all' && ev.status !== statusFilter) return false;
+      if (priorityFilter !== 'all' && ev.priority !== priorityFilter) return false;
+      return true;
+    });
+  }, [scopeAuthorizedEvents, typeFilter, statusFilter, priorityFilter]);
+
   const monthLabel = useMemo(() => {
     const [yStr, mStr] = selectedDate.split('-');
     const dt = new Date(Date.UTC(Number(yStr) || 2026, (Number(mStr) || 12) - 1, 1));
@@ -436,9 +376,93 @@ export const CalendarPage: React.FC = () => {
   }, [selectedDate]);
 
   const selectedEvent = useMemo(
-    () => rawUnifiedEvents.find((e) => e.id === selectedEventId) ?? null,
-    [rawUnifiedEvents, selectedEventId]
+    () => scopeAuthorizedEvents.find((e) => e.id === selectedEventId) ?? null,
+    [scopeAuthorizedEvents, selectedEventId]
   );
+
+  const handleTransitionSelected = async (
+    action: 'complete' | 'reschedule' | 'cancel',
+    opts?: {
+      outcome?: string;
+      outcomeRemarks?: string;
+      date?: string;
+      startTime?: string;
+      durationMinutes?: number;
+      reason?: string;
+    }
+  ) => {
+    if (!selectedEvent) return;
+    setSavingAction(true);
+    try {
+      const src = selectedEvent.backendSource;
+      if (src === 'MEETING' || src === 'CALENDAR_EVENT') {
+        if (action === 'reschedule') {
+          const sDt = new Date(`${opts!.date}T${opts!.startTime}:00`);
+          const eDt = new Date(sDt.getTime() + (opts!.durationMinutes ?? 45) * 60000);
+          await apiRequest(`/calendar/events/${src}/${selectedEvent.id}/reschedule`, {
+            method: 'POST',
+            body: {
+              startAt: sDt.toISOString(),
+              endAt: eDt.toISOString(),
+              reason: opts?.reason,
+            },
+          });
+        } else if (action === 'complete') {
+          await apiRequest(`/calendar/events/${src}/${selectedEvent.id}/complete`, {
+            method: 'POST',
+            body: {
+              outcome: opts?.outcome,
+              outcomeRemarks: opts?.outcomeRemarks,
+            },
+          });
+        } else {
+          await apiRequest(`/calendar/events/${src}/${selectedEvent.id}/cancel`, {
+            method: 'POST',
+            body: { reason: opts?.reason },
+          });
+        }
+      } else if (src === 'FOLLOW_UP') {
+        if (action === 'complete') {
+          await apiRequest(`/follow-ups/${selectedEvent.id}/complete`, {
+            method: 'POST',
+            body: { completionNotes: opts?.outcomeRemarks || opts?.outcome || 'Completed' },
+          });
+        } else if (action === 'cancel') {
+          await apiRequest(`/follow-ups/${selectedEvent.id}/cancel`, {
+            method: 'POST',
+            body: { reason: opts?.reason },
+          });
+        } else {
+          addToast({
+            title: 'Reschedule not supported directly for follow-ups',
+            description: 'Cancel and schedule a new follow-up date.',
+            tone: 'warning',
+          });
+          setSavingAction(false);
+          return;
+        }
+      } else if (src === 'TASK' && action === 'complete') {
+        await apiRequest(`/tasks/${selectedEvent.id}/progress`, {
+          method: 'PATCH',
+          body: {
+            status: 'COMPLETED',
+            completionRemarks: opts?.outcomeRemarks || opts?.outcome || 'Completed from Calendar',
+          },
+        });
+      }
+      await loadCalendarData();
+      setSelectedEventId(null);
+      addToast({ title: `Event ${action}d`, tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: `Failed to ${action} event`,
+        description: err instanceof ApiError ? err.message : 'Unable to update event.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingAction(false);
+    }
+  };
 
   if (!tenant || !user) return null;
 
@@ -636,7 +660,7 @@ export const CalendarPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedDate(CRM_TODAY_DATE)}
+                  onClick={() => setSelectedDate(getTodayIsoDate())}
                   className="px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Today
@@ -821,7 +845,7 @@ export const CalendarPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2.5">
               {weekDates.map((d) => {
                 const dayEvents = filteredEvents.filter((ev) => ev.date === d);
-                const isToday = d === CRM_TODAY_DATE;
+                const isToday = d === getTodayIsoDate();
                 const isSelected = d === selectedDate;
                 return (
                   <Card
@@ -890,7 +914,7 @@ export const CalendarPage: React.FC = () => {
                         }}
                         className={cn(
                           'min-h-[104px] p-2 rounded-xl border text-left flex flex-col justify-between hover:border-accent-border transition-colors cursor-pointer',
-                          d === CRM_TODAY_DATE
+                          d === getTodayIsoDate()
                             ? 'bg-accent-soft/40 border-accent-border'
                             : 'bg-white border-slate-200'
                         )}
@@ -946,6 +970,7 @@ export const CalendarPage: React.FC = () => {
       <ScheduleEventDrawer
         open={createDrawerOpen}
         onClose={() => setCreateDrawerOpen(false)}
+        onSaved={loadCalendarData}
         defaultEmployeeId={createPresetEmployeeId}
         defaultDate={createPresetDate}
       />
@@ -1132,14 +1157,10 @@ export const CalendarPage: React.FC = () => {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  updateScheduleEventStatus({
-                    source: selectedEvent.source,
-                    id: selectedEvent.id,
-                    action: 'complete',
+                  handleTransitionSelected('complete', {
                     outcome: outcomeInput,
                     outcomeRemarks: remarksInput,
                   });
-                  setSelectedEventId(null);
                 }}
                 className="space-y-3 p-3.5 rounded-xl border border-slate-200 bg-white"
               >
@@ -1172,8 +1193,8 @@ export const CalendarPage: React.FC = () => {
                   <Button type="button" variant="outline" size="sm" onClick={() => setDetailMode('overview')}>
                     Back
                   </Button>
-                  <Button type="submit" size="sm">
-                    Save Completion
+                  <Button type="submit" size="sm" disabled={savingAction}>
+                    {savingAction ? 'Saving...' : 'Save Completion'}
                   </Button>
                 </div>
               </form>
@@ -1184,16 +1205,12 @@ export const CalendarPage: React.FC = () => {
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!rescheduleDate || !rescheduleReason.trim()) return;
-                  updateScheduleEventStatus({
-                    source: selectedEvent.source,
-                    id: selectedEvent.id,
-                    action: 'reschedule',
+                  handleTransitionSelected('reschedule', {
                     date: rescheduleDate,
                     startTime: rescheduleTime,
                     durationMinutes: rescheduleDuration,
-                    rescheduleReason,
+                    reason: rescheduleReason,
                   });
-                  setSelectedEventId(null);
                 }}
                 className="space-y-3 p-3.5 rounded-xl border border-slate-200 bg-white"
               >
@@ -1249,8 +1266,8 @@ export const CalendarPage: React.FC = () => {
                   <Button type="button" variant="outline" size="sm" onClick={() => setDetailMode('overview')}>
                     Back
                   </Button>
-                  <Button type="submit" size="sm">
-                    Confirm Reschedule
+                  <Button type="submit" size="sm" disabled={savingAction}>
+                    {savingAction ? 'Saving...' : 'Confirm Reschedule'}
                   </Button>
                 </div>
               </form>
@@ -1265,13 +1282,9 @@ export const CalendarPage: React.FC = () => {
         onClose={() => setCancelConfirmOpen(false)}
         onConfirm={() => {
           if (!selectedEvent) return;
-          updateScheduleEventStatus({
-            source: selectedEvent.source,
-            id: selectedEvent.id,
-            action: 'cancel',
-            cancelReason: cancelReason || 'Cancelled by user from Calendar',
+          handleTransitionSelected('cancel', {
+            reason: cancelReason || 'Cancelled by user from Calendar',
           });
-          setSelectedEventId(null);
         }}
         title="Cancel Scheduled Event?"
         description={`Are you sure you want to cancel "${selectedEvent?.title ?? 'this event'}"? Status will update to Cancelled across Calendar and Customer Timeline.`}
@@ -1286,6 +1299,7 @@ export const CalendarPage: React.FC = () => {
           setViewingLeadId(null);
           navigate('/leads');
         }}
+        onUpdated={loadCalendarData}
       />
 
       <CustomerViewModal
@@ -1295,6 +1309,7 @@ export const CalendarPage: React.FC = () => {
           setViewingCustomerId(null);
           navigate('/customers');
         }}
+        onUpdated={loadCalendarData}
       />
     </div>
   );

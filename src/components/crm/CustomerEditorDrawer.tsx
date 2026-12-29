@@ -1,13 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
+import {
+  type BackendCustomerPayload,
+  type BackendLeadPayload,
+  backendCustomerToFrontend,
+  backendLeadToFrontend,
+} from '@/services/crmMapper';
+import {
+  type BackendUserPayload,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
 import {
   CustomerRecord,
   DEFAULT_CUSTOMER_CATEGORIES,
   DEFAULT_CUSTOMER_SOURCES,
+  LeadRecord,
 } from '@/types/erp';
-import { CRM_TODAY_DATE } from '@/data/crmOpsData';
 import { Button, Drawer, ModalActions, ModalCancelButton } from '@/components/ui/primitives';
 import { CustomerViewModal } from '@/components/crm/CustomerViewModal';
 import { LeadViewModal } from '@/components/crm/LeadViewModal';
@@ -15,20 +26,26 @@ import { LeadViewModal } from '@/components/crm/LeadViewModal';
 interface CustomerEditorDrawerProps {
   open: boolean;
   onClose: () => void;
+  onSaved?: () => void;
   editingCustomer?: CustomerRecord | null;
 }
 
 export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
   open,
   onClose,
+  onSaved,
   editingCustomer = null,
 }) => {
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const upsertCustomer = useAppStore((s) => s.upsertCustomer);
+  const addToast = useAppStore((s) => s.addToast);
   const { user, tenant } = usePermissions();
+
+  const [allCustomers, setAllCustomers] = useState<CustomerRecord[]>([]);
+  const [allLeads, setAllLeads] = useState<LeadRecord[]>([]);
+  const [employees, setEmployees] = useState<
+    Array<{ id: string; name: string; roleLabel: string }>
+  >([]);
+  const [saving, setSaving] = useState(false);
 
   const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
   const [viewingLeadId, setViewingLeadId] = useState<string | null>(null);
@@ -77,6 +94,7 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
 
   useEffect(() => {
     if (!open || !user || !tenant) return;
+    let active = true;
     setFormError(null);
     setAddingCustomCategory(false);
     setCustomCategoryInput('');
@@ -90,12 +108,15 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
             editingCustomer.notes
         )
       );
-      setDraft({ ...editingCustomer });
+      setDraft({
+        ...editingCustomer,
+        phone: to10DigitPhone(editingCustomer.phone),
+      });
     } else {
       setShowAdditional(false);
       setDraft({
-        id: `${activeTenantId}-c-${Date.now().toString(36)}`,
-        code: `CUST-${tenant.code.slice(0, 3)}-${allCustomers.length + 105}`,
+        id: 'new',
+        code: '',
         businessName: '',
         contactPerson: '',
         category: 'Enterprise',
@@ -112,10 +133,41 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
         leadSource: 'Walk-in',
         tags: [],
         notes: '',
-        createdAt: CRM_TODAY_DATE,
+        createdAt: new Date().toISOString().slice(0, 10),
       });
     }
-  }, [open, editingCustomer, activeTenantId, allCustomers.length, tenant, user]);
+
+    Promise.all([
+      apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+        items: [],
+      })),
+      apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
+        items: [],
+      })),
+      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+        items: [],
+      })),
+    ]).then(([custRes, leadRes, userRes]) => {
+      if (!active) return;
+      setAllCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+      setAllLeads((leadRes.items ?? []).map(backendLeadToFrontend));
+      const emps = (userRes.items ?? [])
+        .filter((u) => u.status === 'ACTIVE')
+        .map((u) => ({
+          id: u.id,
+          name: `${u.firstName} ${u.lastName}`.trim(),
+          roleLabel: u.roleLabel || u.designation || 'Staff',
+        }));
+      if (emps.length === 0) {
+        emps.push({ id: user.id, name: user.name, roleLabel: user.roleLabel || 'Staff' });
+      }
+      setEmployees(emps);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [open, editingCustomer, tenant, user]);
 
   const normalizeDigits = (val?: string) => (val ?? '').replace(/\D/g, '');
 
@@ -202,7 +254,7 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
     return Array.from(set);
   }, [draft?.leadSource]);
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!draft) return;
 
@@ -224,8 +276,8 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
       return;
     }
 
-    if (cleanPhone.replace(/\D/g, '').length < 7) {
-      setFormError('Please enter a valid mobile or phone number (at least 7 digits).');
+    if (!/^[0-9]{10}$/.test(cleanPhone)) {
+      setFormError('Phone number must be exactly 10 digits (0-9 only, no country code or symbols).');
       return;
     }
 
@@ -249,22 +301,43 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
     }
 
     setFormError(null);
-    const emp = employees.find((x) => x.id === draft.assignedEmployeeId);
-    upsertCustomer(
-      {
-        ...draft,
+    setSaving(true);
+    try {
+      const payload = {
         businessName: cleanBiz,
         contactPerson: cleanContact,
         category: finalCategory,
-        leadSource: finalSource,
+        customerSource: finalSource,
         phone: cleanPhone,
-        email: cleanEmail,
-        state: draft.state?.trim() || undefined,
-        assignedEmployeeName: emp?.name ?? draft.assignedEmployeeName,
-      },
-      isNew
-    );
-    onClose();
+        email: cleanEmail || null,
+        address: draft.address.trim() || null,
+        city: draft.city.trim() || null,
+        state: draft.state?.trim() || null,
+        taxId: draft.taxId.trim().toUpperCase() || null,
+        assignedEmployeeId: draft.assignedEmployeeId || undefined,
+        branchId: draft.branchId || null,
+        status: draft.status === 'Inactive' ? 'INACTIVE' : 'ACTIVE',
+        tags: draft.tags ?? [],
+        notes: draft.notes.trim() || null,
+      };
+
+      if (isNew) {
+        await apiRequest('/customers', { method: 'POST', body: payload });
+        addToast({ title: 'Customer created', tone: 'success' });
+      } else {
+        await apiRequest(`/customers/${editingCustomer!.id}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        addToast({ title: 'Customer updated', tone: 'success' });
+      }
+      onSaved?.();
+      onClose();
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Unable to save customer.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -660,7 +733,9 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">{isNew ? 'Create Customer' : 'Save Customer'}</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Saving...' : isNew ? 'Create Customer' : 'Save Customer'}
+            </Button>
           </ModalActions>
         </form>
       )}

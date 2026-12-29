@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
@@ -10,11 +10,14 @@ import {
   Search,
   Smartphone,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
+import {
+  type BackendCustomerPayload,
+  backendCustomerToFrontend,
+} from '@/services/crmMapper';
 import { CustomerRecord, DEFAULT_CUSTOMER_CATEGORIES } from '@/types/erp';
-import { filterByDataScope } from '@/services/permissions';
-import { deriveFollowUpStatus } from '@/data/crmOpsData';
 import { CallLoggerDrawer } from '@/components/crm/CallLoggerDrawer';
 import { ContactImportModal } from '@/components/crm/ContactImportModal';
 import { CustomerEditorDrawer } from '@/components/crm/CustomerEditorDrawer';
@@ -31,13 +34,19 @@ import {
 
 export const CustomersPage: React.FC = () => {
   const navigate = useNavigate();
-  const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const logTenantAudit = useAppStore((s) => s.logTenantAudit);
   const addToast = useAppStore((s) => s.addToast);
 
-  const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+  const { user, tenant, can } = usePermissions();
+  const canViewCustomers = can('customers', 'view');
 
+  const [scopedCustomers, setScopedCustomers] = useState<
+    Array<
+      CustomerRecord & {
+        followUpSummary?: { pending: number; overdue: number; nextDueAt: string | null };
+      }
+    >
+  >([]);
+  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [followUpFilter, setFollowUpFilter] = useState<'all' | 'due' | 'overdue'>('all');
   const [catFilter, setCatFilter] = useState('all');
@@ -53,28 +62,46 @@ export const CustomersPage: React.FC = () => {
   const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
   const [scheduleCustomer, setScheduleCustomer] = useState<CustomerRecord | null>(null);
 
-  const custScope = scopeOf('customers');
-  const scopedCustomers = useMemo(
-    () => filterByDataScope(allCustomers, user, custScope, directReportIds),
-    [allCustomers, user, custScope, directReportIds]
-  );
+  const loadCustomersData = useCallback(async () => {
+    if (!canViewCustomers) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await apiRequest<{
+        items: BackendCustomerPayload[];
+      }>('/customers?pageSize=100');
+      setScopedCustomers((res.items ?? []).map(backendCustomerToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load customers',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewCustomers, addToast]);
+
+  useEffect(() => {
+    loadCustomersData();
+  }, [loadCustomersData]);
 
   const followUpCountsByCustomer = useMemo(() => {
     const map: Record<string, { pending: number; overdue: number; nextDate?: string }> = {};
-    activities
-      .filter((a) => a.type === 'follow_up' && a.customerId)
-      .forEach((a) => {
-        const derived = deriveFollowUpStatus(a);
-        if (derived === 'Completed') return;
-        if (!map[a.customerId]) map[a.customerId] = { pending: 0, overdue: 0 };
-        if (derived === 'Overdue') map[a.customerId].overdue += 1;
-        else map[a.customerId].pending += 1;
-        if (!map[a.customerId].nextDate || a.date < map[a.customerId].nextDate!) {
-          map[a.customerId].nextDate = a.date;
-        }
-      });
+    scopedCustomers.forEach((c) => {
+      const s = c.followUpSummary;
+      if (s && (s.pending > 0 || s.overdue > 0)) {
+        map[c.id] = {
+          pending: s.pending,
+          overdue: s.overdue,
+          nextDate: s.nextDueAt ?? undefined,
+        };
+      }
+    });
     return map;
-  }, [activities]);
+  }, [scopedCustomers]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -141,36 +168,37 @@ export const CustomersPage: React.FC = () => {
   const safePage = Math.min(page, totalPages);
   const paginated = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
-  const handleExportCsv = () => {
-    const header = ['Code', 'Business Name', 'Contact Person', 'Phone', 'Email', 'Category', 'City', 'State', 'Assigned Owner', 'Status'];
-    const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = filtered.map((c) =>
-      [c.code, c.businessName, c.contactPerson, c.phone, c.email, c.category, c.city, c.state ?? '', c.assignedEmployeeName, c.status]
-        .map(esc)
-        .join(',')
-    );
-    const csv = [header.map(esc).join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `customers-${tenant.id}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    logTenantAudit({
-      action: 'Export Customers CSV',
-      module: 'Customers',
-      recordRef: `CUST-${tenant.code}`,
-      outcome: 'Exported',
-      changeSummary: `Exported ${filtered.length} customer accounts as CSV`,
-    });
-    addToast({
-      title: 'Customers exported',
-      description: `Downloaded ${filtered.length} customer records as CSV.`,
-      tone: 'success',
-    });
+  const handleExportCsv = async () => {
+    try {
+      const params = new URLSearchParams();
+      if (search.trim()) params.set('q', search.trim());
+      if (catFilter !== 'all') params.set('category', catFilter);
+      if (statusFilter !== 'all') params.set('status', statusFilter.toUpperCase());
+      const qs = params.toString();
+      const res = await apiRequest<{ csv: string; exportedCount: number }>(
+        `/customers/export${qs ? `?${qs}` : ''}`
+      );
+      const blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `customers-${tenant.id}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      addToast({
+        title: 'Customers exported',
+        description: `Downloaded ${res.exportedCount} customer records as CSV.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Export failed',
+        description: err instanceof ApiError ? err.message : 'Unable to export customers.',
+        tone: 'error',
+      });
+    }
   };
 
   return (
@@ -280,8 +308,12 @@ export const CustomersPage: React.FC = () => {
           <CardContent className="p-6">
             <EmptyState
               icon={<Building2 className="w-6 h-6" />}
-              title="No customers found"
-              description="Add a customer account, import contacts, or adjust your search filters."
+              title={loading ? 'Loading customers...' : 'No customers found'}
+              description={
+                loading
+                  ? 'Fetching customer accounts from server.'
+                  : 'Add a customer account, import contacts, or adjust your search filters.'
+              }
             />
           </CardContent>
         ) : (
@@ -397,19 +429,26 @@ export const CustomersPage: React.FC = () => {
           setEditingCustomer(cust);
           setEditorOpen(true);
         }}
+        onUpdated={loadCustomersData}
       />
 
       <CustomerEditorDrawer
         open={editorOpen}
         onClose={() => setEditorOpen(false)}
+        onSaved={loadCustomersData}
         editingCustomer={editingCustomer}
       />
 
-      <ContactImportModal open={importOpen} onClose={() => setImportOpen(false)} />
+      <ContactImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={loadCustomersData}
+      />
 
       <CallLoggerDrawer
         open={Boolean(callCustomerId)}
         onClose={() => setCallCustomerId(null)}
+        onSaved={loadCustomersData}
         initialCustomerId={callCustomerId ?? undefined}
         lockCustomer
       />
@@ -417,6 +456,7 @@ export const CustomersPage: React.FC = () => {
       <ScheduleFollowUpDrawer
         open={Boolean(scheduleCustomer)}
         onClose={() => setScheduleCustomer(null)}
+        onSaved={loadCustomersData}
         targetType="customer"
         customerId={scheduleCustomer?.id}
         entityName={scheduleCustomer?.businessName}

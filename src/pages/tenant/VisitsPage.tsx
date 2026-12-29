@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   CalendarClock,
@@ -22,15 +22,32 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { FieldVisitAuditEntry, FieldVisitBreak, FieldVisitRecord, FieldVisitStop, RoleCategory } from '@/types/erp';
-import { filterByDataScope } from '@/services/permissions';
-import { CRM_TODAY_DATE, INITIAL_VISITS } from '@/data/crmOpsData';
 import {
-  calculateDistanceKm,
+  type BackendAttendancePayload,
+  type BackendCustomerPayload,
+  type BackendFieldVisitPayload,
+  backendAttendanceToFrontend,
+  backendCustomerToFrontend,
+  backendVisitToFrontend,
+  userAccountToEmployeeFallback,
+} from '@/services/crmMapper';
+import {
+  type BackendUserPayload,
+  backendUserToEmployeeRecord,
+} from '@/services/rbacMapper';
+import {
+  AttendanceRecord,
+  CustomerRecord,
+  EmployeeRecord,
+  FieldVisitRecord,
+  FieldVisitStop,
+  RoleCategory,
+} from '@/types/erp';
+import {
   captureBrowserGps,
-  diffMinutesHHMM,
   getGoogleMapsPointUrl,
   getTodayIsoDate,
   isFieldStaffCheckInRole,
@@ -71,7 +88,7 @@ const SALES_ELIGIBLE_ROLES: RoleCategory[] = [
 ];
 
 function getEffectiveStatus(v: FieldVisitRecord): FieldVisitRecord['status'] {
-  if (v.status === 'Planned' && v.plannedDate < CRM_TODAY_DATE) {
+  if (v.status === 'Planned' && v.plannedDate < getTodayIsoDate()) {
     return 'Missed';
   }
   return v.status;
@@ -87,16 +104,13 @@ function statusPillTone(st: FieldVisitRecord['status']) {
 export const VisitsPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const allVisits = useAppStore((s) => s.tenantVisits[s.activeTenantId] ?? []);
-  const allAttendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
-  const checkInAttendance = useAppStore((s) => s.checkInAttendance);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const upsertFieldVisit = useAppStore((s) => s.upsertFieldVisit);
-  const addFollowUpActivity = useAppStore((s) => s.addFollowUpActivity);
   const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, scopeOf, hasCapability, directReportIds } = usePermissions();
+
+  const [scopedVisits, setScopedVisits] = useState<FieldVisitRecord[]>([]);
+  const [allAttendance, setAllAttendance] = useState<AttendanceRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingVisit, setEditingVisit] = useState<FieldVisitRecord | null>(null);
@@ -106,7 +120,7 @@ export const VisitsPage: React.FC = () => {
   const [reassignTarget, setReassignTarget] = useState<FieldVisitRecord | null>(null);
   const [cancelTarget, setCancelTarget] = useState<FieldVisitRecord | null>(null);
 
-  const [rescheduleDate, setRescheduleDate] = useState(CRM_TODAY_DATE);
+  const [rescheduleDate, setRescheduleDate] = useState(getTodayIsoDate);
   const [rescheduleTime, setRescheduleTime] = useState('15:00');
   const [rescheduleRemarks, setRescheduleRemarks] = useState('');
   const [reassignEmpId, setReassignEmpId] = useState('');
@@ -116,7 +130,7 @@ export const VisitsPage: React.FC = () => {
   const [outcomeInput, setOutcomeInput] = useState('Order Discussed');
   const [remarksInput, setRemarksInput] = useState('');
   const [followUpRequired, setFollowUpRequired] = useState(false);
-  const [nextFollowUpDate, setNextFollowUpDate] = useState(CRM_TODAY_DATE);
+  const [nextFollowUpDate, setNextFollowUpDate] = useState(getTodayIsoDate);
   const [attachmentName, setAttachmentName] = useState('');
 
   const [savingGps, setSavingGps] = useState(false);
@@ -130,13 +144,45 @@ export const VisitsPage: React.FC = () => {
     !hasCapability('monitorActivity') &&
     !hasCapability('viewAttendanceVisits');
 
+  const canViewVisits = can('visits', 'view') && !isUnpermittedAdmin;
   const visitScope = scopeOf('visits');
   const isOwnView = visitScope === 'own';
 
-  const scopedVisits = useMemo(
-    () => (isUnpermittedAdmin ? [] : filterByDataScope(allVisits, user, visitScope, directReportIds)),
-    [allVisits, user, visitScope, directReportIds, isUnpermittedAdmin]
-  );
+  const loadVisitsData = useCallback(async () => {
+    if (!canViewVisits) return;
+    try {
+      const todayIso = getTodayIsoDate();
+      const [visRes, attRes, custRes, userRes] = await Promise.all([
+        apiRequest<{ items: BackendFieldVisitPayload[] }>('/visits?pageSize=100'),
+        apiRequest<{ items: BackendAttendancePayload[] }>(
+          `/attendance?date=${todayIso}&pageSize=50`
+        ).catch(() => ({ items: [] as BackendAttendancePayload[] })),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+          items: [] as BackendCustomerPayload[],
+        })),
+        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+          items: [] as BackendUserPayload[],
+        })),
+      ]);
+
+      setScopedVisits((visRes.items ?? []).map(backendVisitToFrontend));
+      setAllAttendance((attRes.items ?? []).map(backendAttendanceToFrontend));
+      setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+      const emps = (userRes.items ?? []).map((u) => backendUserToEmployeeRecord(u));
+      if (emps.length === 0 && user) emps.push(userAccountToEmployeeFallback(user));
+      setEmployees(emps);
+    } catch (err) {
+      addToast({
+        title: 'Failed to load field visits',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  }, [canViewVisits, addToast, user]);
+
+  useEffect(() => {
+    loadVisitsData();
+  }, [loadVisitsData]);
 
   // Open View Details drawer if navigated with ?visitId=...
   useEffect(() => {
@@ -199,12 +245,12 @@ export const VisitsPage: React.FC = () => {
   }, [assignableEmployees, user]);
 
   const [newForm, setNewForm] = useState({
-    customerId: customers[0]?.id ?? '',
+    customerId: '',
     employeeId: user?.id ?? '',
     purposeCategory: 'Product Demonstration' as string,
     customPurpose: '',
     instructions: '',
-    plannedDate: CRM_TODAY_DATE,
+    plannedDate: getTodayIsoDate(),
     plannedTime: '14:30',
     remarks: '',
     startLocationName: '',
@@ -295,21 +341,7 @@ export const VisitsPage: React.FC = () => {
 
   const canReassignVisit = can('visits', 'edit') && showManagerTerritoryView && assignableEmployees.length > 1;
 
-  const currentTimeHHMM = () => {
-    const now = new Date();
-    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  };
-
-  const makeAuditEntry = (action: string, details?: string): FieldVisitAuditEntry => ({
-    at: `${CRM_TODAY_DATE} ${currentTimeHHMM()}`,
-    by: user.name,
-    action,
-    details,
-  });
-
-  const getVisitCoordinates = (v: FieldVisitRecord) =>
-    v.coordinates ??
-    INITIAL_VISITS[activeTenantId]?.find((seed) => seed.id === v.id)?.coordinates;
+  const getVisitCoordinates = (v: FieldVisitRecord) => v.coordinates;
 
   const selectedCustomerObj = customers.find((c) => c.id === newForm.customerId);
 
@@ -340,7 +372,7 @@ export const VisitsPage: React.FC = () => {
         purposeCategory: 'Product Demonstration',
         customPurpose: '',
         instructions: '',
-        plannedDate: CRM_TODAY_DATE,
+        plannedDate: getTodayIsoDate(),
         plannedTime: '14:30',
         remarks: '',
         startLocationName: '',
@@ -354,7 +386,28 @@ export const VisitsPage: React.FC = () => {
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      checkInAttendance(gps.permissionDenied, undefined, gps.coordinates, gps.unavailable);
+      const locationStatus = gps.permissionDenied
+        ? 'PERMISSION_DENIED'
+        : gps.unavailable
+        ? 'GPS_UNAVAILABLE'
+        : 'VERIFIED';
+      await apiRequest('/attendance/check-in', {
+        method: 'POST',
+        body: {
+          date: getTodayIsoDate(),
+          locationStatus,
+          lat: gps.coordinates?.lat ?? null,
+          lng: gps.coordinates?.lng ?? null,
+        },
+      });
+      await loadVisitsData();
+      addToast({ title: 'Checked in for shift', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Check-in failed',
+        description: err instanceof ApiError ? err.message : 'Unable to check in.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
@@ -377,91 +430,81 @@ export const VisitsPage: React.FC = () => {
         employees.find((x) => x.id === newForm.employeeId) ??
         user;
 
-      const cleanedStops: FieldVisitStop[] = newForm.stopInputs
+      const cleanedStops = newForm.stopInputs
         .map((s) => ({
           locationName: s.locationName.trim(),
           taskTitle: s.taskTitle.trim(),
         }))
         .filter((s) => Boolean(s.locationName))
         .map((s, idx) => ({
-          id: `stop-${Date.now().toString(36)}-${idx + 1}`,
-          sequence: idx + 1,
+          sequenceOrder: idx + 1,
           locationName: s.locationName,
-          taskTitle: s.taskTitle || undefined,
-          status: 'Pending',
+          taskTitle: s.taskTitle || s.locationName,
         }));
 
       if (editingVisit) {
-        const updated: FieldVisitRecord = {
-          ...editingVisit,
-          entityType: 'customer',
-          customerId: cust?.id ?? editingVisit.customerId,
-          leadId: undefined,
-          customerName: cust?.businessName ?? editingVisit.customerName,
-          customerAddress: cust?.address || cust?.city || editingVisit.customerAddress,
-          customerPhone: cust?.phone || editingVisit.customerPhone,
-          employeeId: emp.id,
-          employeeName: emp.name,
-          branchId: emp.branchId ?? editingVisit.branchId,
-          purpose: resolvedPurpose,
-          instructions: newForm.instructions.trim() || undefined,
-          plannedDate: newForm.plannedDate,
-          plannedTime: newForm.plannedTime,
-          startLocationName: newForm.startLocationName.trim() || undefined,
-          stops: cleanedStops.length > 0 ? cleanedStops : undefined,
-          remarks: newForm.remarks,
-          status: 'Planned',
-          auditHistory: [
-            ...(editingVisit.auditHistory ?? []),
-            makeAuditEntry('Edited', `${resolvedPurpose} • ${newForm.plannedDate} ${newForm.plannedTime}`),
-          ],
-        };
-        upsertFieldVisit(updated, false);
+        if (
+          editingVisit.plannedDate !== newForm.plannedDate ||
+          editingVisit.plannedTime !== newForm.plannedTime ||
+          editingVisit.remarks !== newForm.remarks
+        ) {
+          await apiRequest(`/visits/${editingVisit.id}/reschedule`, {
+            method: 'POST',
+            body: {
+              plannedDate: newForm.plannedDate,
+              plannedTime: newForm.plannedTime,
+              remarks: newForm.remarks.trim() || null,
+            },
+          });
+        }
+        if (emp.id !== editingVisit.employeeId) {
+          await apiRequest(`/visits/${editingVisit.id}/reassign`, {
+            method: 'POST',
+            body: {
+              employeeId: emp.id,
+              note: `Updated via edit (${resolvedPurpose})`,
+            },
+          });
+        }
+        await loadVisitsData();
         setDrawerOpen(false);
         setEditingVisit(null);
+        addToast({ title: 'Field visit updated', tone: 'success' });
         return;
       }
 
-      const zoneX = 25 + ((allVisits.length * 19) % 55);
-      const zoneY = 25 + ((allVisits.length * 23) % 55);
-      const gps = await captureBrowserGps();
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
-        : gps.coordinates
-          ? 'Verified'
-          : 'GPS Unavailable';
-
-      const visit: FieldVisitRecord = {
-        id: `${activeTenantId}-vis-${Date.now().toString(36)}`,
-        entityType: 'customer',
-        customerId: cust?.id ?? 'direct',
-        customerName: cust?.businessName ?? 'Prospect Site',
-        customerAddress: cust?.address || cust?.city,
-        customerPhone: cust?.phone,
-        employeeId: emp.id,
-        employeeName: emp.name,
-        branchId: emp.branchId ?? tenant.branches[0]?.id ?? '',
-        purpose: resolvedPurpose,
-        instructions: newForm.instructions.trim() || undefined,
-        plannedDate: newForm.plannedDate,
-        plannedTime: newForm.plannedTime,
-        startLocationName: newForm.startLocationName.trim() || undefined,
-        stops: cleanedStops.length > 0 ? cleanedStops : undefined,
-        remarks: newForm.remarks,
-        status: 'Planned',
-        mapZone: {
-          x: zoneX,
-          y: zoneY,
-          label: cust?.city ?? 'Territory Zone',
+      const zoneX = 25 + ((scopedVisits.length * 19) % 55);
+      const zoneY = 25 + ((scopedVisits.length * 23) % 55);
+      await apiRequest('/visits', {
+        method: 'POST',
+        body: {
+          entityType: 'CUSTOMER',
+          customerId: cust?.id ?? null,
+          employeeId: emp.id,
+          branchId: emp.branchId || tenant.branches[0]?.id || null,
+          purpose: resolvedPurpose,
+          instructions: newForm.instructions.trim() || null,
+          plannedDate: newForm.plannedDate,
+          plannedTime: newForm.plannedTime,
+          startLocationName: newForm.startLocationName.trim() || null,
+          remarks: newForm.remarks.trim() || null,
+          mapZone: {
+            x: zoneX,
+            y: zoneY,
+            label: cust?.city ?? 'Territory Zone',
+          },
+          ...(cleanedStops.length > 0 ? { stops: cleanedStops } : {}),
         },
-        coordinates: gps.coordinates,
-        locationStatus: locStatus,
-        auditHistory: [
-          makeAuditEntry('Scheduled', `Assigned to ${emp.name} for ${newForm.plannedDate} ${newForm.plannedTime}`),
-        ],
-      };
-      upsertFieldVisit(visit, true);
+      });
+      await loadVisitsData();
       setDrawerOpen(false);
+      addToast({ title: 'Field visit scheduled', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to save visit',
+        description: err instanceof ApiError ? err.message : 'Unable to save field visit.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
@@ -474,11 +517,11 @@ export const VisitsPage: React.FC = () => {
       const gps = await captureBrowserGps();
       const resolvedCoords =
         gps.coordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
+      const locStatus = gps.permissionDenied
+        ? 'PERMISSION_DENIED'
         : resolvedCoords
-          ? 'Verified'
-          : 'GPS Unavailable';
+        ? 'VERIFIED'
+        : 'GPS_UNAVAILABLE';
       if (!resolvedCoords) {
         addToast({
           title: gps.permissionDenied ? 'Location permission denied' : 'GPS unavailable on device',
@@ -486,141 +529,76 @@ export const VisitsPage: React.FC = () => {
           tone: 'warning',
         });
       }
-      const startedTime = currentTimeHHMM();
-      const updatedStops: FieldVisitStop[] | undefined = visit.stops?.map((s, idx) =>
-        idx === 0
-          ? {
-              ...s,
-              status: 'In Transit',
-              departedAt: startedTime,
-              departureCoordinates: resolvedCoords,
-            }
-          : s
-      );
-      upsertFieldVisit(
-        {
-          ...visit,
-          status: 'In Progress',
-          startedAt: startedTime,
-          startCoordinates: resolvedCoords,
-          coordinates: resolvedCoords,
+      await apiRequest(`/visits/${visit.id}/start`, {
+        method: 'POST',
+        body: {
+          lat: resolvedCoords?.lat ?? null,
+          lng: resolvedCoords?.lng ?? null,
           locationStatus: locStatus,
-          stops: updatedStops,
-          auditHistory: [
-            ...(visit.auditHistory ?? []),
-            makeAuditEntry(
-              'Checked In / Started',
-              `${visit.startLocationName ? `Departed ${visit.startLocationName}` : 'Started'} at ${startedTime}${resolvedCoords ? ` (${resolvedCoords.lat.toFixed(4)}, ${resolvedCoords.lng.toFixed(4)})` : ''} (${locStatus})`
-            ),
-          ],
         },
-        false
-      );
+      });
+      await loadVisitsData();
+      addToast({ title: 'Field visit started', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to start visit',
+        description: err instanceof ApiError ? err.message : 'Unable to start visit.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
   };
 
   const handleStartStopTravel = async (visit: FieldVisitRecord, stopId: string) => {
-    if (visitActionsGated || !visit.stops) return;
+    if (visitActionsGpsCheck(visitActionsGated, visit.stops)) return;
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const depCoords =
-        gps.coordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
-        : depCoords
-          ? 'Verified'
-          : 'GPS Unavailable';
-      const nowTime = currentTimeHHMM();
-      const targetStop = visit.stops.find((s) => s.id === stopId);
-      const updatedStops: FieldVisitStop[] = visit.stops.map((s) =>
-        s.id === stopId
-          ? {
-              ...s,
-              status: 'In Transit',
-              departedAt: nowTime,
-              departureCoordinates: depCoords,
-            }
-          : s
-      );
-      upsertFieldVisit(
-        {
-          ...visit,
-          locationStatus: locStatus,
-          stops: updatedStops,
-          auditHistory: [
-            ...(visit.auditHistory ?? []),
-            makeAuditEntry(
-              'Stop Travel Started',
-              `Started travel to Stop ${targetStop?.sequence ?? ''}: ${targetStop?.locationName ?? ''} at ${nowTime}${depCoords ? ` (${depCoords.lat.toFixed(4)}, ${depCoords.lng.toFixed(4)})` : ''} (${locStatus})`
-            ),
-          ],
+      const depCoords = gps.coordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
+      await apiRequest(`/visits/${visit.id}/stops/${stopId}/depart`, {
+        method: 'POST',
+        body: {
+          lat: depCoords?.lat ?? null,
+          lng: depCoords?.lng ?? null,
         },
-        false
-      );
+      });
+      await loadVisitsData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to start stop travel',
+        description: err instanceof ApiError ? err.message : 'Unable to update stop.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
   };
+
+  function visitActionsGpsCheck(gated: boolean, stops?: FieldVisitStop[]): boolean {
+    return gated || !stops;
+  }
 
   const handleMarkStopArrived = async (visit: FieldVisitRecord, stopId: string) => {
     if (visitActionsGated || !visit.stops) return;
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const arrivalCoords =
-        gps.coordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
-        : arrivalCoords
-          ? 'Verified'
-          : 'GPS Unavailable';
-      const nowTime = currentTimeHHMM();
-      const targetIdx = visit.stops.findIndex((s) => s.id === stopId);
-      const targetStop = targetIdx >= 0 ? visit.stops[targetIdx] : undefined;
-      const prevStop = targetIdx > 0 ? visit.stops[targetIdx - 1] : undefined;
-      const prevCoords =
-        targetStop?.departureCoordinates ??
-        prevStop?.arrivalCoordinates ??
-        visit.startCoordinates ??
-        visit.coordinates;
-      const distanceKm =
-        prevCoords && arrivalCoords
-          ? calculateDistanceKm(prevCoords, arrivalCoords)
-          : undefined;
-      const travelMinutes = targetStop?.departedAt
-        ? diffMinutesHHMM(targetStop.departedAt, nowTime)
-        : undefined;
-      const updatedStops: FieldVisitStop[] = visit.stops.map((s) =>
-        s.id === stopId
-          ? {
-              ...s,
-              status: 'Arrived',
-              arrivedAt: nowTime,
-              arrivalCoordinates: arrivalCoords,
-              distanceKm,
-              travelMinutes,
-            }
-          : s
-      );
-      upsertFieldVisit(
-        {
-          ...visit,
-          coordinates: arrivalCoords,
-          locationStatus: locStatus,
-          stops: updatedStops,
-          auditHistory: [
-            ...(visit.auditHistory ?? []),
-            makeAuditEntry(
-              'Stop Reached',
-              `Reached Stop ${targetStop?.sequence ?? ''}: ${targetStop?.locationName ?? ''} at ${nowTime}${arrivalCoords ? ` (${arrivalCoords.lat.toFixed(4)}, ${arrivalCoords.lng.toFixed(4)})` : ''}${distanceKm !== undefined ? ` • ${distanceKm} km` : ''} (${locStatus})`
-            ),
-          ],
+      const arrivalCoords = gps.coordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
+      await apiRequest(`/visits/${visit.id}/stops/${stopId}/arrive`, {
+        method: 'POST',
+        body: {
+          lat: arrivalCoords?.lat ?? null,
+          lng: arrivalCoords?.lng ?? null,
         },
-        false
-      );
+      });
+      await loadVisitsData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to mark arrival',
+        description: err instanceof ApiError ? err.message : 'Unable to update stop.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
@@ -640,49 +618,25 @@ export const VisitsPage: React.FC = () => {
     try {
       const gps = await captureBrowserGps();
       const completionCoords =
-        gps.coordinates ??
-        stop.arrivalCoordinates ??
-        visit.coordinates ??
-        todayMyRecord?.coordinates;
-      const nowTime = currentTimeHHMM();
-      const onSiteMinutes = stop.arrivedAt
-        ? diffMinutesHHMM(stop.arrivedAt, nowTime)
-        : undefined;
-      const trimmedRemarks = stopRemarks.trim();
-      const updatedStops: FieldVisitStop[] = (visit.stops ?? []).map((s) =>
-        s.id === stop.id
-          ? {
-              ...s,
-              status: 'Completed',
-              completedAt: nowTime,
-              completionCoordinates: completionCoords,
-              outcome: stopOutcome,
-              remarks: trimmedRemarks || undefined,
-              onSiteMinutes,
-            }
-          : s
-      );
-      const allCompleted = updatedStops.every((s) => s.status === 'Completed');
-      upsertFieldVisit(
-        {
-          ...visit,
-          stops: updatedStops,
-          status: allCompleted ? 'Completed' : visit.status,
-          actualTime: allCompleted ? nowTime : visit.actualTime,
-          outcome: allCompleted ? stopOutcome : visit.outcome,
-          remarks: allCompleted && trimmedRemarks ? trimmedRemarks : visit.remarks,
-          coordinates: completionCoords,
-          auditHistory: [
-            ...(visit.auditHistory ?? []),
-            makeAuditEntry(
-              allCompleted ? 'Route Completed' : 'Stop Completed',
-              `Completed Stop ${stop.sequence}: ${stop.locationName} (${stopOutcome}) at ${nowTime}${completionCoords ? ` (${completionCoords.lat.toFixed(4)}, ${completionCoords.lng.toFixed(4)})` : ''}${onSiteMinutes !== undefined ? ` • ${onSiteMinutes}m on-site` : ''}`
-            ),
-          ],
+        gps.coordinates ?? stop.arrivalCoordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
+      await apiRequest(`/visits/${visit.id}/stops/${stop.id}/complete`, {
+        method: 'POST',
+        body: {
+          lat: completionCoords?.lat ?? null,
+          lng: completionCoords?.lng ?? null,
+          outcome: stopOutcome,
+          remarks: stopRemarks.trim() || null,
         },
-        false
-      );
+      });
+      await loadVisitsData();
       setCompletingStop(null);
+      addToast({ title: `Stop ${stop.sequence} completed`, tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to complete stop',
+        description: err instanceof ApiError ? err.message : 'Unable to complete stop.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
@@ -693,24 +647,21 @@ export const VisitsPage: React.FC = () => {
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const nowTime = currentTimeHHMM();
-      const newBreak: FieldVisitBreak = {
-        id: `brk-${Date.now().toString(36)}`,
-        label: breakLabel,
-        startedAt: nowTime,
-        coordinates: gps.coordinates ?? visit.coordinates,
-      };
-      upsertFieldVisit(
-        {
-          ...visit,
-          breaks: [...(visit.breaks ?? []), newBreak],
-          auditHistory: [
-            ...(visit.auditHistory ?? []),
-            makeAuditEntry('Break Started', `${breakLabel} started at ${nowTime}`),
-          ],
+      await apiRequest(`/visits/${visit.id}/breaks`, {
+        method: 'POST',
+        body: {
+          label: breakLabel,
+          lat: gps.coordinates?.lat ?? null,
+          lng: gps.coordinates?.lng ?? null,
         },
-        false
-      );
+      });
+      await loadVisitsData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to start break',
+        description: err instanceof ApiError ? err.message : 'Unable to start break.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
@@ -718,31 +669,20 @@ export const VisitsPage: React.FC = () => {
 
   const handleEndBreak = async (visit: FieldVisitRecord) => {
     if (visitActionsGated || !visit.breaks) return;
+    const activeBreak = visit.breaks.find((b) => !b.endedAt);
+    if (!activeBreak) return;
     setSavingGps(true);
     try {
-      const gps = await captureBrowserGps();
-      const nowTime = currentTimeHHMM();
-      const updatedBreaks: FieldVisitBreak[] = visit.breaks.map((b) =>
-        !b.endedAt
-          ? {
-              ...b,
-              endedAt: nowTime,
-              durationMinutes: diffMinutesHHMM(b.startedAt, nowTime),
-              coordinates: gps.coordinates ?? b.coordinates,
-            }
-          : b
-      );
-      upsertFieldVisit(
-        {
-          ...visit,
-          breaks: updatedBreaks,
-          auditHistory: [
-            ...(visit.auditHistory ?? []),
-            makeAuditEntry('Break Ended', `Resumed duty at ${nowTime}`),
-          ],
-        },
-        false
-      );
+      await apiRequest(`/visits/${visit.id}/breaks/${activeBreak.id}/end`, {
+        method: 'POST',
+      });
+      await loadVisitsData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to end break',
+        description: err instanceof ApiError ? err.message : 'Unable to end break.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
@@ -754,11 +694,11 @@ export const VisitsPage: React.FC = () => {
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
+      const locStatus = gps.permissionDenied
+        ? 'PERMISSION_DENIED'
         : gps.coordinates
-          ? 'Verified'
-          : selectedVisit.locationStatus ?? 'GPS Unavailable';
+        ? 'VERIFIED'
+        : 'GPS_UNAVAILABLE';
       if (!gps.coordinates && !selectedVisit.coordinates) {
         addToast({
           title: gps.permissionDenied ? 'Location permission denied' : 'GPS unavailable',
@@ -766,116 +706,111 @@ export const VisitsPage: React.FC = () => {
           tone: 'warning',
         });
       }
-      const completedTime = currentTimeHHMM();
-      upsertFieldVisit(
-        {
-          ...selectedVisit,
-          status: 'Completed',
-          actualTime: completedTime,
+      await apiRequest(`/visits/${selectedVisit.id}/complete`, {
+        method: 'POST',
+        body: {
           outcome: outcomeInput,
           remarks: remarksInput.trim(),
-          coordinates: gps.coordinates ?? selectedVisit.coordinates,
+          lat: gps.coordinates?.lat ?? selectedVisit.coordinates?.lat ?? null,
+          lng: gps.coordinates?.lng ?? selectedVisit.coordinates?.lng ?? null,
           locationStatus: locStatus,
           followUpRequired,
-          nextFollowUpDate: followUpRequired ? nextFollowUpDate : undefined,
-          attachmentName: attachmentName || undefined,
-          auditHistory: [
-            ...(selectedVisit.auditHistory ?? []),
-            makeAuditEntry(
-              'Completed',
-              `${outcomeInput} at ${completedTime}${followUpRequired ? ` • Follow-up ${nextFollowUpDate}` : ''}`
-            ),
-          ],
+          nextFollowUpDate: followUpRequired ? nextFollowUpDate : null,
+          attachmentName: attachmentName || null,
         },
-        false
-      );
-
-      if (followUpRequired && nextFollowUpDate) {
-        addFollowUpActivity({
-          targetType: selectedVisit.entityType === 'lead' ? 'lead' : 'customer',
-          leadId: selectedVisit.entityType === 'lead' ? selectedVisit.leadId : undefined,
-          customerId: selectedVisit.entityType === 'lead' ? undefined : selectedVisit.customerId,
-          employeeId: selectedVisit.employeeId,
-          title: `Follow-up after visit: ${selectedVisit.customerName}`,
-          description: `${outcomeInput} — ${remarksInput.trim()}`,
-          date: nextFollowUpDate,
-          time: '11:00',
-          reminderSet: true,
-        });
-      }
-
+      });
+      await loadVisitsData();
       setSelectedVisit(null);
       setFollowUpRequired(false);
       setAttachmentName('');
+      addToast({ title: 'Field visit completed', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to complete visit',
+        description: err instanceof ApiError ? err.message : 'Unable to complete visit.',
+        tone: 'error',
+      });
     } finally {
       setSavingGps(false);
     }
   };
 
-  const handleRescheduleVisit = (e: React.FormEvent) => {
+  const handleRescheduleVisit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rescheduleTarget) return;
-    const prevSchedule = `${rescheduleTarget.plannedDate} ${rescheduleTarget.plannedTime}`;
-    upsertFieldVisit(
-      {
-        ...rescheduleTarget,
-        plannedDate: rescheduleDate,
-        plannedTime: rescheduleTime,
-        remarks: rescheduleRemarks.trim() || rescheduleTarget.remarks,
-        status: 'Planned',
-        auditHistory: [
-          ...(rescheduleTarget.auditHistory ?? []),
-          makeAuditEntry('Rescheduled', `From ${prevSchedule} → ${rescheduleDate} ${rescheduleTime}`),
-        ],
-      },
-      false
-    );
-    setRescheduleTarget(null);
+    setSavingGps(true);
+    try {
+      await apiRequest(`/visits/${rescheduleTarget.id}/reschedule`, {
+        method: 'POST',
+        body: {
+          plannedDate: rescheduleDate,
+          plannedTime: rescheduleTime,
+          remarks: rescheduleRemarks.trim() || null,
+        },
+      });
+      await loadVisitsData();
+      setRescheduleTarget(null);
+      addToast({ title: 'Visit rescheduled', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Reschedule failed',
+        description: err instanceof ApiError ? err.message : 'Unable to reschedule visit.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingGps(false);
+    }
   };
 
-  const handleReassignVisit = (e: React.FormEvent) => {
+  const handleReassignVisit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reassignTarget || !reassignEmpId) return;
-    const newEmp = assignableEmployees.find((x) => x.id === reassignEmpId);
-    if (!newEmp) return;
-    const prevName = reassignTarget.employeeName;
-    upsertFieldVisit(
-      {
-        ...reassignTarget,
-        employeeId: newEmp.id,
-        employeeName: newEmp.name,
-        branchId: newEmp.branchId ?? reassignTarget.branchId,
-        auditHistory: [
-          ...(reassignTarget.auditHistory ?? []),
-          makeAuditEntry(
-            'Reassigned',
-            `From ${prevName} → ${newEmp.name}${reassignNote.trim() ? ` (${reassignNote.trim()})` : ''}`
-          ),
-        ],
-      },
-      false
-    );
-    setReassignTarget(null);
-    setReassignNote('');
+    setSavingGps(true);
+    try {
+      await apiRequest(`/visits/${reassignTarget.id}/reassign`, {
+        method: 'POST',
+        body: {
+          employeeId: reassignEmpId,
+          note: reassignNote.trim() || null,
+        },
+      });
+      await loadVisitsData();
+      setReassignTarget(null);
+      setReassignNote('');
+      addToast({ title: 'Visit reassigned', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Reassign failed',
+        description: err instanceof ApiError ? err.message : 'Unable to reassign visit.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingGps(false);
+    }
   };
 
-  const handleCancelVisit = (e: React.FormEvent) => {
+  const handleCancelVisit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!cancelTarget || !cancelReason.trim()) return;
-    upsertFieldVisit(
-      {
-        ...cancelTarget,
-        status: 'Cancelled',
-        cancelReason: cancelReason.trim(),
-        auditHistory: [
-          ...(cancelTarget.auditHistory ?? []),
-          makeAuditEntry('Cancelled', cancelReason.trim()),
-        ],
-      },
-      false
-    );
-    setCancelTarget(null);
-    setCancelReason('');
+    setSavingGps(true);
+    try {
+      await apiRequest(`/visits/${cancelTarget.id}/cancel`, {
+        method: 'POST',
+        body: { reason: cancelReason.trim() },
+      });
+      await loadVisitsData();
+      setCancelTarget(null);
+      setCancelReason('');
+      addToast({ title: 'Visit cancelled', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Cancel failed',
+        description: err instanceof ApiError ? err.message : 'Unable to cancel visit.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingGps(false);
+    }
   };
 
   const handleExportCsv = () => {
@@ -987,7 +922,7 @@ export const VisitsPage: React.FC = () => {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard
           label="Today's Visits"
-          value={filteredVisits.filter((v) => v.plannedDate === CRM_TODAY_DATE).length}
+          value={filteredVisits.filter((v) => v.plannedDate === getTodayIsoDate()).length}
           subtitle={`${filteredVisits.length} total in scope (${visitScope ?? 'own'})`}
           icon={<MapPin className="w-4 h-4" />}
         />
@@ -1697,7 +1632,7 @@ export const VisitsPage: React.FC = () => {
                         setSelectedVisit(target);
                         setRemarksInput(target.remarks);
                         setFollowUpRequired(false);
-                        setNextFollowUpDate(CRM_TODAY_DATE);
+                        setNextFollowUpDate(getTodayIsoDate());
                         setAttachmentName('');
                       }}
                     >

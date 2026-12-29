@@ -1,9 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bell, ChevronDown, ChevronUp } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { ScheduleEventType, TaskPriority } from '@/types/erp';
-import { CRM_TODAY_DATE, addMinutesToTime } from '@/data/crmOpsData';
+import {
+  type BackendCustomerPayload,
+  type BackendLeadPayload,
+  backendCustomerToFrontend,
+  backendLeadToFrontend,
+} from '@/services/crmMapper';
+import { type BackendUserPayload } from '@/services/rbacMapper';
+import { CustomerRecord, LeadRecord, ScheduleEventType, TaskPriority } from '@/types/erp';
+import { getTodayIsoDate } from '@/utils/gps';
+import { addMinutesToTime } from '@/data/crmOpsData';
 import { Button, Drawer, ModalActions, ModalCancelButton } from '@/components/ui/primitives';
 
 export const SCHEDULABLE_EVENT_TYPES: ScheduleEventType[] = [
@@ -15,9 +24,34 @@ export const SCHEDULABLE_EVENT_TYPES: ScheduleEventType[] = [
   'Task deadline',
 ];
 
+const KIND_MAP: Record<
+  ScheduleEventType,
+  'MEETING' | 'EVENT' | 'FOLLOW_UP' | 'CALL_BACK' | 'FIELD_VISIT' | 'TASK'
+> = {
+  'Customer meeting': 'MEETING',
+  'Sales appointment': 'MEETING',
+  'Follow-up': 'FOLLOW_UP',
+  'Call-back': 'CALL_BACK',
+  'Field visit': 'FIELD_VISIT',
+  'Task deadline': 'TASK',
+};
+
+const EVENT_TYPE_MAP: Record<
+  ScheduleEventType,
+  'MEETING' | 'FOLLOW_UP' | 'CALL_BACK' | 'FIELD_VISIT' | 'TASK'
+> = {
+  'Customer meeting': 'MEETING',
+  'Sales appointment': 'MEETING',
+  'Follow-up': 'FOLLOW_UP',
+  'Call-back': 'CALL_BACK',
+  'Field visit': 'FIELD_VISIT',
+  'Task deadline': 'TASK',
+};
+
 interface ScheduleEventDrawerProps {
   open: boolean;
   onClose: () => void;
+  onSaved?: () => void;
   defaultEventType?: ScheduleEventType;
   defaultCustomerId?: string;
   lockCustomer?: boolean;
@@ -28,18 +62,22 @@ interface ScheduleEventDrawerProps {
 export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
   open,
   onClose,
+  onSaved,
   defaultEventType = 'Customer meeting',
   defaultCustomerId = '',
   lockCustomer = false,
   defaultEmployeeId,
-  defaultDate = CRM_TODAY_DATE,
+  defaultDate,
 }) => {
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const leads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const createScheduleEvent = useAppStore((s) => s.createScheduleEvent);
+  const addToast = useAppStore((s) => s.addToast);
+  const { user, can } = usePermissions();
 
-  const { user, can, scopeOf, directReportIds } = usePermissions();
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [leads, setLeads] = useState<LeadRecord[]>([]);
+  const [assignableEmployees, setAssignableEmployees] = useState<
+    Array<{ id: string; name: string; roleLabel: string }>
+  >([]);
+  const [saving, setSaving] = useState(false);
 
   const [eventType, setEventType] = useState<ScheduleEventType>(defaultEventType);
   const [title, setTitle] = useState('');
@@ -47,7 +85,7 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
     defaultCustomerId ? `cust:${defaultCustomerId}` : ''
   );
   const [employeeId, setEmployeeId] = useState('');
-  const [date, setDate] = useState(defaultDate);
+  const [date, setDate] = useState(defaultDate || getTodayIsoDate());
   const [startTime, setStartTime] = useState('14:00');
   const [durationMinutes, setDurationMinutes] = useState(45);
   const [location, setLocation] = useState('Online Conference Room');
@@ -56,23 +94,6 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
   const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [priority, setPriority] = useState<TaskPriority>('Medium');
   const [attendeesInput, setAttendeesInput] = useState('');
-
-  const calScope = scopeOf('calendar');
-
-  const assignableEmployees = useMemo(() => {
-    if (!user) return [];
-    const active = employees.filter((e) => e.status === 'active');
-    if (user.roleCategory === 'company_super_admin' || calScope === 'company') {
-      return active;
-    }
-    if (calScope === 'branch' && user.branchId) {
-      return active.filter((e) => e.branchId === user.branchId);
-    }
-    if (calScope === 'direct_reports') {
-      return active.filter((e) => e.id === user.id || directReportIds.includes(e.id));
-    }
-    return active.filter((e) => e.id === user.id);
-  }, [employees, user, calScope, directReportIds]);
 
   const availableTypes = useMemo(() => {
     return SCHEDULABLE_EVENT_TYPES.filter((t) => {
@@ -83,11 +104,12 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
 
   useEffect(() => {
     if (!open || !user) return;
+    let active = true;
     setEventType(defaultEventType);
     setTitle('');
     setSelectedEntity(defaultCustomerId ? `cust:${defaultCustomerId}` : '');
     setEmployeeId(defaultEmployeeId || user.id);
-    setDate(defaultDate || CRM_TODAY_DATE);
+    setDate(defaultDate || getTodayIsoDate());
     setStartTime('14:00');
     setDurationMinutes(defaultEventType === 'Follow-up' || defaultEventType === 'Call-back' ? 30 : 45);
     setLocation(
@@ -98,6 +120,38 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
     setShowMoreOptions(false);
     setPriority('Medium');
     setAttendeesInput('');
+
+    Promise.all([
+      apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+        items: [],
+      })),
+      apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
+        items: [],
+      })),
+      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+        items: [],
+      })),
+    ]).then(([custRes, leadRes, userRes]) => {
+      if (!active) return;
+      setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+      setLeads((leadRes.items ?? []).map(backendLeadToFrontend));
+      const emps = (userRes.items ?? [])
+        .filter((u) => u.status === 'ACTIVE')
+        .map((u) => ({
+          id: u.id,
+          name: `${u.firstName} ${u.lastName}`.trim(),
+          roleLabel: u.roleLabel || u.designation || 'Staff',
+        }));
+      if (emps.length === 0) {
+        emps.push({ id: user.id, name: user.name, roleLabel: user.roleLabel || 'Staff' });
+      }
+      setAssignableEmployees(emps);
+      setEmployeeId((prev) => prev || defaultEmployeeId || user.id);
+    });
+
+    return () => {
+      active = false;
+    };
   }, [open, defaultEventType, defaultCustomerId, defaultEmployeeId, defaultDate, user]);
 
   const showLocation =
@@ -105,37 +159,52 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
     eventType === 'Sales appointment' ||
     eventType === 'Field visit';
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || !date || !employeeId) return;
-    const attendees = attendeesInput
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
 
     const resolvedCustomerId = selectedEntity.startsWith('cust:')
       ? selectedEntity.slice(5)
-      : undefined;
+      : null;
     const resolvedLeadId = selectedEntity.startsWith('lead:')
       ? selectedEntity.slice(5)
-      : undefined;
+      : null;
 
-    createScheduleEvent({
-      eventType,
-      title: title.trim(),
-      customerId: resolvedCustomerId,
-      leadId: resolvedLeadId,
-      employeeId,
-      date,
-      startTime,
-      durationMinutes,
-      location: showLocation ? location : undefined,
-      notes,
-      reminderMinutes,
-      priority,
-      attendees,
-    });
-    onClose();
+    const startDateObj = new Date(`${date}T${startTime}:00`);
+    const endDateObj = new Date(startDateObj.getTime() + durationMinutes * 60000);
+
+    setSaving(true);
+    try {
+      await apiRequest('/calendar/events', {
+        method: 'POST',
+        body: {
+          kind: KIND_MAP[eventType],
+          eventType: EVENT_TYPE_MAP[eventType],
+          meetingType: eventType === 'Field visit' ? 'SITE_VISIT' : 'IN_PERSON',
+          title: title.trim(),
+          description: notes.trim() || null,
+          agenda: notes.trim() || null,
+          ownerUserId: employeeId,
+          customerId: resolvedCustomerId,
+          leadId: resolvedLeadId,
+          startAt: startDateObj.toISOString(),
+          endAt: endDateObj.toISOString(),
+          location: showLocation ? location.trim() || null : null,
+          reminderMinutes: reminderMinutes > 0 ? reminderMinutes : null,
+        },
+      });
+      addToast({ title: 'Event scheduled', tone: 'success' });
+      onSaved?.();
+      onClose();
+    } catch (err) {
+      addToast({
+        title: 'Failed to schedule event',
+        description: err instanceof ApiError ? err.message : 'Unable to schedule event.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -350,7 +419,9 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
 
         <ModalActions>
           <ModalCancelButton />
-          <Button type="submit">Save {eventType}</Button>
+          <Button type="submit" disabled={saving}>
+            {saving ? 'Scheduling...' : `Save ${eventType}`}
+          </Button>
         </ModalActions>
       </form>
     </Drawer>

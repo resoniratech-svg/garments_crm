@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
@@ -14,10 +14,23 @@ import {
   Search,
   Users,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { filterByDataScope } from '@/services/permissions';
-import { CRM_TODAY_DATE, deriveTaskStatus } from '@/data/crmOpsData';
+import {
+  type BackendCustomerPayload,
+  type BackendTaskPayload,
+  backendCustomerToFrontend,
+  backendTaskToFrontend,
+  userAccountToEmployeeFallback,
+} from '@/services/crmMapper';
+import {
+  type BackendTeamPayload,
+  type BackendUserPayload,
+  backendTeamToTeamRecord,
+  backendUserToEmployeeRecord,
+} from '@/services/rbacMapper';
+import { getTodayIsoDate } from '@/utils/gps';
 import {
   CustomerRecord,
   EmployeeRecord,
@@ -40,23 +53,20 @@ import {
 
 const TASK_STATUSES: TaskStatus[] = ['Pending', 'In Progress', 'Completed', 'Overdue'];
 const EDITABLE_TASK_STATUSES: TaskStatus[] = ['Pending', 'In Progress', 'Completed'];
-const EMPTY_TASKS: TaskRecord[] = [];
-const EMPTY_EMPLOYEES: EmployeeRecord[] = [];
-const EMPTY_TEAMS: TeamRecord[] = [];
-const EMPTY_CUSTOMERS: CustomerRecord[] = [];
 
 export const TasksPage: React.FC = () => {
   const navigate = useNavigate();
-  const allTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? EMPTY_TASKS);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? EMPTY_EMPLOYEES);
-  const teams = useAppStore((s) => s.tenantTeams[s.activeTenantId] ?? EMPTY_TEAMS);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? EMPTY_CUSTOMERS);
-
-  const createTask = useAppStore((s) => s.createTask);
-  const updateTaskProgress = useAppStore((s) => s.updateTaskProgress);
-  const reviewTaskCompletion = useAppStore((s) => s.reviewTaskCompletion);
-
+  const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, scopeOf, hasCapability, directReportIds } = usePermissions();
+  const canViewTasks = can('tasks', 'view');
+
+  const [rawTasks, setRawTasks] = useState<
+    Array<TaskRecord & { derivedBackendStatus?: TaskStatus }>
+  >([]);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [saving, setSaving] = useState(false);
 
   const [search, setSearch] = useState('');
   const [ownershipFilter, setOwnershipFilter] = useState<'all' | 'mine' | 'team'>('all');
@@ -72,7 +82,7 @@ export const TasksPage: React.FC = () => {
     title: '',
     description: '',
     priority: 'High' as TaskPriority,
-    dueDate: '2026-12-11',
+    dueDate: getTodayIsoDate(),
     dueTime: '17:00',
     assigneeId: '',
     customerId: '',
@@ -85,7 +95,7 @@ export const TasksPage: React.FC = () => {
   const [workloadSearch, setWorkloadSearch] = useState('');
   const [workloadOnlyWithTasks, setWorkloadOnlyWithTasks] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
-  const [reportDate, setReportDate] = useState(CRM_TODAY_DATE);
+  const [reportDate, setReportDate] = useState(getTodayIsoDate);
   const [reportEmployeeFilter, setReportEmployeeFilter] = useState<string>('all');
 
   // Detail / Progress / Review Drawer
@@ -94,21 +104,72 @@ export const TasksPage: React.FC = () => {
   const [progressNote, setProgressNote] = useState('');
   const [completionRemarks, setCompletionRemarks] = useState('');
 
-  const taskScope = scopeOf('tasks');
-  const rawScopedTasks = useMemo(
-    () => filterByDataScope(allTasks, user, taskScope, directReportIds),
-    [allTasks, user, taskScope, directReportIds]
-  );
+  const loadTasksData = useCallback(async () => {
+    if (!canViewTasks) return;
+    try {
+      const [taskRes, userRes, teamRes, custRes] = await Promise.all([
+        apiRequest<{ items: BackendTaskPayload[] }>('/tasks?pageSize=100'),
+        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+          items: [] as BackendUserPayload[],
+        })),
+        apiRequest<{ items: BackendTeamPayload[] }>('/teams').catch(() => ({
+          items: [] as BackendTeamPayload[],
+        })),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+          items: [] as BackendCustomerPayload[],
+        })),
+      ]);
 
-  // Derive Overdue dynamically from dueDate
-  const scopedTasks = useMemo(
-    () =>
-      rawScopedTasks.map((t) => ({
-        ...t,
-        derivedStatus: deriveTaskStatus(t, CRM_TODAY_DATE),
-      })),
-    [rawScopedTasks]
-  );
+      setRawTasks(
+        (taskRes.items ?? []).map((t) => ({
+          ...backendTaskToFrontend(t),
+          derivedBackendStatus:
+            t.derivedStatus === 'OVERDUE'
+              ? 'Overdue'
+              : t.derivedStatus === 'COMPLETED'
+              ? 'Completed'
+              : t.derivedStatus === 'IN_PROGRESS'
+              ? 'In Progress'
+              : 'Pending',
+        }))
+      );
+
+      const mappedEmps = (userRes.items ?? []).map((u) => backendUserToEmployeeRecord(u));
+      if (mappedEmps.length === 0 && user) {
+        mappedEmps.push(userAccountToEmployeeFallback(user));
+      }
+      setEmployees(mappedEmps);
+      setTeams((teamRes.items ?? []).map(backendTeamToTeamRecord));
+      setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load tasks',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  }, [canViewTasks, addToast, user]);
+
+  useEffect(() => {
+    loadTasksData();
+  }, [loadTasksData]);
+
+  const taskScope = scopeOf('tasks');
+
+  // Derive Overdue dynamically from dueDate or backend status
+  const scopedTasks = useMemo(() => {
+    const todayIso = getTodayIsoDate();
+    return rawTasks.map((t) => ({
+      ...t,
+      derivedStatus:
+        t.derivedBackendStatus ??
+        (t.status === 'Completed'
+          ? ('Completed' as const)
+          : t.dueDate < todayIso
+          ? ('Overdue' as const)
+          : t.status),
+    }));
+  }, [rawTasks]);
 
   const canMonitor =
     user?.roleCategory === 'company_super_admin' ||
@@ -185,7 +246,7 @@ export const TasksPage: React.FC = () => {
         row.overdue += 1;
       } else {
         row.active += 1;
-        if (t.dueDate === CRM_TODAY_DATE) row.dueToday += 1;
+        if (t.dueDate === getTodayIsoDate()) row.dueToday += 1;
       }
       map.set(t.assigneeId, row);
     });
@@ -327,7 +388,7 @@ export const TasksPage: React.FC = () => {
       title: '',
       description: '',
       priority: 'High',
-      dueDate: '2026-12-11',
+      dueDate: getTodayIsoDate(),
       dueTime: '17:00',
       assigneeId: presetAssigneeId || defaultStaff.id,
       customerId: '',
@@ -344,64 +405,103 @@ export const TasksPage: React.FC = () => {
     setCompletionRemarks(task.completionRemarks ?? '');
   };
 
-  const handleCreateSubmit = (e: React.FormEvent) => {
+  const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTask.title.trim()) return;
-    const cust = customers.find((c) => c.id === newTask.customerId);
-    const basePayload = {
-      title: newTask.title.trim(),
-      description: newTask.description.trim() || 'Follow up and update progress before due time.',
-      priority: newTask.priority,
-      status: 'Pending' as const,
-      dueDate: newTask.dueDate,
-      dueTime: newTask.dueTime,
-      createdById: user.id,
-      createdByName: user.name,
-      customerId: cust?.id,
-      customerName: cust?.businessName,
-      attachments: newTask.attachmentName.trim() ? [newTask.attachmentName.trim()] : [],
-      reminderSet: newTask.reminderSet,
-    };
 
-    if (assignMode === 'team') {
-      const team = teamOptions.find((t) => t.id === selectedTeamId);
-      if (!team || team.memberIds.length === 0) return;
-      team.memberIds.forEach((memberId) => {
-        const emp = employees.find((x) => x.id === memberId);
-        if (!emp) return;
-        createTask({
-          ...basePayload,
-          assigneeType: 'direct_reports',
-          assigneeId: emp.id,
-          assigneeName: emp.name,
-          teamId: team.teamId,
-          teamName: team.teamName ?? team.label,
-          branchId: emp.branchId ?? user.branchId ?? tenant.branches[0]?.id ?? '',
-        });
+    const assigneeIds =
+      assignMode === 'team'
+        ? teamOptions.find((t) => t.id === selectedTeamId)?.memberIds ?? []
+        : [newTask.assigneeId || user.id];
+    if (assigneeIds.length === 0) return;
+
+    setSaving(true);
+    try {
+      await apiRequest('/tasks', {
+        method: 'POST',
+        body: {
+          title: newTask.title.trim(),
+          description:
+            newTask.description.trim() || 'Follow up and update progress before due time.',
+          priority: newTask.priority,
+          dueDate: newTask.dueDate,
+          dueTime: newTask.dueTime || null,
+          assigneeIds,
+          customerId: newTask.customerId || null,
+          attachmentName: newTask.attachmentName.trim() || null,
+          reminderSet: newTask.reminderSet,
+        },
       });
-    } else {
-      const emp = employees.find((x) => x.id === newTask.assigneeId);
-      createTask({
-        ...basePayload,
-        assigneeType: 'employee',
-        assigneeId: newTask.assigneeId || user.id,
-        assigneeName: emp?.name ?? user.name,
-        branchId: emp?.branchId ?? user.branchId ?? tenant.branches[0]?.id ?? '',
+      await loadTasksData();
+      setCreateOpen(false);
+      addToast({
+        title: `Task${assigneeIds.length > 1 ? 's' : ''} created`,
+        tone: 'success',
       });
+    } catch (err) {
+      addToast({
+        title: 'Failed to create task',
+        description: err instanceof ApiError ? err.message : 'Unable to save task.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
     }
-    setCreateOpen(false);
   };
 
-  const handleProgressSave = (e: React.FormEvent) => {
+  const handleProgressSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTask) return;
-    updateTaskProgress({
-      taskId: selectedTask.id,
-      status: editStatus,
-      progressNote,
-      completionRemarks,
-    });
-    setSelectedTaskId(null);
+    setSaving(true);
+    try {
+      await apiRequest(`/tasks/${selectedTask.id}/progress`, {
+        method: 'PATCH',
+        body: {
+          status: editStatus,
+          progressNote: progressNote.trim() || null,
+          completionRemarks: completionRemarks.trim() || null,
+        },
+      });
+      await loadTasksData();
+      setSelectedTaskId(null);
+      addToast({ title: 'Task progress updated', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to update task',
+        description: err instanceof ApiError ? err.message : 'Unable to update task.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReviewTask = async (
+    taskId: string,
+    reviewStatus: 'VERIFIED' | 'FOLLOW_UP_REQUESTED'
+  ) => {
+    setSaving(true);
+    try {
+      await apiRequest(`/tasks/${taskId}/review`, {
+        method: 'POST',
+        body: { reviewStatus },
+      });
+      await loadTasksData();
+      setSelectedTaskId(null);
+      addToast({
+        title:
+          reviewStatus === 'VERIFIED' ? 'Task completion verified' : 'Follow-up requested',
+        tone: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Review action failed',
+        description: err instanceof ApiError ? err.message : 'Unable to review task.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const statusTone = (st: TaskStatus) => {
@@ -893,8 +993,8 @@ export const TasksPage: React.FC = () => {
                         />
                       </div>
                     )}
-                    <Button type="submit" className="w-full">
-                      Save Progress Update
+                    <Button type="submit" className="w-full" disabled={saving}>
+                      {saving ? 'Saving...' : 'Save Progress Update'}
                     </Button>
                   </form>
                 )}
@@ -929,21 +1029,18 @@ export const TasksPage: React.FC = () => {
                             type="button"
                             variant="outline"
                             size="sm"
-                            onClick={() => {
-                              reviewTaskCompletion(selectedTask.id, 'Follow-up Requested');
-                              setSelectedTaskId(null);
-                            }}
+                            disabled={saving}
+                            onClick={() =>
+                              handleReviewTask(selectedTask.id, 'FOLLOW_UP_REQUESTED')
+                            }
                           >
                             Request Follow-up
                           </Button>
                           <Button
                             type="button"
                             size="sm"
-                            disabled={selectedTask.derivedStatus !== 'Completed'}
-                            onClick={() => {
-                              reviewTaskCompletion(selectedTask.id, 'Verified');
-                              setSelectedTaskId(null);
-                            }}
+                            disabled={saving || selectedTask.derivedStatus !== 'Completed'}
+                            onClick={() => handleReviewTask(selectedTask.id, 'VERIFIED')}
                           >
                             Verify Completion
                           </Button>

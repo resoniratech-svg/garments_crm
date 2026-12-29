@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -9,10 +9,19 @@ import {
   Save,
   Shield,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { PermissionProfile, RoleCategory, RoleTemplate } from '@/types/erp';
+import { EmployeeRecord, PermissionProfile, RoleCategory, RoleTemplate } from '@/types/erp';
 import { buildEmptyProfile, clampProfileToCeiling } from '@/services/permissions';
+import {
+  type BackendRolePayload,
+  type BackendUserPayload,
+  backendRoleToRoleTemplate,
+  backendUserToEmployeeRecord,
+  computeUserPermissionOverrides,
+  profileToBackendPermissions,
+} from '@/services/rbacMapper';
 import { PermissionMatrixEditor } from '@/components/permissions/PermissionMatrixEditor';
 import { AuthorityHierarchyDiagram } from '@/components/permissions/AuthorityHierarchyDiagram';
 import {
@@ -32,19 +41,75 @@ import { cn } from '@/components/branding/Logos';
 export const RolesPermissionsPage: React.FC = () => {
   const navigate = useNavigate();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const roleTemplates = useAppStore((s) => s.tenantRoleTemplates[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const saveRoleTemplate = useAppStore((s) => s.saveRoleTemplate);
-  const updateEmployeePermissions = useAppStore((s) => s.updateEmployeePermissions);
+  const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, hasCapability, canManageRole } = usePermissions();
+  const canViewRoles = can('roles_permissions', 'view');
+
+  const [rawRoles, setRawRoles] = useState<BackendRolePayload[]>([]);
+  const [roleTemplates, setRoleTemplates] = useState<RoleTemplate[]>([]);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [availablePermCodes, setAvailablePermCodes] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'roles' | 'preview'>('roles');
-  const [selectedRoleId, setSelectedRoleId] = useState<string>(roleTemplates[0]?.id ?? '');
+  const [selectedRoleId, setSelectedRoleId] = useState<string>('');
   const [selectedEmpId, setSelectedEmpId] = useState<string>('');
-  const [matrixDraftProfile, setMatrixDraftProfile] = useState<PermissionProfile>(
-    roleTemplates[0]?.profile ?? buildEmptyProfile()
+  const [matrixDraftProfile, setMatrixDraftProfile] = useState<PermissionProfile>(buildEmptyProfile());
+
+  const loadRbacData = useCallback(
+    async (keepSelectionId?: string) => {
+      if (!canViewRoles) {
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      try {
+        const [rolesRes, permsRes, usersRes] = await Promise.all([
+          apiRequest<BackendRolePayload[]>('/roles'),
+          apiRequest<Array<{ code: string }>>('/permissions'),
+          apiRequest<BackendUserPayload[]>('/users').catch(() => []),
+        ]);
+
+        const permSet = new Set((permsRes ?? []).map((p) => p.code));
+        setAvailablePermCodes(permSet);
+        setRawRoles(rolesRes ?? []);
+
+        const templates = (rolesRes ?? []).map(backendRoleToRoleTemplate);
+        setRoleTemplates(templates);
+
+        const roleMap = new Map<string, BackendRolePayload>();
+        for (const r of rolesRes ?? []) {
+          roleMap.set(r.id, r);
+          roleMap.set(r.code, r);
+        }
+        const mappedEmployees = (usersRes ?? []).map((u) => backendUserToEmployeeRecord(u, roleMap));
+        setEmployees(mappedEmployees);
+
+        const targetRole =
+          (keepSelectionId ? templates.find((t) => t.id === keepSelectionId) : undefined) ??
+          templates[0];
+        if (targetRole && !selectedEmpId) {
+          setSelectedRoleId(targetRole.id);
+          setMatrixDraftProfile(targetRole.profile);
+        }
+      } catch (err) {
+        addToast({
+          title: 'Failed to load roles and permissions',
+          description: err instanceof ApiError ? err.message : 'Unexpected server error',
+          tone: 'error',
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [canViewRoles, addToast, selectedEmpId]
   );
+
+  useEffect(() => {
+    loadRbacData();
+  }, [activeTenantId, canViewRoles]);
 
   // Employee options for override selector inside Role Templates & Matrix
   const editableEmployees = useMemo(
@@ -62,18 +127,9 @@ export const RolesPermissionsPage: React.FC = () => {
   const [customBaseTemplateId, setCustomBaseTemplateId] = useState<string>('');
   const [customError, setCustomError] = useState<string | null>(null);
 
-  // Reset selected role / employee cleanly whenever the active tenant changes
-  useEffect(() => {
-    const firstRole = roleTemplates[0];
-    setSelectedRoleId(firstRole?.id ?? '');
-    setSelectedEmpId('');
-    setMatrixDraftProfile(firstRole?.profile ?? buildEmptyProfile());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTenantId]);
-
   if (!user || !tenant) return null;
 
-  if (!can('roles_permissions', 'view')) {
+  if (!canViewRoles) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -154,13 +210,52 @@ export const RolesPermissionsPage: React.FC = () => {
     );
   };
 
-  const handleSaveMatrixChanges = () => {
-    if (selectedEmp) {
-      updateEmployeePermissions(selectedEmp.id, matrixDraftProfile);
-      return;
+  const handleSaveMatrixChanges = async () => {
+    setSaving(true);
+    try {
+      if (selectedEmp) {
+        const baseRole = rawRoles.find(
+          (r) => r.name === selectedEmp.roleLabel || r.code === selectedEmp.assignedRoles[0]
+        );
+        const overrides = computeUserPermissionOverrides({
+          baseRolePermissions: baseRole?.permissions ?? [],
+          targetProfile: matrixDraftProfile,
+          availablePermissionCodes: availablePermCodes,
+        });
+        await apiRequest(`/users/${selectedEmp.id}/permissions`, {
+          method: 'PUT',
+          body: { overrides },
+        });
+        addToast({
+          title: `Permissions updated for ${selectedEmp.name}`,
+          tone: 'success',
+        });
+        await loadRbacData(selectedRoleId);
+        return;
+      }
+      if (!selectedRole) return;
+      const { permissions, fieldPermissions } = profileToBackendPermissions(
+        matrixDraftProfile,
+        availablePermCodes
+      );
+      await apiRequest(`/roles/${selectedRole.id}`, {
+        method: 'PUT',
+        body: { permissions, fieldPermissions },
+      });
+      addToast({
+        title: `${selectedRole.name} template saved`,
+        tone: 'success',
+      });
+      await loadRbacData(selectedRole.id);
+    } catch (err) {
+      addToast({
+        title: 'Failed to save permissions',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
     }
-    if (!selectedRole) return;
-    saveRoleTemplate({ ...selectedRole, profile: matrixDraftProfile }, false);
   };
 
   const baselineProfile = selectedEmp
@@ -205,7 +300,7 @@ export const RolesPermissionsPage: React.FC = () => {
     setCustomDrawerOpen(true);
   };
 
-  const handleCreateCustomRole = (e: React.FormEvent) => {
+  const handleCreateCustomRole = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = customRoleName.trim();
     if (!trimmedName) {
@@ -242,27 +337,41 @@ export const RolesPermissionsPage: React.FC = () => {
       }
     }
 
-    const newTpl: RoleTemplate = {
-      id: `tpl-custom-${Date.now().toString(36)}`,
-      name: trimmedName,
-      category: 'custom',
-      description:
-        customRoleDesc.trim() || 'Custom operational role within company authority',
-      isSystemTemplate: false,
-      createdBy: user.name,
-      profile: starterProfile,
-    };
+    const { permissions, fieldPermissions } = profileToBackendPermissions(
+      starterProfile,
+      availablePermCodes
+    );
 
-    saveRoleTemplate(newTpl, true);
-    setSelectedEmpId('');
-    setSelectedRoleId(newTpl.id);
-    setMatrixDraftProfile(newTpl.profile);
-    setActiveTab('roles');
-    setCustomDrawerOpen(false);
-    setCustomRoleName('');
-    setCustomRoleDesc('');
-    setCustomBaseTemplateId('');
-    setCustomError(null);
+    setSaving(true);
+    try {
+      const created = await apiRequest<BackendRolePayload>('/roles', {
+        method: 'POST',
+        body: {
+          name: trimmedName,
+          description:
+            customRoleDesc.trim() || 'Custom operational role within company authority',
+          baseRoleId: customBaseTemplateId || null,
+          permissions,
+          fieldPermissions,
+        },
+      });
+      const newTpl = backendRoleToRoleTemplate(created);
+      addToast({ title: `Custom role "${created.name}" created`, tone: 'success' });
+      setSelectedEmpId('');
+      setSelectedRoleId(newTpl.id);
+      setMatrixDraftProfile(newTpl.profile);
+      setActiveTab('roles');
+      setCustomDrawerOpen(false);
+      setCustomRoleName('');
+      setCustomRoleDesc('');
+      setCustomBaseTemplateId('');
+      setCustomError(null);
+      await loadRbacData(newTpl.id);
+    } catch (err) {
+      setCustomError(err instanceof ApiError ? err.message : 'Could not create custom role');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -328,7 +437,10 @@ export const RolesPermissionsPage: React.FC = () => {
               </div>
             </CardHeader>
             <CardContent className="space-y-2">
-              {roleTemplates.map((tpl) => {
+              {loading ? (
+                <p className="py-6 text-center text-xs text-slate-500">Loading role templates...</p>
+              ) : (
+                roleTemplates.map((tpl) => {
                 const selected = !isEmployeeMode && tpl.id === selectedRole?.id;
                 const manageable =
                   user.roleCategory === 'company_super_admin' ||
@@ -370,7 +482,8 @@ export const RolesPermissionsPage: React.FC = () => {
                     </p>
                   </button>
                 );
-              })}
+              })
+              )}
             </CardContent>
           </Card>
 
@@ -395,16 +508,16 @@ export const RolesPermissionsPage: React.FC = () => {
                   </StatusPill>
                 )}
                 {canEditCurrentTarget && (
-                  <Button size="sm" onClick={handleSaveMatrixChanges}>
+                  <Button size="sm" disabled={saving || loading} onClick={handleSaveMatrixChanges}>
                     {selectedEmp ? (
                       <>
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        Save for {selectedEmp.name}
+                        {saving ? 'Saving...' : `Save for ${selectedEmp.name}`}
                       </>
                     ) : (
                       <>
                         <Save className="w-3.5 h-3.5" />
-                        Save Template
+                        {saving ? 'Saving...' : 'Save Template'}
                       </>
                     )}
                   </Button>
@@ -510,9 +623,9 @@ export const RolesPermissionsPage: React.FC = () => {
             <Button type="button" variant="outline" onClick={requestClose}>
               Cancel
             </Button>
-            <Button type="submit" form="create-custom-role-form">
+            <Button type="submit" form="create-custom-role-form" disabled={saving}>
               <Plus className="w-3.5 h-3.5" />
-              Create Custom Role
+              {saving ? 'Creating...' : 'Create Custom Role'}
             </Button>
           </>
         )}

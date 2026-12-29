@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
 import { useAppStore } from '@/store/useAppStore';
+import { setOnSessionExpired } from '@/services/apiClient';
 import { ALL_NAV_ITEMS, getDefaultTenantRoute } from '@/config/navigation';
 import { AppShell } from '@/components/shell/AppShell';
 import { ToastContainer } from '@/components/shell/ToastContainer';
@@ -544,7 +545,24 @@ const ProtectedRoutes: React.FC = () => {
 
 export function App() {
   const currentUser = useAppStore((s) => s.currentUser);
+  const authBooting = useAppStore((s) => s.authBooting);
   const environment = useAppStore((s) => s.environment);
+  const hydrateAuthSession = useAppStore((s) => s.hydrateAuthSession);
+
+  useEffect(() => {
+    setOnSessionExpired(() => {
+      void useAppStore.getState().signOut(true);
+    });
+    void hydrateAuthSession();
+  }, [hydrateAuthSession]);
+
+  if (authBooting) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-surface-muted text-sm text-slate-600">
+        Restoring workspace session...
+      </div>
+    );
+  }
 
   return (
     <BrowserRouter>
