@@ -4,3 +4,9 @@ coverage/
 .env
 .env.*
 !.env.example
+/src/generated/prisma
+.agents/
+.claude/
+.windsurf/
+skills-lock.json
+storage/

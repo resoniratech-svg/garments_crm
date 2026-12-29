@@ -1,0 +1,3955 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum PlatformAdminStatus {
+  ACTIVE
+  INACTIVE
+  LOCKED
+}
+
+enum PlatformAdminRole {
+  PLATFORM_SUPER_ADMIN
+  PLATFORM_OPERATIONS
+  BILLING_OPERATOR
+}
+
+enum SupportAccessStatus {
+  PENDING_APPROVAL
+  ACTIVE
+  EXPIRED
+  REVOKED
+  REJECTED
+}
+
+enum SubscriptionChangeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum TenantStatus {
+  PENDING
+  TRIAL
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum BillingCycle {
+  MONTHLY
+  ANNUAL
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  TRIAL
+  EXPIRING_SOON
+  SUSPENDED
+  CANCELLED
+}
+
+enum TenantFilePurpose {
+  LOGO
+  FAVICON
+  LOGIN_BACKGROUND
+  PROFILE_IMAGE
+  DOCUMENT
+  OTHER
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERN
+  CONSULTANT
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  TERMINATED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+enum RoleStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum DataScopeType {
+  OWN
+  ASSIGNED
+  BRANCH
+  STORE
+  WAREHOUSE
+  COMPANY
+}
+
+enum PermissionEffect {
+  GRANT
+  DENY
+}
+
+enum DelegationStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum ApprovalRuleStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ApprovalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+
+enum ApprovalDecisionType {
+  APPROVED
+  REJECTED
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+}
+
+enum BranchStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum StoreStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum WarehouseStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum WorkingCalendarStatus {
+  ACTIVE
+  INACTIVE
+}
+
+// ============================================================================
+// PHASE 1 — DATABASE FOUNDATION (Platform & Tenant Core)
+// ============================================================================
+
+model PlatformAdmin {
+  id           String              @id @default(uuid()) @db.Uuid
+  fullName     String              @map("full_name") @db.VarChar(150)
+  email        String              @unique @db.VarChar(255)
+  passwordHash String              @map("password_hash") @db.Text
+  phone        String?             @db.VarChar(10)
+  role         PlatformAdminRole   @default(PLATFORM_SUPER_ADMIN)
+  status       PlatformAdminStatus @default(ACTIVE)
+  mfaEnabled   Boolean             @default(false) @map("mfa_enabled")
+  lastLoginAt  DateTime?           @map("last_login_at") @db.Timestamptz(6)
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  sessions                PlatformSession[]
+  auditLogs               PlatformAuditLog[]
+  requestedSupportRequests SupportAccessRequest[] @relation("SupportAccessRequester")
+  updatedPlatformSettings PlatformSetting[]      @relation("PlatformSettingUpdater")
+  updatedPlatformPlans    PlatformPlan[]         @relation("PlatformPlanUpdater")
+  reviewedSubscriptionChanges SubscriptionChangeRequest[] @relation("SubscriptionChangeReviewer")
+
+  @@index([status])
+  @@index([role])
+  @@map("platform_admins")
+}
+
+model PlatformSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  platformAdminId  String    @map("platform_admin_id") @db.Uuid
+  refreshTokenHash String    @unique @map("refresh_token_hash") @db.Text
+  ipAddress        String?   @map("ip_address") @db.VarChar(45)
+  userAgent        String?   @map("user_agent") @db.Text
+  expiresAt        DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt        DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  platformAdmin PlatformAdmin @relation(fields: [platformAdminId], references: [id], onDelete: Cascade)
+
+  @@index([platformAdminId])
+  @@index([expiresAt])
+  @@map("platform_sessions")
+}
+
+model PlatformAuditLog {
+  id              String   @id @default(uuid()) @db.Uuid
+  platformAdminId String?  @map("platform_admin_id") @db.Uuid
+  targetTenantId  String?  @map("target_tenant_id") @db.Uuid
+  category        String?  @db.VarChar(60)
+  outcome         String   @default("Success") @db.VarChar(30)
+  action          String   @db.VarChar(100)
+  entityType      String   @map("entity_type") @db.VarChar(100)
+  entityId        String?  @map("entity_id") @db.Uuid
+  oldValues       Json?    @map("old_values")
+  newValues       Json?    @map("new_values")
+  reason          String?  @db.Text
+  ipAddress       String?  @map("ip_address") @db.VarChar(45)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  platformAdmin PlatformAdmin? @relation(fields: [platformAdminId], references: [id], onDelete: Restrict)
+  targetTenant  Tenant?        @relation(fields: [targetTenantId], references: [id], onDelete: SetNull)
+
+  @@index([platformAdminId])
+  @@index([targetTenantId])
+  @@index([category])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("platform_audit_logs")
+}
+
+model SupportAccessRequest {
+  id                         String              @id @default(uuid()) @db.Uuid
+  tenantId                   String              @map("tenant_id") @db.Uuid
+  requestedByPlatformAdminId String              @map("requested_by_platform_admin_id") @db.Uuid
+  approverName               String              @default("Tenant Company Super Admin") @map("approver_name") @db.VarChar(150)
+  approvedByUserId           String?             @map("approved_by_user_id") @db.Uuid
+  reason                     String              @db.Text
+  durationMinutes            Int                 @map("duration_minutes")
+  status                     SupportAccessStatus @default(PENDING_APPROVAL)
+  grantedAt                  DateTime?           @map("granted_at") @db.Timestamptz(6)
+  expiresAt                  DateTime?           @map("expires_at") @db.Timestamptz(6)
+  revokedAt                  DateTime?           @map("revoked_at") @db.Timestamptz(6)
+  createdAt                  DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant                   Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  requestedByPlatformAdmin PlatformAdmin @relation("SupportAccessRequester", fields: [requestedByPlatformAdminId], references: [id], onDelete: Restrict)
+  approvedByUser           User?         @relation("SupportAccessApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId, status])
+  @@index([requestedByPlatformAdminId, createdAt])
+  @@index([status, expiresAt])
+  @@map("support_access_requests")
+}
+
+model PlatformSetting {
+  id                       String   @id @default(uuid()) @db.Uuid
+  singletonKey             String   @unique @default("DEFAULT") @map("singleton_key") @db.VarChar(30)
+  defaultTrialDays         Int      @default(14) @map("default_trial_days")
+  maxSupportMinutes        Int      @default(60) @map("max_support_minutes")
+  defaultRegion            String   @default("ap-south-1") @map("default_region") @db.VarChar(80)
+  enforceMfa               Boolean  @default(false) @map("enforce_mfa")
+  updatedByPlatformAdminId String?  @map("updated_by_platform_admin_id") @db.Uuid
+  createdAt                DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  updatedByPlatformAdmin PlatformAdmin? @relation("PlatformSettingUpdater", fields: [updatedByPlatformAdminId], references: [id], onDelete: SetNull)
+
+  @@map("platform_settings")
+}
+
+model PlatformPlan {
+  id                        String   @id @default(uuid()) @db.Uuid
+  code                      String   @unique @db.VarChar(40)
+  name                      String   @db.VarChar(80)
+  seatLimit                 Int      @map("seat_limit")
+  storageLimitGb            Int      @map("storage_limit_gb")
+  monthlyFee                Decimal  @default(0) @map("monthly_fee") @db.Decimal(12, 2)
+  annualFee                 Decimal? @map("annual_fee") @db.Decimal(12, 2)
+  monthlyFeeLabel           String?  @map("monthly_fee_label") @db.VarChar(80)
+  highlights                String[] @default([])
+  includesMultiBranch       Boolean  @default(true) @map("includes_multi_branch")
+  includesAdvancedAnalytics Boolean  @default(true) @map("includes_advanced_analytics")
+  isActive                  Boolean  @default(true) @map("is_active")
+  updatedByPlatformAdminId  String?  @map("updated_by_platform_admin_id") @db.Uuid
+  createdAt                 DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  updatedByPlatformAdmin PlatformAdmin? @relation("PlatformPlanUpdater", fields: [updatedByPlatformAdminId], references: [id], onDelete: SetNull)
+
+  @@index([isActive])
+  @@map("platform_plans")
+}
+
+model Tenant {
+  id            String       @id @default(uuid()) @db.Uuid
+  slug          String       @unique @db.VarChar(100)
+  workspaceCode String       @unique @map("workspace_code") @db.VarChar(50)
+  region        String?      @db.VarChar(80)
+  renewalDate   DateTime?    @map("renewal_date") @db.Date
+  status        TenantStatus @default(PENDING)
+  registeredAt  DateTime     @default(now()) @map("registered_at") @db.Timestamptz(6)
+  activatedAt   DateTime?    @map("activated_at") @db.Timestamptz(6)
+  trialEndsAt   DateTime?    @map("trial_ends_at") @db.Timestamptz(6)
+  suspendedAt   DateTime?    @map("suspended_at") @db.Timestamptz(6)
+  closedAt      DateTime?    @map("closed_at") @db.Timestamptz(6)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  profile                 TenantProfile?
+  branding                TenantBranding?
+  subscription            TenantSubscription?
+  settings                TenantSetting?
+  subscriptionChanges     SubscriptionChangeRequest[]
+  adminDelegationCeilings AdminDelegationCeiling[]
+  files                   TenantFile[]
+  users                   User[]
+  userSessions            UserSession[]
+  userInvitations         UserInvitation[]
+  roles                   Role[]
+  rolePermissions         RolePermission[]
+  roleFieldPermissions    RoleFieldPermission[]
+  userRoles               UserRole[]
+  userDataScopes          UserDataScope[]
+  userPermissionOverrides UserPermissionOverride[]
+  permissionDelegations   PermissionDelegation[]
+  approvalRules           ApprovalRule[]
+  approvalRequests        ApprovalRequest[]
+  approvalDecisions       ApprovalDecision[]
+  auditLogs               TenantAuditLog[]
+  idempotencyRecords      IdempotencyRecord[]
+  branches                Branch[]
+  teams                   Team[]
+  teamMembers             TeamMember[]
+  stores                  Store[]
+  warehouses              Warehouse[]
+  workingCalendars        WorkingCalendar[]
+  workingCalendarHolidays WorkingCalendarHoliday[]
+
+  // Phase 4 — Calendar, Targets & CRM Leads & Activities
+  leads                  Lead[]
+  leadNotes              LeadNote[]
+  customers              Customer[]
+  customerContacts       CustomerContact[]
+  customerNotes          CustomerNote[]
+  callLogs               CallLog[]
+  crmFollowUps           CrmFollowUp[]
+  tasks                  Task[]
+  attendanceRecords      AttendanceRecord[]
+  fieldVisits            FieldVisit[]
+  fieldVisitStops        FieldVisitStop[]
+  fieldVisitBreaks       FieldVisitBreak[]
+  leaveRequests          LeaveRequest[]
+  meetings               Meeting[]
+  meetingAttendees       MeetingAttendee[]
+  calendarEvents         CalendarEvent[]
+  calendarEventAttendees CalendarEventAttendee[]
+  reminders              Reminder[]
+  salesTargets           SalesTarget[]
+  salesTargetSettings    SalesTargetSetting?
+  salesTargetRevisions   SalesTargetRevision[]
+  targetAssignments      TargetAssignment[]
+  targetAchievements     TargetAchievement[]
+  leaveBalances          LeaveBalance[]
+  notifications          Notification[]
+  notificationPreferences NotificationPreference[]
+
+  // Phase 5 — Product Catalog & Inventory
+  productCategories     ProductCategory[]
+  suppliers             Supplier[]
+  products              Product[]
+  productAttributes     ProductAttribute[]
+  productAttributeValues ProductAttributeValue[]
+  productVariants       ProductVariant[]
+  productImages         ProductImage[]
+  qrIdentities          QRIdentity[]
+  labelPrintLogs        LabelPrintLog[]
+  stockBalances         StockBalance[]
+  stockMovements        StockMovement[]
+  stockReservations     StockReservation[]
+  stockTransfers        StockTransfer[]
+  stockTransferLines    StockTransferLine[]
+  stockCounts           StockCount[]
+  stockCountLines       StockCountLine[]
+  stockAdjustments      StockAdjustment[]
+  stockAdjustmentLines  StockAdjustmentLine[]
+
+  // Phase 6 — Sales & Billing
+  taxConfigurations      TaxConfiguration[]
+  documentSequences      DocumentSequence[]
+  quotations             Quotation[]
+  quotationLines         QuotationLine[]
+  quotationStatusHistory QuotationStatusHistory[]
+  salesOrders            SalesOrder[]
+  salesOrderLines        SalesOrderLine[]
+  dispatches             Dispatch[]
+  dispatchLines          DispatchLine[]
+  invoices               Invoice[]
+  invoiceLines           InvoiceLine[]
+  payments               Payment[]
+  paymentAllocations     PaymentAllocation[]
+  creditNotes             CreditNote[]
+  returns                 Return[]
+  returnLines             ReturnLine[]
+  returnExchanges         ReturnExchange[]
+  storeSales              StoreSale[]
+  storeSaleLines          StoreSaleLine[]
+  storeSalePayments       StoreSalePayment[]
+  storeDailyClosings      StoreDailyClosing[]
+  customerStoreCredits    CustomerStoreCredit[]
+  storeCreditTransactions StoreCreditTransaction[]
+
+  // Platform Governance back-relations
+  supportAccessRequests  SupportAccessRequest[]
+  platformAuditLogs      PlatformAuditLog[]
+
+  @@index([status])
+  @@map("tenants")
+}
+
+model TenantProfile {
+  id                    String   @id @default(uuid()) @db.Uuid
+  tenantId              String   @unique @map("tenant_id") @db.Uuid
+  displayName           String   @map("display_name") @db.VarChar(150)
+  legalName             String?  @map("legal_name") @db.VarChar(200)
+  sectorDescriptor      String?  @map("sector_descriptor") @db.VarChar(200)
+  email                 String?  @db.VarChar(255)
+  phone                 String?  @db.VarChar(10)
+  website               String?  @db.VarChar(255)
+  taxRegistrationNumber String?  @map("tax_registration_number") @db.VarChar(100)
+  registeredAddress     Json?    @map("registered_address")
+  currency              String   @default("USD") @db.VarChar(6)
+  currencySymbol        String   @default("$") @map("currency_symbol") @db.VarChar(10)
+  timezone              String   @default("UTC") @db.VarChar(64)
+  dateFormat            String   @default("MMM DD, YYYY") @map("date_format") @db.VarChar(30)
+  locale                String   @default("en-US") @db.VarChar(16)
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("tenant_profiles")
+}
+
+model TenantBranding {
+  id                    String   @id @default(uuid()) @db.Uuid
+  tenantId              String   @unique @map("tenant_id") @db.Uuid
+  logoFileId            String?  @map("logo_file_id") @db.Uuid
+  faviconFileId         String?  @map("favicon_file_id") @db.Uuid
+  logoVariant           String?  @map("logo_variant") @db.VarChar(30)
+  primaryColor          String?  @map("primary_color") @db.VarChar(7)
+  secondaryColor        String?  @map("secondary_color") @db.VarChar(7)
+  accentColor           String?  @map("accent_color") @db.VarChar(7)
+  themeConfig           Json?    @map("theme_config")
+  loginBackgroundFileId String?  @map("login_background_file_id") @db.Uuid
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant              Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  logoFile            TenantFile? @relation("TenantBrandingLogo", fields: [tenantId, logoFileId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  faviconFile         TenantFile? @relation("TenantBrandingFavicon", fields: [tenantId, faviconFileId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  loginBackgroundFile TenantFile? @relation("TenantBrandingLoginBg", fields: [tenantId, loginBackgroundFileId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("tenant_brandings")
+}
+
+model TenantSubscription {
+  id                String             @id @default(uuid()) @db.Uuid
+  tenantId          String             @unique @map("tenant_id") @db.Uuid
+  planName          String             @default("Starter") @map("plan_name") @db.VarChar(60)
+  billingCycle      BillingCycle       @default(MONTHLY) @map("billing_cycle")
+  subscriptionPrice Decimal            @default(0) @map("subscription_price") @db.Decimal(14, 2)
+  currency          String             @default("USD") @db.VarChar(6)
+  seatsLimit        Int                @default(25) @map("seats_limit")
+  storageLimitGb    Int                @default(10) @map("storage_limit_gb")
+  storageUsedGb     Decimal            @default(0) @map("storage_used_gb") @db.Decimal(10, 2)
+  enabledModules    Json               @map("enabled_modules")
+  renewalDate       DateTime?          @map("renewal_date") @db.Date
+  status            SubscriptionStatus @default(ACTIVE)
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@map("tenant_subscriptions")
+}
+
+model TenantFile {
+  id               String            @id @default(uuid()) @db.Uuid
+  tenantId         String            @map("tenant_id") @db.Uuid
+  uploadedByUserId String?           @map("uploaded_by_user_id") @db.Uuid
+  objectKey        String            @map("object_key") @db.Text
+  bucket           String            @db.VarChar(100)
+  storageProvider  String            @map("storage_provider") @db.VarChar(50)
+  originalFileName String            @map("original_file_name") @db.VarChar(255)
+  storedFileName   String            @map("stored_file_name") @db.VarChar(255)
+  mimeType         String            @map("mime_type") @db.VarChar(127)
+  sizeBytes        BigInt            @map("size_bytes")
+  checksum         String?           @db.VarChar(128)
+  purpose          TenantFilePurpose @default(OTHER)
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant                Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  uploadedByUser        User?            @relation("TenantFileUploader", fields: [tenantId, uploadedByUserId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  brandingLogos         TenantBranding[] @relation("TenantBrandingLogo")
+  brandingFavicons      TenantBranding[] @relation("TenantBrandingFavicon")
+  brandingLoginBgs      TenantBranding[]  @relation("TenantBrandingLoginBg")
+  userProfileImages     User[]            @relation("UserProfileImage")
+  categoryImages        ProductCategory[] @relation("ProductCategoryImage")
+  productImages         ProductImage[]    @relation("ProductImageFile")
+  taskAttachments       Task[]            @relation("TaskAttachmentFile")
+  fieldVisitAttachments FieldVisit[]      @relation("FieldVisitAttachmentFile")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, objectKey])
+  @@index([tenantId])
+  @@index([tenantId, purpose])
+  @@index([tenantId, uploadedByUserId])
+  @@map("tenant_files")
+}
+
+// ============================================================================
+// PHASE 2 — AUTHENTICATION AND RBAC
+// ============================================================================
+
+model User {
+  id                 String          @id @default(uuid()) @db.Uuid
+  tenantId           String          @map("tenant_id") @db.Uuid
+  employeeCode       String?         @map("employee_code") @db.VarChar(50)
+  firstName          String          @map("first_name") @db.VarChar(100)
+  lastName           String          @map("last_name") @db.VarChar(100)
+  email              String          @db.VarChar(255)
+  phone              String?         @db.VarChar(10)
+  passwordHash       String?         @map("password_hash") @db.Text
+  profileImageFileId String?         @map("profile_image_file_id") @db.Uuid
+  designation        String?         @db.VarChar(100)
+  branchId           String?         @map("branch_id") @db.Uuid
+  storeId            String?         @map("store_id") @db.Uuid
+  reportingManagerId String?         @map("reporting_manager_id") @db.Uuid
+  employmentType     EmploymentType? @map("employment_type")
+  status             UserStatus      @default(ACTIVE)
+  lastLoginAt        DateTime?       @map("last_login_at") @db.Timestamptz(6)
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant           Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch           Branch?     @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  store            Store?      @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  profileImageFile TenantFile? @relation("UserProfileImage", fields: [tenantId, profileImageFileId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  reportingManager User?       @relation("UserReportingManager", fields: [tenantId, reportingManagerId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  directReports    User[]      @relation("UserReportingManager")
+
+  uploadedFiles            TenantFile[]             @relation("TenantFileUploader")
+  sessions                 UserSession[]
+  sentInvitations          UserInvitation[]         @relation("UserInvitationSender")
+  createdRoles             Role[]                   @relation("RoleCreator")
+  userRoles                UserRole[]               @relation("UserRoleTarget")
+  assignedUserRoles        UserRole[]               @relation("UserRoleAssigner")
+  dataScopes               UserDataScope[]
+  permissionOverrides      UserPermissionOverride[] @relation("UserOverrideTarget")
+  grantedOverrides         UserPermissionOverride[] @relation("UserOverrideGrantor")
+  delegatedPermissions     PermissionDelegation[]   @relation("DelegationDelegator")
+  receivedDelegations      PermissionDelegation[]   @relation("DelegationDelegate")
+  createdApprovalRules     ApprovalRule[]           @relation("ApprovalRuleCreator")
+  approvalRequests         ApprovalRequest[]        @relation("ApprovalRequester")
+  approvalDecisions        ApprovalDecision[]       @relation("ApprovalDecider")
+  auditLogs                TenantAuditLog[]
+  managedBranches          Branch[]                 @relation("BranchManager")
+  managedStores            Store[]                  @relation("StoreManager")
+  supervisedWarehouses     Warehouse[]              @relation("WarehouseSupervisor")
+
+  // Phase 4
+  assignedLeads            Lead[]                   @relation("LeadAssignedEmployee")
+  createdLeads             Lead[]                   @relation("LeadCreator")
+  leadNotes                LeadNote[]               @relation("LeadNoteCreator")
+  assignedCustomers        Customer[]               @relation("CustomerAssignedEmployee")
+  createdCustomers         Customer[]               @relation("CustomerCreator")
+  customerNotes            CustomerNote[]           @relation("CustomerNoteCreator")
+  callLogs                 CallLog[]                @relation("CallLogEmployee")
+  createdCallLogs          CallLog[]                @relation("CallLogCreator")
+  assignedFollowUps        CrmFollowUp[]            @relation("FollowUpAssignee")
+  createdFollowUps         CrmFollowUp[]            @relation("FollowUpCreator")
+  completedFollowUps       CrmFollowUp[]            @relation("FollowUpCompleter")
+  assignedTasks            Task[]                   @relation("TaskAssignee")
+  createdTasks             Task[]                   @relation("TaskCreator")
+  reviewedTasks            Task[]                   @relation("TaskReviewer")
+  ledTeams                 Team[]                   @relation("TeamLead")
+  createdTeams             Team[]                   @relation("TeamCreator")
+  teamMemberships          TeamMember[]             @relation("TeamMemberUser")
+  labelPrintLogs           LabelPrintLog[]          @relation("LabelPrintActor")
+  attendanceRecords        AttendanceRecord[]       @relation("AttendanceEmployee")
+  reviewedAttendanceCorrections AttendanceRecord[]  @relation("AttendanceCorrectionReviewer")
+  fieldVisits              FieldVisit[]             @relation("FieldVisitEmployee")
+  createdFieldVisits       FieldVisit[]             @relation("FieldVisitCreator")
+  leaveRequests            LeaveRequest[]           @relation("LeaveEmployee")
+  reviewedLeaves           LeaveRequest[]           @relation("LeaveReviewer")
+  leaveBalances            LeaveBalance[]
+  ownedMeetings            Meeting[]                @relation("MeetingOwner")
+  createdMeetings          Meeting[]                @relation("MeetingCreator")
+  meetingAttendances       MeetingAttendee[]
+  ownedCalendarEvents      CalendarEvent[]          @relation("CalendarEventOwner")
+  createdCalendarEvents    CalendarEvent[]          @relation("CalendarEventCreator")
+  calendarEventAttendances CalendarEventAttendee[]
+  reminders                Reminder[]
+  createdSalesTargets      SalesTarget[]            @relation("SalesTargetCreator")
+  approvedSalesTargets     SalesTarget[]            @relation("SalesTargetApprover")
+  salesTargetRevisions     SalesTargetRevision[]    @relation("SalesTargetRevisionActor")
+  targetAssignments        TargetAssignment[]       @relation("TargetAssignmentUser")
+  managedTargetAssignments TargetAssignment[]       @relation("TargetAssignmentManager")
+  notifications            Notification[]
+  notificationPreferences  NotificationPreference[]
+
+  // Phase 5
+  stockMovementsPerformed StockMovement[]    @relation("StockMovementPerformer")
+  stockReservations       StockReservation[] @relation("StockReservationUser")
+  requestedTransfers      StockTransfer[]    @relation("StockTransferRequester")
+  approvedTransfers       StockTransfer[]    @relation("StockTransferApprover")
+  dispatchedTransfers     StockTransfer[]    @relation("StockTransferDispatcher")
+  receivedTransfers       StockTransfer[]    @relation("StockTransferReceiver")
+  createdStockCounts      StockCount[]       @relation("StockCountCreator")
+  approvedStockCounts     StockCount[]       @relation("StockCountApprover")
+  requestedAdjustments    StockAdjustment[]  @relation("StockAdjustmentRequester")
+  approvedAdjustments     StockAdjustment[]  @relation("StockAdjustmentApprover")
+
+  // Phase 6
+  createdQuotations      Quotation[]              @relation("QuotationCreator")
+  approvedQuotations     Quotation[]              @relation("QuotationApprover")
+  quotationStatusChanges QuotationStatusHistory[] @relation("QuotationStatusChanger")
+  createdSalesOrders     SalesOrder[]             @relation("SalesOrderCreator")
+  approvedSalesOrders    SalesOrder[]             @relation("SalesOrderApprover")
+  dispatchedShipments    Dispatch[]               @relation("DispatchUser")
+  createdInvoices        Invoice[]                @relation("InvoiceCreator")
+  receivedPayments       Payment[]                @relation("PaymentReceiver")
+  createdCreditNotes     CreditNote[]             @relation("CreditNoteCreator")
+  approvedCreditNotes    CreditNote[]             @relation("CreditNoteApprover")
+  requestedReturns        Return[]                 @relation("ReturnRequester")
+  inspectedReturns        Return[]                 @relation("ReturnInspector")
+  approvedReturns         Return[]                 @relation("ReturnApprover")
+  issuedReturnExchanges   ReturnExchange[]         @relation("ReturnExchangeIssuer")
+  storeSales              StoreSale[]              @relation("StoreSaleEmployee")
+  receivedStorePayments   StoreSalePayment[]       @relation("StoreSalePaymentReceiver")
+  openedDailyClosings     StoreDailyClosing[]      @relation("DailyClosingOpener")
+  closedDailyClosings     StoreDailyClosing[]      @relation("DailyClosingCloser")
+  approvedDailyClosings   StoreDailyClosing[]      @relation("DailyClosingApprover")
+  storeCreditTransactions StoreCreditTransaction[] @relation("StoreCreditTxCreator")
+  approvedSupportRequests SupportAccessRequest[]  @relation("SupportAccessApprover")
+  adminDelegationCeiling AdminDelegationCeiling?  @relation("AdminDelegationTarget")
+  configuredDelegations  AdminDelegationCeiling[] @relation("AdminDelegationConfigurator")
+  updatedTenantSettings  TenantSetting[]          @relation("TenantSettingUpdater")
+  subscriptionChangeRequests SubscriptionChangeRequest[] @relation("SubscriptionChangeRequester")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, email])
+  @@unique([tenantId, employeeCode])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, branchId])
+  @@index([tenantId, storeId])
+  @@index([tenantId, reportingManagerId])
+  @@map("users")
+}
+
+model UserSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  refreshTokenHash String    @unique @map("refresh_token_hash") @db.Text
+  ipAddress        String?   @map("ip_address") @db.VarChar(45)
+  userAgent        String?   @map("user_agent") @db.Text
+  expiresAt        DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt        DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([tenantId, userId])
+  @@index([expiresAt])
+  @@map("user_sessions")
+}
+
+model UserInvitation {
+  id                  String           @id @default(uuid()) @db.Uuid
+  tenantId            String           @map("tenant_id") @db.Uuid
+  email               String           @db.VarChar(255)
+  roleId              String           @map("role_id") @db.Uuid
+  invitationTokenHash String           @unique @map("invitation_token_hash") @db.Text
+  invitedByUserId     String           @map("invited_by_user_id") @db.Uuid
+  status              InvitationStatus @default(PENDING)
+  expiresAt           DateTime         @map("expires_at") @db.Timestamptz(6)
+  acceptedAt          DateTime?        @map("accepted_at") @db.Timestamptz(6)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  role          Role   @relation(fields: [tenantId, roleId], references: [tenantId, id], onDelete: Restrict)
+  invitedByUser User   @relation("UserInvitationSender", fields: [tenantId, invitedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, email])
+  @@index([tenantId, status])
+  @@map("user_invitations")
+}
+
+model Permission {
+  id                 String   @id @default(uuid()) @db.Uuid
+  code               String   @unique @db.VarChar(120)
+  module             String   @db.VarChar(60)
+  action             String   @db.VarChar(60)
+  description        String?  @db.Text
+  isSystemPermission Boolean  @default(true) @map("is_system_permission")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  rolePermissions RolePermission[]
+  userOverrides   UserPermissionOverride[]
+  delegations     PermissionDelegation[]
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model Role {
+  id              String     @id @default(uuid()) @db.Uuid
+  tenantId        String     @map("tenant_id") @db.Uuid
+  name            String     @db.VarChar(100)
+  code            String     @db.VarChar(60)
+  description     String?    @db.Text
+  isSystemRole    Boolean    @default(false) @map("is_system_role")
+  createdByUserId String?    @map("created_by_user_id") @db.Uuid
+  status          RoleStatus @default(ACTIVE)
+  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant           Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdByUser    User?                 @relation("RoleCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  rolePermissions  RolePermission[]
+  fieldPermissions RoleFieldPermission[]
+  userRoles        UserRole[]
+  invitations      UserInvitation[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("roles")
+}
+
+model RolePermission {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  granted      Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  role       Role       @relation(fields: [tenantId, roleId], references: [tenantId, id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, roleId, permissionId])
+  @@index([tenantId])
+  @@index([tenantId, roleId])
+  @@map("role_permissions")
+}
+
+model RoleFieldPermission {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  module    String   @db.VarChar(60)
+  fieldCode String   @map("field_code") @db.VarChar(100)
+  canView   Boolean  @default(false) @map("can_view")
+  canEdit   Boolean  @default(false) @map("can_edit")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  role   Role   @relation(fields: [tenantId, roleId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, roleId, module, fieldCode])
+  @@index([tenantId])
+  @@index([tenantId, roleId])
+  @@map("role_field_permissions")
+}
+
+model UserRole {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  roleId           String    @map("role_id") @db.Uuid
+  assignedByUserId String?   @map("assigned_by_user_id") @db.Uuid
+  assignedAt       DateTime  @default(now()) @map("assigned_at") @db.Timestamptz(6)
+  expiresAt        DateTime? @map("expires_at") @db.Timestamptz(6)
+
+  tenant         Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user           User   @relation("UserRoleTarget", fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+  role           Role   @relation(fields: [tenantId, roleId], references: [tenantId, id], onDelete: Cascade)
+  assignedByUser User?  @relation("UserRoleAssigner", fields: [tenantId, assignedByUserId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([tenantId, userId, roleId])
+  @@index([tenantId])
+  @@index([tenantId, userId])
+  @@index([tenantId, roleId])
+  @@map("user_roles")
+}
+
+model UserDataScope {
+  id               String        @id @default(uuid()) @db.Uuid
+  tenantId         String        @map("tenant_id") @db.Uuid
+  userId           String        @map("user_id") @db.Uuid
+  scopeType        DataScopeType @map("scope_type")
+  scopeReferenceId String?       @map("scope_reference_id") @db.Uuid
+  module           String        @db.VarChar(60)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, module, scopeType, scopeReferenceId])
+  @@index([tenantId])
+  @@index([tenantId, userId, module])
+  @@map("user_data_scopes")
+}
+
+model UserPermissionOverride {
+  id              String           @id @default(uuid()) @db.Uuid
+  tenantId        String           @map("tenant_id") @db.Uuid
+  userId          String           @map("user_id") @db.Uuid
+  permissionId    String           @map("permission_id") @db.Uuid
+  effect          PermissionEffect
+  reason          String?          @db.Text
+  grantedByUserId String           @map("granted_by_user_id") @db.Uuid
+  expiresAt       DateTime?        @map("expires_at") @db.Timestamptz(6)
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user          User       @relation("UserOverrideTarget", fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+  grantedByUser User       @relation("UserOverrideGrantor", fields: [tenantId, grantedByUserId], references: [tenantId, id], onDelete: Restrict)
+  permission    Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, permissionId])
+  @@index([tenantId])
+  @@index([tenantId, userId])
+  @@map("user_permission_overrides")
+}
+
+model PermissionDelegation {
+  id                 String           @id @default(uuid()) @db.Uuid
+  tenantId           String           @map("tenant_id") @db.Uuid
+  delegatorUserId    String           @map("delegator_user_id") @db.Uuid
+  delegateUserId     String           @map("delegate_user_id") @db.Uuid
+  permissionId       String           @map("permission_id") @db.Uuid
+  scopeConfiguration Json?            @map("scope_configuration")
+  reason             String?          @db.Text
+  status             DelegationStatus @default(ACTIVE)
+  startsAt           DateTime         @map("starts_at") @db.Timestamptz(6)
+  expiresAt          DateTime         @map("expires_at") @db.Timestamptz(6)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  delegatorUser User       @relation("DelegationDelegator", fields: [tenantId, delegatorUserId], references: [tenantId, id], onDelete: Cascade)
+  delegateUser  User       @relation("DelegationDelegate", fields: [tenantId, delegateUserId], references: [tenantId, id], onDelete: Cascade)
+  permission    Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([tenantId, delegateUserId, status])
+  @@index([tenantId, delegatorUserId])
+  @@map("permission_delegations")
+}
+
+model ApprovalRule {
+  id                String             @id @default(uuid()) @db.Uuid
+  tenantId          String             @map("tenant_id") @db.Uuid
+  name              String             @db.VarChar(150)
+  module            String             @db.VarChar(60)
+  action            String             @db.VarChar(60)
+  conditions        Json
+  requiredApprovals Int                @default(1) @map("required_approvals")
+  status            ApprovalRuleStatus @default(ACTIVE)
+  createdByUserId   String?            @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdByUser User?             @relation("ApprovalRuleCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  requests      ApprovalRequest[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, module, action, status])
+  @@map("approval_rules")
+}
+
+model ApprovalRequest {
+  id                String                @id @default(uuid()) @db.Uuid
+  tenantId          String                @map("tenant_id") @db.Uuid
+  approvalRuleId    String                @map("approval_rule_id") @db.Uuid
+  requestedByUserId String                @map("requested_by_user_id") @db.Uuid
+  entityType        String                @map("entity_type") @db.VarChar(100)
+  entityId          String                @map("entity_id") @db.Uuid
+  requestData       Json                  @map("request_data")
+  reason            String?               @db.Text
+  status            ApprovalRequestStatus @default(PENDING)
+  submittedAt       DateTime              @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  completedAt       DateTime?             @map("completed_at") @db.Timestamptz(6)
+
+  tenant          Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  approvalRule    ApprovalRule       @relation(fields: [tenantId, approvalRuleId], references: [tenantId, id], onDelete: Restrict)
+  requestedByUser User               @relation("ApprovalRequester", fields: [tenantId, requestedByUserId], references: [tenantId, id], onDelete: Restrict)
+  decisions       ApprovalDecision[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, entityType, entityId])
+  @@map("approval_requests")
+}
+
+model ApprovalDecision {
+  id                String               @id @default(uuid()) @db.Uuid
+  tenantId          String               @map("tenant_id") @db.Uuid
+  approvalRequestId String               @map("approval_request_id") @db.Uuid
+  decidedByUserId   String               @map("decided_by_user_id") @db.Uuid
+  decision          ApprovalDecisionType
+  comments          String?              @db.Text
+  decidedAt         DateTime             @default(now()) @map("decided_at") @db.Timestamptz(6)
+
+  tenant          Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  approvalRequest ApprovalRequest @relation(fields: [tenantId, approvalRequestId], references: [tenantId, id], onDelete: Cascade)
+  decidedByUser   User            @relation("ApprovalDecider", fields: [tenantId, decidedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, approvalRequestId, decidedByUserId])
+  @@index([tenantId])
+  @@index([tenantId, approvalRequestId])
+  @@map("approval_decisions")
+}
+
+model TenantAuditLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  userId        String?  @map("user_id") @db.Uuid
+  action        String   @db.VarChar(100)
+  module        String   @db.VarChar(60)
+  entityType    String   @map("entity_type") @db.VarChar(100)
+  entityId      String?  @map("entity_id") @db.Uuid
+  recordRef     String?  @map("record_ref") @db.VarChar(100)
+  changeSummary String?  @map("change_summary") @db.Text
+  outcome       String   @default("Success") @db.VarChar(30)
+  oldValues     Json?    @map("old_values")
+  newValues     Json?    @map("new_values")
+  ipAddress     String?  @map("ip_address") @db.VarChar(45)
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User?  @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([tenantId])
+  @@index([tenantId, module, entityType, entityId])
+  @@index([tenantId, outcome])
+  @@index([tenantId, createdAt])
+  @@map("tenant_audit_logs")
+}
+
+model AdminDelegationCeiling {
+  id                         String        @id @default(uuid()) @db.Uuid
+  tenantId                   String        @map("tenant_id") @db.Uuid
+  adminUserId                String        @map("admin_user_id") @db.Uuid
+  configuredByUserId         String        @map("configured_by_user_id") @db.Uuid
+  maxScope                   DataScopeType @default(BRANCH) @map("max_scope")
+  maxModules                 Json          @map("max_modules")
+  manageableRoleCodes        String[]      @map("manageable_role_codes")
+  allowedBranchIds           String[]      @map("allowed_branch_ids") @db.Uuid
+  delegatableSensitiveFields Json          @map("delegatable_sensitive_fields")
+  delegatableCapabilities    Json          @map("delegatable_capabilities")
+  note                       String?       @db.Text
+  isActive                   Boolean       @default(true) @map("is_active")
+  createdAt                  DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant           Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  adminUser        User   @relation("AdminDelegationTarget", fields: [tenantId, adminUserId], references: [tenantId, id], onDelete: Cascade)
+  configuredByUser User   @relation("AdminDelegationConfigurator", fields: [tenantId, configuredByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, adminUserId])
+  @@index([tenantId])
+  @@map("admin_delegation_ceilings")
+}
+
+model TenantSetting {
+  id                       String   @id @default(uuid()) @db.Uuid
+  tenantId                 String   @unique @map("tenant_id") @db.Uuid
+  workingHours             String   @default("09:30 - 18:30") @map("working_hours") @db.VarChar(80)
+  invoiceFooterNote        String?  @map("invoice_footer_note") @db.Text
+  transferRequiresApproval Boolean  @default(true) @map("transfer_requires_approval")
+  sessionTimeoutMinutes    Int      @default(60) @map("session_timeout_minutes")
+  requireMfaForAdmins      Boolean  @default(false) @map("require_mfa_for_admins")
+  attendanceConsentNotice  Boolean  @default(true) @map("attendance_consent_notice")
+  updatedByUserId          String?  @map("updated_by_user_id") @db.Uuid
+  createdAt                DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  updatedByUser User?  @relation("TenantSettingUpdater", fields: [tenantId, updatedByUserId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("tenant_settings")
+}
+
+model SubscriptionChangeRequest {
+  id                        String                   @id @default(uuid()) @db.Uuid
+  tenantId                  String                   @map("tenant_id") @db.Uuid
+  requestedByUserId         String                   @map("requested_by_user_id") @db.Uuid
+  currentPlanName           String                   @map("current_plan_name") @db.VarChar(60)
+  requestedPlanName         String                   @map("requested_plan_name") @db.VarChar(60)
+  notes                     String?                  @db.Text
+  status                    SubscriptionChangeStatus @default(PENDING)
+  reviewedByPlatformAdminId String?                  @map("reviewed_by_platform_admin_id") @db.Uuid
+  reviewedAt                DateTime?                @map("reviewed_at") @db.Timestamptz(6)
+  reviewNote                String?                  @map("review_note") @db.Text
+  createdAt                 DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                 DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant                  Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  requestedByUser         User           @relation("SubscriptionChangeRequester", fields: [tenantId, requestedByUserId], references: [tenantId, id], onDelete: Restrict)
+  reviewedByPlatformAdmin PlatformAdmin? @relation("SubscriptionChangeReviewer", fields: [reviewedByPlatformAdminId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status, createdAt])
+  @@map("subscription_change_requests")
+}
+
+model IdempotencyRecord {
+  id             String            @id @default(uuid()) @db.Uuid
+  tenantId       String            @map("tenant_id") @db.Uuid
+  idempotencyKey String            @map("idempotency_key") @db.VarChar(255)
+  requestHash    String            @map("request_hash") @db.VarChar(128)
+  endpoint       String            @db.VarChar(255)
+  responseStatus Int?              @map("response_status")
+  responseBody   Json?             @map("response_body")
+  status         IdempotencyStatus @default(IN_PROGRESS)
+  expiresAt      DateTime          @map("expires_at") @db.Timestamptz(6)
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, idempotencyKey, endpoint])
+  @@index([tenantId])
+  @@index([expiresAt])
+  @@map("idempotency_records")
+}
+
+// ============================================================================
+// PHASE 3 — ORGANIZATION (Departments intentionally excluded)
+// ============================================================================
+
+enum TeamStatus {
+  ACTIVE
+  INACTIVE
+}
+
+model Team {
+  id              String     @id @default(uuid()) @db.Uuid
+  tenantId        String     @map("tenant_id") @db.Uuid
+  name            String     @db.VarChar(120)
+  description     String?    @db.Text
+  leadId          String?    @map("lead_id") @db.Uuid
+  branchId        String?    @map("branch_id") @db.Uuid
+  createdByUserId String     @map("created_by_user_id") @db.Uuid
+  status          TeamStatus @default(ACTIVE)
+  createdAt       DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead          User?        @relation("TeamLead", fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict)
+  branch        Branch?      @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser User         @relation("TeamCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  members       TeamMember[]
+  tasks         Task[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@index([tenantId, branchId])
+  @@index([tenantId, status])
+  @@map("teams")
+}
+
+model TeamMember {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  teamId    String   @map("team_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  team   Team   @relation(fields: [tenantId, teamId], references: [tenantId, id], onDelete: Cascade)
+  user   User   @relation("TeamMemberUser", fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, teamId, userId])
+  @@index([tenantId])
+  @@index([tenantId, userId])
+  @@map("team_members")
+}
+
+model Branch {
+  id                    String       @id @default(uuid()) @db.Uuid
+  tenantId              String       @map("tenant_id") @db.Uuid
+  branchCode            String       @map("branch_code") @db.VarChar(50)
+  branchName            String       @map("branch_name") @db.VarChar(150)
+  branchType            String       @default("Regional Branch") @map("branch_type") @db.VarChar(80)
+  managerId             String?      @map("manager_id") @db.Uuid
+  email                 String?      @db.VarChar(255)
+  phone                 String?      @db.VarChar(10)
+  taxRegistrationNumber String?      @map("tax_registration_number") @db.VarChar(100)
+  addressLine           String?      @map("address_line") @db.Text
+  city                  String?      @db.VarChar(100)
+  state                 String?      @db.VarChar(100)
+  postalCode            String?      @map("postal_code") @db.VarChar(20)
+  address               Json?
+  isHeadOffice          Boolean      @default(false) @map("is_head_office")
+  status                BranchStatus @default(ACTIVE)
+  createdAt             DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  manager    User?       @relation("BranchManager", fields: [tenantId, managerId], references: [tenantId, id], onDelete: Restrict)
+  stores     Store[]
+  warehouses Warehouse[]
+  users      User[]
+
+  targetAssignments TargetAssignment[]
+  leads             Lead[]
+  customers         Customer[]
+  callLogs          CallLog[]
+  crmFollowUps      CrmFollowUp[]
+  tasks             Task[]
+  teams             Team[]
+  attendanceRecords AttendanceRecord[]
+  fieldVisits       FieldVisit[]
+  leaveRequests     LeaveRequest[]
+  meetings          Meeting[]
+  calendarEvents    CalendarEvent[]
+  documentSequences DocumentSequence[]
+  quotations        Quotation[]
+  salesOrders       SalesOrder[]
+  invoices          Invoice[]
+  payments          Payment[]
+  returns           Return[]
+  storeSales        StoreSale[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, branchCode])
+  @@index([tenantId])
+  @@index([tenantId, managerId])
+  @@index([tenantId, status])
+  @@map("branches")
+}
+
+model Store {
+  id           String      @id @default(uuid()) @db.Uuid
+  tenantId     String      @map("tenant_id") @db.Uuid
+  branchId     String      @map("branch_id") @db.Uuid
+  storeCode    String      @map("store_code") @db.VarChar(50)
+  storeName    String      @map("store_name") @db.VarChar(150)
+  storeType    String      @default("Retail Outlet") @map("store_type") @db.VarChar(80)
+  managerId    String?     @map("manager_id") @db.Uuid
+  workingHours String?     @map("working_hours") @db.VarChar(100)
+  email        String?     @db.VarChar(255)
+  phone        String?     @db.VarChar(10)
+  addressLine  String?     @map("address_line") @db.Text
+  city         String?     @db.VarChar(100)
+  state        String?     @db.VarChar(100)
+  postalCode   String?     @map("postal_code") @db.VarChar(20)
+  address      Json?
+  status       StoreStatus @default(ACTIVE)
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant  Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch  Branch @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  manager User?  @relation("StoreManager", fields: [tenantId, managerId], references: [tenantId, id], onDelete: Restrict)
+  users   User[]
+
+  targetAssignments    TargetAssignment[]
+  stockBalances        StockBalance[]
+  stockMovements       StockMovement[]
+  stockReservations    StockReservation[]
+  sourceTransfers      StockTransfer[]     @relation("TransferSourceStore")
+  destinationTransfers StockTransfer[]     @relation("TransferDestStore")
+  stockCounts          StockCount[]
+  stockAdjustments     StockAdjustment[]
+  quotations           Quotation[]
+  salesOrders          SalesOrder[]
+  dispatches           Dispatch[]
+  invoices             Invoice[]
+  payments             Payment[]
+  returns              Return[]
+  returnExchanges      ReturnExchange[]
+  storeSales           StoreSale[]
+  dailyClosings        StoreDailyClosing[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, storeCode])
+  @@index([tenantId])
+  @@index([tenantId, branchId])
+  @@index([tenantId, managerId])
+  @@index([tenantId, status])
+  @@map("stores")
+}
+
+model Warehouse {
+  id             String          @id @default(uuid()) @db.Uuid
+  tenantId       String          @map("tenant_id") @db.Uuid
+  branchId       String?         @map("branch_id") @db.Uuid
+  warehouseCode  String          @map("warehouse_code") @db.VarChar(50)
+  warehouseName  String          @map("warehouse_name") @db.VarChar(150)
+  warehouseType  String          @default("Regional Depot") @map("warehouse_type") @db.VarChar(80)
+  supervisorId   String?         @map("supervisor_id") @db.Uuid
+  zonesCount     Int             @default(1) @map("zones_count")
+  utilizationPct Int             @default(0) @map("utilization_pct")
+  phone          String?         @db.VarChar(10)
+  email          String?         @db.VarChar(255)
+  addressLine    String?         @map("address_line") @db.Text
+  city           String?         @db.VarChar(100)
+  state          String?         @db.VarChar(100)
+  postalCode     String?         @map("postal_code") @db.VarChar(20)
+  address        Json?
+  status         WarehouseStatus @default(ACTIVE)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch     Branch? @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  supervisor User?   @relation("WarehouseSupervisor", fields: [tenantId, supervisorId], references: [tenantId, id], onDelete: Restrict)
+
+  stockBalances        StockBalance[]
+  stockMovements       StockMovement[]
+  stockReservations    StockReservation[]
+  sourceTransfers      StockTransfer[]    @relation("TransferSourceWarehouse")
+  destinationTransfers StockTransfer[]    @relation("TransferDestWarehouse")
+  stockCounts          StockCount[]
+  stockAdjustments     StockAdjustment[]
+  quotations           Quotation[]
+  salesOrders          SalesOrder[]
+  dispatches           Dispatch[]
+  storeSales           StoreSale[]
+  returnExchanges      ReturnExchange[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, warehouseCode])
+  @@index([tenantId])
+  @@index([tenantId, branchId])
+  @@index([tenantId, supervisorId])
+  @@index([tenantId, status])
+  @@map("warehouses")
+}
+
+model WorkingCalendar {
+  id                 String                @id @default(uuid()) @db.Uuid
+  tenantId           String                @map("tenant_id") @db.Uuid
+  name               String                @db.VarChar(150)
+  timezone           String                @default("UTC") @db.VarChar(64)
+  workingDays        Json                  @map("working_days")
+  startTime          String                @map("start_time") @db.VarChar(5)
+  endTime            String                @map("end_time") @db.VarChar(5)
+  breakConfiguration Json?                 @map("break_configuration")
+  isDefault          Boolean               @default(false) @map("is_default")
+  status             WorkingCalendarStatus @default(ACTIVE)
+  createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant   Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  holidays WorkingCalendarHoliday[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("working_calendars")
+}
+
+model WorkingCalendarHoliday {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  workingCalendarId String   @map("working_calendar_id") @db.Uuid
+  holidayName       String   @map("holiday_name") @db.VarChar(150)
+  holidayDate       DateTime @map("holiday_date") @db.Date
+  isRecurring       Boolean  @default(false) @map("is_recurring")
+  description       String?  @db.Text
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant          Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workingCalendar WorkingCalendar @relation(fields: [tenantId, workingCalendarId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, workingCalendarId, holidayDate, holidayName])
+  @@index([tenantId])
+  @@index([tenantId, workingCalendarId, holidayDate])
+  @@map("working_calendar_holidays")
+}
+
+// ============================================================================
+// PHASE 4 — ENUMS & MODELS (Calendar and Sales Targets)
+// ============================================================================
+
+enum MeetingType {
+  IN_PERSON
+  PHONE
+  VIDEO
+  SITE_VISIT
+}
+
+enum MeetingStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  RESCHEDULED
+  NO_SHOW
+}
+
+enum AttendanceStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  TENTATIVE
+  ATTENDED
+}
+
+enum CalendarEventType {
+  PERSONAL
+  COMPANY
+  MEETING
+  TASK
+  FOLLOW_UP
+  CALL_BACK
+  FIELD_VISIT
+}
+
+enum CalendarVisibility {
+  PRIVATE
+  TEAM_SHARED
+  COMPANY
+}
+
+enum CalendarEventStatus {
+  SCHEDULED
+  RESCHEDULED
+  COMPLETED
+  CANCELLED
+}
+
+enum ReminderStatus {
+  PENDING
+  DELIVERED
+  DISMISSED
+  CANCELLED
+}
+
+enum TargetType {
+  REVENUE
+  QUANTITY
+  HYBRID
+}
+
+enum MeasurementBasis {
+  CONFIRMED_ORDER
+  INVOICED
+  COLLECTED_PAYMENT
+}
+
+enum TargetPeriodType {
+  DAILY
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+  CUSTOM
+}
+
+enum TargetStatus {
+  DRAFT
+  PENDING_APPROVAL
+  ACTIVE
+  PAUSED
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum TargetAssignmentScopeType {
+  EMPLOYEE
+  DIRECT_REPORTS
+  STORE
+}
+
+enum NotificationCategory {
+  TASK
+  APPROVAL
+  INVENTORY
+  SYSTEM
+  SALES
+}
+
+model Meeting {
+  id               String        @id @default(uuid()) @db.Uuid
+  tenantId         String        @map("tenant_id") @db.Uuid
+  title            String        @db.VarChar(200)
+  description      String?       @db.Text
+  customerId       String?       @map("customer_id") @db.Uuid
+  leadId           String?       @map("lead_id") @db.Uuid
+  branchId         String?       @map("branch_id") @db.Uuid
+  ownerUserId      String        @map("owner_user_id") @db.Uuid
+  meetingType      MeetingType   @default(IN_PERSON) @map("meeting_type")
+  startAt          DateTime      @map("start_at") @db.Timestamptz(6)
+  endAt            DateTime      @map("end_at") @db.Timestamptz(6)
+  timezone         String        @default("UTC") @db.VarChar(64)
+  location         String?       @db.VarChar(255)
+  agenda           String?       @db.Text
+  status           MeetingStatus @default(SCHEDULED)
+  outcome          String?       @db.Text
+  outcomeRemarks   String?       @map("outcome_remarks") @db.Text
+  rescheduleReason String?       @map("reschedule_reason") @db.Text
+  cancelReason     String?       @map("cancel_reason") @db.Text
+  remarks          String?       @db.Text
+  reminderMinutes  Int?          @map("reminder_minutes")
+  linkedTaskId     String?       @map("linked_task_id") @db.Uuid
+  createdByUserId  String        @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer      Customer?         @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  lead          Lead?             @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict)
+  branch        Branch?           @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  linkedTask    Task?             @relation("TaskToMeeting", fields: [tenantId, linkedTaskId], references: [tenantId, id], onDelete: Restrict)
+  ownerUser     User              @relation("MeetingOwner", fields: [tenantId, ownerUserId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser User              @relation("MeetingCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  attendees     MeetingAttendee[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, ownerUserId, startAt])
+  @@index([tenantId, customerId])
+  @@index([tenantId, leadId])
+  @@index([tenantId, status])
+  @@map("meetings")
+}
+
+model MeetingAttendee {
+  id               String           @id @default(uuid()) @db.Uuid
+  tenantId         String           @map("tenant_id") @db.Uuid
+  meetingId        String           @map("meeting_id") @db.Uuid
+  userId           String           @map("user_id") @db.Uuid
+  attendanceStatus AttendanceStatus @default(PENDING) @map("attendance_status")
+  responseAt       DateTime?        @map("response_at") @db.Timestamptz(6)
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  meeting Meeting @relation(fields: [tenantId, meetingId], references: [tenantId, id], onDelete: Cascade)
+  user    User    @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, meetingId, userId])
+  @@index([tenantId])
+  @@index([tenantId, userId])
+  @@map("meeting_attendees")
+}
+
+model CalendarEvent {
+  id               String              @id @default(uuid()) @db.Uuid
+  tenantId         String              @map("tenant_id") @db.Uuid
+  title            String              @db.VarChar(200)
+  description      String?             @db.Text
+  eventType        CalendarEventType   @default(PERSONAL) @map("event_type")
+  visibility       CalendarVisibility  @default(PRIVATE)
+  ownerUserId      String              @map("owner_user_id") @db.Uuid
+  customerId       String?             @map("customer_id") @db.Uuid
+  leadId           String?             @map("lead_id") @db.Uuid
+  branchId         String?             @map("branch_id") @db.Uuid
+  startAt          DateTime            @map("start_at") @db.Timestamptz(6)
+  endAt            DateTime            @map("end_at") @db.Timestamptz(6)
+  timezone         String              @default("UTC") @db.VarChar(64)
+  location         String?             @db.VarChar(255)
+  sourceType       String?             @map("source_type") @db.VarChar(60)
+  sourceId         String?             @map("source_id") @db.Uuid
+  status           CalendarEventStatus @default(SCHEDULED)
+  outcome          String?             @db.Text
+  outcomeRemarks   String?             @map("outcome_remarks") @db.Text
+  rescheduleReason String?             @map("reschedule_reason") @db.Text
+  cancelReason     String?             @map("cancel_reason") @db.Text
+  reminderMinutes  Int?                @map("reminder_minutes")
+  linkedTaskId     String?             @map("linked_task_id") @db.Uuid
+  createdByUserId  String              @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer      Customer?               @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  lead          Lead?                   @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict)
+  branch        Branch?                 @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  linkedTask    Task?                   @relation("TaskToCalendarEvent", fields: [tenantId, linkedTaskId], references: [tenantId, id], onDelete: Restrict)
+  ownerUser     User                    @relation("CalendarEventOwner", fields: [tenantId, ownerUserId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser User                    @relation("CalendarEventCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  attendees     CalendarEventAttendee[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, startAt, endAt])
+  @@index([tenantId, ownerUserId, startAt])
+  @@index([tenantId, customerId])
+  @@index([tenantId, leadId])
+  @@index([tenantId, sourceType, sourceId])
+  @@map("calendar_events")
+}
+
+model CalendarEventAttendee {
+  id              String           @id @default(uuid()) @db.Uuid
+  tenantId        String           @map("tenant_id") @db.Uuid
+  calendarEventId String           @map("calendar_event_id") @db.Uuid
+  userId          String           @map("user_id") @db.Uuid
+  responseStatus  AttendanceStatus @default(PENDING) @map("response_status")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  calendarEvent CalendarEvent @relation(fields: [tenantId, calendarEventId], references: [tenantId, id], onDelete: Cascade)
+  user          User          @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, calendarEventId, userId])
+  @@index([tenantId])
+  @@index([tenantId, userId])
+  @@map("calendar_event_attendees")
+}
+
+model Reminder {
+  id                String         @id @default(uuid()) @db.Uuid
+  tenantId          String         @map("tenant_id") @db.Uuid
+  userId            String         @map("user_id") @db.Uuid
+  title             String         @db.VarChar(200)
+  description       String?        @db.Text
+  relatedEntityType String         @map("related_entity_type") @db.VarChar(60)
+  relatedEntityId   String         @map("related_entity_id") @db.Uuid
+  scheduledAt       DateTime       @map("scheduled_at") @db.Timestamptz(6)
+  status            ReminderStatus @default(PENDING)
+  deliveredAt       DateTime?      @map("delivered_at") @db.Timestamptz(6)
+  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([tenantId, status, scheduledAt])
+  @@index([tenantId, userId, status])
+  @@index([tenantId, relatedEntityType, relatedEntityId])
+  @@map("reminders")
+}
+
+model SalesTarget {
+  id               String           @id @default(uuid()) @db.Uuid
+  tenantId         String           @map("tenant_id") @db.Uuid
+  name             String           @db.VarChar(150)
+  description      String?          @db.Text
+  targetType       TargetType       @map("target_type")
+  measurementBasis MeasurementBasis @map("measurement_basis")
+  targetAmount     Decimal?         @map("target_amount") @db.Decimal(14, 2)
+  targetQuantity   Decimal?         @map("target_quantity") @db.Decimal(14, 3)
+  currency         String           @default("USD") @db.VarChar(3)
+  periodType       TargetPeriodType @map("period_type")
+  periodLabel      String?          @map("period_label") @db.VarChar(30)
+  startDate        DateTime         @map("start_date") @db.Date
+  endDate          DateTime         @map("end_date") @db.Date
+  status           TargetStatus     @default(DRAFT)
+  approvedByUserId String?          @map("approved_by_user_id") @db.Uuid
+  approvedAt       DateTime?        @map("approved_at") @db.Timestamptz(6)
+  approvalNote     String?          @map("approval_note") @db.Text
+  createdByUserId  String           @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdByUser  User                  @relation("SalesTargetCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser User?                 @relation("SalesTargetApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+  assignments    TargetAssignment[]
+  achievements   TargetAchievement[]
+  revisions      SalesTargetRevision[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, status, startDate, endDate])
+  @@map("sales_targets")
+}
+
+model SalesTargetSetting {
+  id                             String           @id @default(uuid()) @db.Uuid
+  tenantId                       String           @unique @map("tenant_id") @db.Uuid
+  basis                          MeasurementBasis @default(CONFIRMED_ORDER)
+  includeQuotations              Boolean          @default(false) @map("include_quotations")
+  quoteApprovalDiscountThreshold Decimal          @default(5.00) @map("quote_approval_discount_threshold") @db.Decimal(5, 2)
+  defaultAvgTravelSpeedKmh       Decimal          @default(30.00) @map("default_avg_travel_speed_kmh") @db.Decimal(6, 2)
+  defaultVisitTaskMinutes        Int              @default(10) @map("default_visit_task_minutes")
+  updatedAt                      DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("sales_target_settings")
+}
+
+model SalesTargetRevision {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @map("tenant_id") @db.Uuid
+  salesTargetId   String        @map("sales_target_id") @db.Uuid
+  action          String        @db.VarChar(80)
+  previousStatus  TargetStatus? @map("previous_status")
+  newStatus       TargetStatus? @map("new_status")
+  previousAmount  Decimal?      @map("previous_amount") @db.Decimal(14, 2)
+  newAmount       Decimal?      @map("new_amount") @db.Decimal(14, 2)
+  previousOwnerId String?       @map("previous_owner_id") @db.Uuid
+  newOwnerId      String?       @map("new_owner_id") @db.Uuid
+  effectiveFrom   DateTime?     @map("effective_from") @db.Date
+  effectiveTo     DateTime?     @map("effective_to") @db.Date
+  reason          String?       @db.Text
+  changedByUserId String        @map("changed_by_user_id") @db.Uuid
+  changedAt       DateTime      @default(now()) @map("changed_at") @db.Timestamptz(6)
+
+  tenant        Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  salesTarget   SalesTarget @relation(fields: [tenantId, salesTargetId], references: [tenantId, id], onDelete: Cascade)
+  changedByUser User        @relation("SalesTargetRevisionActor", fields: [tenantId, changedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, salesTargetId, changedAt])
+  @@map("sales_target_revisions")
+}
+
+model TargetAssignment {
+  id                     String                    @id @default(uuid()) @db.Uuid
+  tenantId               String                    @map("tenant_id") @db.Uuid
+  salesTargetId          String                    @map("sales_target_id") @db.Uuid
+  assignmentScopeType    TargetAssignmentScopeType @default(EMPLOYEE) @map("assignment_scope_type")
+  assignedUserId         String?                   @map("assigned_user_id") @db.Uuid
+  managerId              String?                   @map("manager_id") @db.Uuid
+  branchId               String?                   @map("branch_id") @db.Uuid
+  storeId                String?                   @map("store_id") @db.Uuid
+  assignedTargetAmount   Decimal?                  @map("assigned_target_amount") @db.Decimal(14, 2)
+  assignedTargetQuantity Decimal?                  @map("assigned_target_quantity") @db.Decimal(14, 3)
+  effectiveFrom          DateTime                  @map("effective_from") @db.Date
+  effectiveTo            DateTime                  @map("effective_to") @db.Date
+  status                 TargetStatus              @default(ACTIVE)
+  createdAt              DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant       Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  salesTarget  SalesTarget         @relation(fields: [tenantId, salesTargetId], references: [tenantId, id], onDelete: Cascade)
+  assignedUser User?               @relation("TargetAssignmentUser", fields: [tenantId, assignedUserId], references: [tenantId, id], onDelete: Restrict)
+  manager      User?               @relation("TargetAssignmentManager", fields: [tenantId, managerId], references: [tenantId, id], onDelete: Restrict)
+  branch       Branch?             @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  store        Store?              @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  achievements TargetAchievement[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, salesTargetId])
+  @@index([tenantId, assignedUserId])
+  @@index([tenantId, managerId])
+  @@index([tenantId, branchId])
+  @@index([tenantId, storeId])
+  @@map("target_assignments")
+}
+
+model TargetAchievement {
+  id                     String   @id @default(uuid()) @db.Uuid
+  tenantId               String   @map("tenant_id") @db.Uuid
+  salesTargetId          String   @map("sales_target_id") @db.Uuid
+  targetAssignmentId     String   @map("target_assignment_id") @db.Uuid
+  achievedAmount         Decimal  @default(0) @map("achieved_amount") @db.Decimal(14, 2)
+  achievedQuantity       Decimal  @default(0) @map("achieved_quantity") @db.Decimal(14, 3)
+  remainingAmount        Decimal  @default(0) @map("remaining_amount") @db.Decimal(14, 2)
+  achievementPercentage  Decimal  @default(0) @map("achievement_percentage") @db.Decimal(7, 4)
+  calculationPeriodStart DateTime @map("calculation_period_start") @db.Date
+  calculationPeriodEnd   DateTime @map("calculation_period_end") @db.Date
+  lastCalculatedAt       DateTime @default(now()) @map("last_calculated_at") @db.Timestamptz(6)
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  salesTarget      SalesTarget      @relation(fields: [tenantId, salesTargetId], references: [tenantId, id], onDelete: Cascade)
+  targetAssignment TargetAssignment @relation(fields: [tenantId, targetAssignmentId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, salesTargetId, targetAssignmentId, calculationPeriodStart, calculationPeriodEnd])
+  @@index([tenantId])
+  @@index([tenantId, salesTargetId])
+  @@map("target_achievements")
+}
+
+// ============================================================================
+// PHASE 5 — ENUMS & MODELS (Product Catalog and Inventory)
+// ============================================================================
+
+enum CategoryStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum SupplierStatus {
+  ACTIVE
+  INACTIVE
+  BLOCKED
+}
+
+enum ProductType {
+  FINISHED_GOOD
+  RAW_MATERIAL
+  ACCESSORY
+  SERVICE
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+  DISCONTINUED
+}
+
+enum AttributeType {
+  TEXT
+  NUMBER
+  SELECT
+  COLOR
+  SIZE
+  BOOLEAN
+}
+
+enum AttributeValueStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum VariantStatus {
+  ACTIVE
+  INACTIVE
+  DISCONTINUED
+}
+
+enum QRType {
+  PRODUCT
+  VARIANT
+}
+
+enum QRStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum StockMovementType {
+  RECEIPT
+  ISSUE
+  TRANSFER_OUT
+  TRANSFER_IN
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  DAMAGE
+  RETURN_IN
+  DISPATCH_OUT
+  POS_SALE_OUT
+}
+
+enum ReservationStatus {
+  ACTIVE
+  FULFILLED
+  RELEASED
+  EXPIRED
+}
+
+enum StockTransferStatus {
+  DRAFT
+  REQUESTED
+  APPROVED
+  IN_TRANSIT
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum StockCountStatus {
+  SCHEDULED
+  IN_PROGRESS
+  PENDING_APPROVAL
+  APPROVED
+  CANCELLED
+}
+
+enum StockAdjustmentStatus {
+  DRAFT
+  PENDING_APPROVAL
+  POSTED
+  REJECTED
+  CANCELLED
+}
+
+model ProductCategory {
+  id               String         @id @default(uuid()) @db.Uuid
+  tenantId         String         @map("tenant_id") @db.Uuid
+  parentCategoryId String?        @map("parent_category_id") @db.Uuid
+  name             String         @db.VarChar(150)
+  code             String         @db.VarChar(60)
+  description      String?        @db.Text
+  imageFileId      String?        @map("image_file_id") @db.Uuid
+  status           CategoryStatus @default(ACTIVE)
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  parentCategory ProductCategory?  @relation("CategoryHierarchy", fields: [tenantId, parentCategoryId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  subCategories  ProductCategory[] @relation("CategoryHierarchy")
+  imageFile      TenantFile?        @relation("ProductCategoryImage", fields: [tenantId, imageFileId], references: [tenantId, id], onDelete: NoAction, onUpdate: NoAction)
+  products       Product[]
+  attributes     ProductAttribute[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@index([tenantId, parentCategoryId])
+  @@index([tenantId, status])
+  @@map("product_categories")
+}
+
+model Supplier {
+  id                    String         @id @default(uuid()) @db.Uuid
+  tenantId              String         @map("tenant_id") @db.Uuid
+  supplierCode          String         @map("supplier_code") @db.VarChar(60)
+  supplierName          String         @map("supplier_name") @db.VarChar(200)
+  contactPerson         String?        @map("contact_person") @db.VarChar(150)
+  phone                 String?        @db.VarChar(10)
+  email                 String?        @db.VarChar(255)
+  address               Json?
+  taxRegistrationNumber String?        @map("tax_registration_number") @db.VarChar(100)
+  status                SupplierStatus @default(ACTIVE)
+  notes                 String?        @db.Text
+  createdAt             DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  products Product[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, supplierCode])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("suppliers")
+}
+
+model Product {
+  id          String        @id @default(uuid()) @db.Uuid
+  tenantId    String        @map("tenant_id") @db.Uuid
+  categoryId  String        @map("category_id") @db.Uuid
+  supplierId  String?       @map("supplier_id") @db.Uuid
+  productCode String        @map("product_code") @db.VarChar(80)
+  productName String        @map("product_name") @db.VarChar(200)
+  description String?       @db.Text
+  modelCode   String?       @map("model_code") @db.VarChar(80)
+  brand       String?       @db.VarChar(120)
+  baseUnit    String        @default("PCS") @map("base_unit") @db.VarChar(30)
+  productType ProductType   @default(FINISHED_GOOD) @map("product_type")
+  attributes  Json?
+  status      ProductStatus @default(ACTIVE)
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category       ProductCategory  @relation(fields: [tenantId, categoryId], references: [tenantId, id], onDelete: Restrict)
+  supplier       Supplier?        @relation(fields: [tenantId, supplierId], references: [tenantId, id], onDelete: Restrict)
+  variants       ProductVariant[]
+  images         ProductImage[]
+  qrIdentities   QRIdentity[]
+  labelPrintLogs LabelPrintLog[]
+  quotationLines QuotationLine[]
+  orderLines     SalesOrderLine[]
+  invoiceLines   InvoiceLine[]
+  storeSaleLines StoreSaleLine[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, productCode])
+  @@index([tenantId])
+  @@index([tenantId, categoryId])
+  @@index([tenantId, supplierId])
+  @@index([tenantId, status])
+  @@map("products")
+}
+
+model ProductAttribute {
+  id                 String               @id @default(uuid()) @db.Uuid
+  tenantId           String               @map("tenant_id") @db.Uuid
+  categoryId         String?              @map("category_id") @db.Uuid
+  name               String               @db.VarChar(100)
+  code               String               @db.VarChar(60)
+  attributeType      AttributeType        @default(SELECT) @map("attribute_type")
+  isVariantAttribute Boolean              @default(true) @map("is_variant_attribute")
+  isRequired         Boolean              @default(false) @map("is_required")
+  status             AttributeValueStatus @default(ACTIVE)
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant   Tenant                  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category ProductCategory?        @relation(fields: [tenantId, categoryId], references: [tenantId, id], onDelete: Restrict)
+  values   ProductAttributeValue[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@index([tenantId, categoryId])
+  @@map("product_attributes")
+}
+
+model ProductAttributeValue {
+  id                 String               @id @default(uuid()) @db.Uuid
+  tenantId           String               @map("tenant_id") @db.Uuid
+  productAttributeId String               @map("product_attribute_id") @db.Uuid
+  value              String               @db.VarChar(100)
+  displayLabel       String               @map("display_label") @db.VarChar(150)
+  sortOrder          Int                  @default(0) @map("sort_order")
+  status             AttributeValueStatus @default(ACTIVE)
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  productAttribute ProductAttribute @relation(fields: [tenantId, productAttributeId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, productAttributeId, value])
+  @@index([tenantId])
+  @@index([tenantId, productAttributeId])
+  @@map("product_attribute_values")
+}
+
+model ProductVariant {
+  id            String        @id @default(uuid()) @db.Uuid
+  tenantId      String        @map("tenant_id") @db.Uuid
+  productId     String        @map("product_id") @db.Uuid
+  sku           String        @db.VarChar(100)
+  barcode       String?       @db.VarChar(100)
+  variantName   String        @map("variant_name") @db.VarChar(200)
+  size          String?       @db.VarChar(50)
+  colour        String?       @db.VarChar(60)
+  attributes    Json?
+  purchasePrice Decimal       @default(0) @map("purchase_price") @db.Decimal(14, 4)
+  sellingPrice  Decimal       @default(0) @map("selling_price") @db.Decimal(14, 4)
+  mrp           Decimal?      @db.Decimal(14, 4)
+  reorderLevel  Decimal       @default(0) @map("reorder_level") @db.Decimal(14, 3)
+  status        VariantStatus @default(ACTIVE)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant              Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product             Product               @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  images              ProductImage[]
+  qrIdentities         QRIdentity[]
+  labelPrintLogs       LabelPrintLog[]
+  stockBalances        StockBalance[]
+  stockMovements      StockMovement[]
+  stockReservations   StockReservation[]
+  stockTransferLines  StockTransferLine[]
+  stockCountLines     StockCountLine[]
+  stockAdjustmentLines StockAdjustmentLine[]
+  quotationLines      QuotationLine[]
+  salesOrderLines     SalesOrderLine[]
+  dispatchLines       DispatchLine[]
+  invoiceLines        InvoiceLine[]
+  returnLines          ReturnLine[]
+  returnExchanges      ReturnExchange[]
+  storeSaleLines       StoreSaleLine[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, sku])
+  @@index([tenantId])
+  @@index([tenantId, productId])
+  @@index([tenantId, status])
+  @@map("product_variants")
+}
+
+model ProductImage {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  productId        String   @map("product_id") @db.Uuid
+  productVariantId String?  @map("product_variant_id") @db.Uuid
+  tenantFileId     String   @map("tenant_file_id") @db.Uuid
+  displayOrder     Int      @default(0) @map("display_order")
+  isPrimary        Boolean  @default(false) @map("is_primary")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product        Product         @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Cascade)
+  productVariant ProductVariant? @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Cascade)
+  tenantFile     TenantFile      @relation("ProductImageFile", fields: [tenantId, tenantFileId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, productId])
+  @@index([tenantId, productVariantId])
+  @@map("product_images")
+}
+
+model QRIdentity {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  productId        String?   @map("product_id") @db.Uuid
+  productVariantId String?   @map("product_variant_id") @db.Uuid
+  qrToken          String    @map("qr_token") @db.VarChar(128)
+  qrType           QRType    @map("qr_type")
+  status           QRStatus  @default(ACTIVE)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  revokedAt        DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product        Product?        @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  productVariant ProductVariant? @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, productId])
+  @@index([tenantId, productVariantId])
+  @@index([tenantId, qrToken, status])
+  @@map("qr_identities")
+}
+
+enum LabelAction {
+  GENERATED
+  PNG
+  SVG
+  PDF_SHEET
+  PRINT
+  REGENERATED
+}
+
+enum DispatchMode {
+  OWN_FLEET
+  COURIER_PARCEL
+  TRANSPORT_LORRY
+  OTHER
+}
+
+model LabelPrintLog {
+  id                String      @id @default(uuid()) @db.Uuid
+  tenantId          String      @map("tenant_id") @db.Uuid
+  productId         String?     @map("product_id") @db.Uuid
+  productVariantId  String      @map("product_variant_id") @db.Uuid
+  sku               String      @db.VarChar(100)
+  productName       String      @map("product_name") @db.VarChar(200)
+  action            LabelAction
+  template          String      @default("standard") @db.VarChar(40)
+  copies            Int         @default(1)
+  performedByUserId String      @map("performed_by_user_id") @db.Uuid
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  product         Product?       @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  productVariant  ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+  performedByUser User           @relation("LabelPrintActor", fields: [tenantId, performedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, productVariantId, createdAt])
+  @@index([tenantId, sku, createdAt])
+  @@map("label_print_logs")
+}
+
+model StockBalance {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  productVariantId  String   @map("product_variant_id") @db.Uuid
+  warehouseId       String?  @map("warehouse_id") @db.Uuid
+  storeId           String?  @map("store_id") @db.Uuid
+  onHandQuantity    Decimal  @default(0) @map("on_hand_quantity") @db.Decimal(14, 3)
+  reservedQuantity  Decimal  @default(0) @map("reserved_quantity") @db.Decimal(14, 3)
+  damagedQuantity   Decimal  @default(0) @map("damaged_quantity") @db.Decimal(14, 3)
+  availableQuantity Decimal  @default(0) @map("available_quantity") @db.Decimal(14, 3)
+  reorderLevel      Decimal? @map("reorder_level") @db.Decimal(14, 3)
+  version           Int      @default(1)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+  warehouse      Warehouse?     @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store          Store?         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, productVariantId])
+  @@index([tenantId, warehouseId])
+  @@index([tenantId, storeId])
+  @@map("stock_balances")
+}
+
+model StockMovement {
+  id                 String            @id @default(uuid()) @db.Uuid
+  tenantId           String            @map("tenant_id") @db.Uuid
+  productVariantId   String            @map("product_variant_id") @db.Uuid
+  warehouseId        String?           @map("warehouse_id") @db.Uuid
+  storeId            String?           @map("store_id") @db.Uuid
+  movementType       StockMovementType @map("movement_type")
+  quantity           Decimal           @db.Decimal(14, 3)
+  quantityBefore     Decimal           @map("quantity_before") @db.Decimal(14, 3)
+  quantityAfter      Decimal           @map("quantity_after") @db.Decimal(14, 3)
+  unitCost           Decimal?          @map("unit_cost") @db.Decimal(14, 4)
+  sourceDocumentType String            @map("source_document_type") @db.VarChar(60)
+  sourceDocumentId   String            @map("source_document_id") @db.Uuid
+  referenceNumber    String?           @map("reference_number") @db.VarChar(100)
+  reason             String?           @db.VarChar(255)
+  remarks            String?           @db.Text
+  metadata           Json?
+  performedByUserId  String            @map("performed_by_user_id") @db.Uuid
+  occurredAt         DateTime          @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant          Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  productVariant  ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+  warehouse       Warehouse?     @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store           Store?         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  performedByUser User           @relation("StockMovementPerformer", fields: [tenantId, performedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, productVariantId, occurredAt])
+  @@index([tenantId, warehouseId, occurredAt])
+  @@index([tenantId, storeId, occurredAt])
+  @@index([tenantId, sourceDocumentType, sourceDocumentId])
+  @@map("stock_movements")
+}
+
+model StockReservation {
+  id               String            @id @default(uuid()) @db.Uuid
+  tenantId         String            @map("tenant_id") @db.Uuid
+  productVariantId String            @map("product_variant_id") @db.Uuid
+  warehouseId      String?           @map("warehouse_id") @db.Uuid
+  storeId          String?           @map("store_id") @db.Uuid
+  salesOrderId     String            @map("sales_order_id") @db.Uuid
+  reservedQuantity Decimal           @map("reserved_quantity") @db.Decimal(14, 3)
+  status           ReservationStatus @default(ACTIVE)
+  reservedByUserId String            @map("reserved_by_user_id") @db.Uuid
+  reservedAt       DateTime          @default(now()) @map("reserved_at") @db.Timestamptz(6)
+  expiresAt        DateTime?         @map("expires_at") @db.Timestamptz(6)
+  releasedAt       DateTime?         @map("released_at") @db.Timestamptz(6)
+  version          Int               @default(1)
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+  warehouse      Warehouse?     @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store          Store?         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  salesOrder     SalesOrder     @relation(fields: [tenantId, salesOrderId], references: [tenantId, id], onDelete: Restrict)
+  reservedByUser User           @relation("StockReservationUser", fields: [tenantId, reservedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, salesOrderId, status])
+  @@index([tenantId, productVariantId, status])
+  @@map("stock_reservations")
+}
+
+model StockTransfer {
+  id                     String              @id @default(uuid()) @db.Uuid
+  tenantId               String              @map("tenant_id") @db.Uuid
+  transferNumber         String              @map("transfer_number") @db.VarChar(60)
+  sourceWarehouseId      String?             @map("source_warehouse_id") @db.Uuid
+  destinationWarehouseId String?             @map("destination_warehouse_id") @db.Uuid
+  sourceStoreId          String?             @map("source_store_id") @db.Uuid
+  destinationStoreId     String?             @map("destination_store_id") @db.Uuid
+  status                 StockTransferStatus @default(DRAFT)
+  transferDate           DateTime?           @map("transfer_date") @db.Date
+  expectedArrivalDate    DateTime?           @map("expected_arrival_date") @db.Date
+  dispatchMode           DispatchMode?       @map("dispatch_mode")
+  customDispatchMode     String?             @map("custom_dispatch_mode") @db.VarChar(100)
+  carrierName            String?             @map("carrier_name") @db.VarChar(120)
+  carrierRef             String?             @map("carrier_ref") @db.VarChar(120)
+  driverName             String?             @map("driver_name") @db.VarChar(120)
+  driverPhone            String?             @map("driver_phone") @db.VarChar(10)
+  requestedByUserId      String              @map("requested_by_user_id") @db.Uuid
+  approvedByUserId       String?             @map("approved_by_user_id") @db.Uuid
+  dispatchedByUserId     String?             @map("dispatched_by_user_id") @db.Uuid
+  receivedByUserId       String?             @map("received_by_user_id") @db.Uuid
+  dispatchedAt           DateTime?           @map("dispatched_at") @db.Timestamptz(6)
+  receivedAt             DateTime?           @map("received_at") @db.Timestamptz(6)
+  reason                 String?             @db.VarChar(255)
+  remarks                String?             @db.Text
+  receiptRemarks         String?             @map("receipt_remarks") @db.Text
+  version                Int                 @default(1)
+  createdAt              DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant               Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sourceWarehouse      Warehouse?          @relation("TransferSourceWarehouse", fields: [tenantId, sourceWarehouseId], references: [tenantId, id], onDelete: Restrict)
+  destinationWarehouse Warehouse?          @relation("TransferDestWarehouse", fields: [tenantId, destinationWarehouseId], references: [tenantId, id], onDelete: Restrict)
+  sourceStore          Store?              @relation("TransferSourceStore", fields: [tenantId, sourceStoreId], references: [tenantId, id], onDelete: Restrict)
+  destinationStore     Store?              @relation("TransferDestStore", fields: [tenantId, destinationStoreId], references: [tenantId, id], onDelete: Restrict)
+  requestedByUser      User                @relation("StockTransferRequester", fields: [tenantId, requestedByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser       User?               @relation("StockTransferApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+  dispatchedByUser     User?               @relation("StockTransferDispatcher", fields: [tenantId, dispatchedByUserId], references: [tenantId, id], onDelete: Restrict)
+  receivedByUser       User?               @relation("StockTransferReceiver", fields: [tenantId, receivedByUserId], references: [tenantId, id], onDelete: Restrict)
+  lines                StockTransferLine[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, transferNumber])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("stock_transfers")
+}
+
+model StockTransferLine {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  stockTransferId    String   @map("stock_transfer_id") @db.Uuid
+  productVariantId   String   @map("product_variant_id") @db.Uuid
+  requestedQuantity  Decimal  @map("requested_quantity") @db.Decimal(14, 3)
+  dispatchedQuantity Decimal  @default(0) @map("dispatched_quantity") @db.Decimal(14, 3)
+  receivedQuantity   Decimal  @default(0) @map("received_quantity") @db.Decimal(14, 3)
+  rejectedQuantity   Decimal  @default(0) @map("rejected_quantity") @db.Decimal(14, 3)
+  remarks            String?  @db.Text
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  stockTransfer  StockTransfer  @relation(fields: [tenantId, stockTransferId], references: [tenantId, id], onDelete: Cascade)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, stockTransferId, productVariantId])
+  @@index([tenantId])
+  @@map("stock_transfer_lines")
+}
+
+model StockCount {
+  id               String           @id @default(uuid()) @db.Uuid
+  tenantId         String           @map("tenant_id") @db.Uuid
+  countNumber      String           @map("count_number") @db.VarChar(60)
+  warehouseId      String?          @map("warehouse_id") @db.Uuid
+  storeId          String?          @map("store_id") @db.Uuid
+  status           StockCountStatus @default(SCHEDULED)
+  scheduledAt      DateTime?        @map("scheduled_at") @db.Timestamptz(6)
+  startedAt        DateTime?        @map("started_at") @db.Timestamptz(6)
+  completedAt      DateTime?        @map("completed_at") @db.Timestamptz(6)
+  createdByUserId  String           @map("created_by_user_id") @db.Uuid
+  approvedByUserId String?          @map("approved_by_user_id") @db.Uuid
+  reason           String?          @db.VarChar(255)
+  referenceNumber  String?          @map("reference_number") @db.VarChar(100)
+  remarks          String?          @db.Text
+  version          Int              @default(1)
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  warehouse      Warehouse?       @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store          Store?           @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser  User             @relation("StockCountCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser User?            @relation("StockCountApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+  lines          StockCountLine[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, countNumber])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("stock_counts")
+}
+
+model StockCountLine {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  stockCountId     String   @map("stock_count_id") @db.Uuid
+  productVariantId String   @map("product_variant_id") @db.Uuid
+  systemQuantity   Decimal  @map("system_quantity") @db.Decimal(14, 3)
+  countedQuantity  Decimal  @map("counted_quantity") @db.Decimal(14, 3)
+  varianceQuantity Decimal  @map("variance_quantity") @db.Decimal(14, 3)
+  remarks          String?  @db.Text
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  stockCount     StockCount     @relation(fields: [tenantId, stockCountId], references: [tenantId, id], onDelete: Cascade)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, stockCountId, productVariantId])
+  @@index([tenantId])
+  @@map("stock_count_lines")
+}
+
+model StockAdjustment {
+  id                String                @id @default(uuid()) @db.Uuid
+  tenantId          String                @map("tenant_id") @db.Uuid
+  adjustmentNumber  String                @map("adjustment_number") @db.VarChar(60)
+  warehouseId       String?               @map("warehouse_id") @db.Uuid
+  storeId           String?               @map("store_id") @db.Uuid
+  status            StockAdjustmentStatus @default(DRAFT)
+  adjustmentReason  String                @map("adjustment_reason") @db.VarChar(255)
+  referenceNumber   String?               @map("reference_number") @db.VarChar(100)
+  metadata          Json?
+  requestedByUserId String                @map("requested_by_user_id") @db.Uuid
+  approvedByUserId  String?               @map("approved_by_user_id") @db.Uuid
+  postedAt          DateTime?             @map("posted_at") @db.Timestamptz(6)
+  version           Int                   @default(1)
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant          Tenant                @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  warehouse       Warehouse?            @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store           Store?                @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  requestedByUser User                  @relation("StockAdjustmentRequester", fields: [tenantId, requestedByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser  User?                 @relation("StockAdjustmentApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+  lines           StockAdjustmentLine[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, adjustmentNumber])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("stock_adjustments")
+}
+
+model StockAdjustmentLine {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  stockAdjustmentId String   @map("stock_adjustment_id") @db.Uuid
+  productVariantId  String   @map("product_variant_id") @db.Uuid
+  quantityChange    Decimal  @map("quantity_change") @db.Decimal(14, 3)
+  unitCost          Decimal? @map("unit_cost") @db.Decimal(14, 4)
+  reason            String?  @db.VarChar(255)
+  remarks           String?  @db.Text
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant          Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  stockAdjustment StockAdjustment @relation(fields: [tenantId, stockAdjustmentId], references: [tenantId, id], onDelete: Cascade)
+  productVariant  ProductVariant  @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, stockAdjustmentId, productVariantId])
+  @@index([tenantId])
+  @@map("stock_adjustment_lines")
+}
+
+// ============================================================================
+// PHASE 6 — ENUMS & MODELS (Sales and Billing)
+// ============================================================================
+
+enum TaxType {
+  GST
+  VAT
+  SALES_TAX
+  EXEMPT
+  OTHER
+}
+
+enum TaxConfigStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum DocumentType {
+  CUSTOMER
+  TASK
+  FIELD_VISIT
+  LEAVE_REQUEST
+  QUOTATION
+  SALES_ORDER
+  DISPATCH
+  INVOICE
+  PAYMENT
+  CREDIT_NOTE
+  RETURN
+  STORE_SALE
+  STOCK_TRANSFER
+  STOCK_ADJUSTMENT
+  STOCK_COUNT
+}
+
+enum SequenceResetPolicy {
+  NEVER
+  YEARLY
+  MONTHLY
+}
+
+enum QuotationStatus {
+  DRAFT
+  PENDING_APPROVAL
+  SENT
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CONVERTED
+}
+
+enum SalesOrderStatus {
+  DRAFT
+  PENDING_APPROVAL
+  CONFIRMED
+  PARTIALLY_FULFILLED
+  FULFILLED
+  CANCELLED
+}
+
+enum DispatchStatus {
+  DRAFT
+  PICKING
+  DISPATCHED
+  PARTIALLY_RECEIVED
+  DELIVERED
+  CANCELLED
+}
+
+enum InvoiceStatus {
+  DRAFT
+  UNPAID
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  CANCELLED
+  VOID
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  CARD
+  UPI
+  CHEQUE
+  STORE_CREDIT
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REVERSED
+}
+
+enum CreditNoteStatus {
+  DRAFT
+  ISSUED
+  APPLIED
+  VOID
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  INSPECTED
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum InspectionStatus {
+  PENDING
+  IN_PROGRESS
+  PASSED
+  PARTIAL
+  FAILED
+}
+
+enum RefundMethod {
+  CASH
+  BANK_TRANSFER
+  ORIGINAL_METHOD
+  STORE_CREDIT
+  NONE
+}
+
+enum StoreSaleStatus {
+  DRAFT
+  COMPLETED
+  PARTIALLY_RETURNED
+  VOID
+  RETURNED
+}
+
+enum ClosingStatus {
+  OPEN
+  SUBMITTED
+  APPROVED
+  CLOSED
+  RECONCILED
+}
+
+enum ReturnResolution {
+  REFUND
+  STORE_CREDIT
+  EXCHANGE
+}
+
+enum ReturnInspectionOutcome {
+  ACCEPTED_FOR_RESTOCK
+  DAMAGED_NON_SELLABLE
+  REJECTED
+}
+
+enum StoreCreditTxType {
+  ISSUED
+  REDEEMED
+  ADJUSTED
+}
+
+model TaxConfiguration {
+  id            String          @id @default(uuid()) @db.Uuid
+  tenantId      String          @map("tenant_id") @db.Uuid
+  name          String          @db.VarChar(120)
+  taxCode       String          @map("tax_code") @db.VarChar(50)
+  taxType       TaxType         @map("tax_type")
+  rate          Decimal         @db.Decimal(7, 4)
+  jurisdiction  String?         @db.VarChar(100)
+  isInclusive   Boolean         @default(false) @map("is_inclusive")
+  isDefault     Boolean         @default(false) @map("is_default")
+  status        TaxConfigStatus @default(ACTIVE)
+  effectiveFrom DateTime        @map("effective_from") @db.Date
+  effectiveTo   DateTime?       @map("effective_to") @db.Date
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, taxCode])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("tax_configurations")
+}
+
+model DocumentSequence {
+  id            String              @id @default(uuid()) @db.Uuid
+  tenantId      String              @map("tenant_id") @db.Uuid
+  branchId      String?             @map("branch_id") @db.Uuid
+  documentType  DocumentType        @map("document_type")
+  prefix        String              @db.VarChar(20)
+  suffix        String?             @db.VarChar(20)
+  nextNumber    Int                 @default(1) @map("next_number")
+  numberPadding Int                 @default(5) @map("number_padding")
+  financialYear String?             @map("financial_year") @db.VarChar(16)
+  resetPolicy   SequenceResetPolicy @default(YEARLY) @map("reset_policy")
+  version       Int                 @default(1)
+  createdAt     DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch Branch? @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, documentType, branchId, financialYear])
+  @@index([tenantId])
+  @@map("document_sequences")
+}
+
+model Quotation {
+  id                 String          @id @default(uuid()) @db.Uuid
+  tenantId           String          @map("tenant_id") @db.Uuid
+  quotationNumber    String          @map("quotation_number") @db.VarChar(60)
+  customerId         String          @map("customer_id") @db.Uuid
+  branchId           String          @map("branch_id") @db.Uuid
+  warehouseId        String?         @map("warehouse_id") @db.Uuid
+  storeId            String?         @map("store_id") @db.Uuid
+  createdByUserId    String          @map("created_by_user_id") @db.Uuid
+  quotationDate      DateTime        @map("quotation_date") @db.Date
+  validUntil         DateTime        @map("valid_until") @db.Date
+  subtotal           Decimal         @db.Decimal(14, 2)
+  discountAmount     Decimal         @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxAmount          Decimal         @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  totalAmount        Decimal         @map("total_amount") @db.Decimal(14, 2)
+  currency           String          @default("USD") @db.VarChar(3)
+  deliveryTimeline   String?         @map("delivery_timeline") @db.VarChar(120)
+  termsAndConditions String?         @map("terms_and_conditions") @db.Text
+  notes              String?         @db.Text
+  status             QuotationStatus @default(DRAFT)
+  approvedByUserId   String?         @map("approved_by_user_id") @db.Uuid
+  approvedAt         DateTime?       @map("approved_at") @db.Timestamptz(6)
+  acceptedAt         DateTime?       @map("accepted_at") @db.Timestamptz(6)
+  rejectedAt         DateTime?       @map("rejected_at") @db.Timestamptz(6)
+  version            Int             @default(1)
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer       Customer                 @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  branch         Branch                   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  warehouse      Warehouse?               @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store          Store?                   @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser  User                     @relation("QuotationCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser User?                    @relation("QuotationApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+  lines          QuotationLine[]
+  statusHistory  QuotationStatusHistory[]
+  salesOrders    SalesOrder[]
+  invoices       Invoice[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, quotationNumber])
+  @@index([tenantId])
+  @@index([tenantId, customerId])
+  @@index([tenantId, status])
+  @@map("quotations")
+}
+
+model QuotationLine {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  quotationId        String   @map("quotation_id") @db.Uuid
+  productId          String   @map("product_id") @db.Uuid
+  productVariantId   String   @map("product_variant_id") @db.Uuid
+  description        String   @db.VarChar(255)
+  quantity           Decimal  @db.Decimal(14, 3)
+  unitPrice          Decimal  @map("unit_price") @db.Decimal(14, 4)
+  discountPercentage Decimal  @default(0) @map("discount_percentage") @db.Decimal(7, 4)
+  discountAmount     Decimal  @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxRate            Decimal  @default(0) @map("tax_rate") @db.Decimal(7, 4)
+  taxAmount          Decimal  @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  lineTotal          Decimal  @map("line_total") @db.Decimal(14, 2)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  quotation      Quotation      @relation(fields: [tenantId, quotationId], references: [tenantId, id], onDelete: Cascade)
+  product        Product        @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, quotationId])
+  @@map("quotation_lines")
+}
+
+model QuotationStatusHistory {
+  id              String           @id @default(uuid()) @db.Uuid
+  tenantId        String           @map("tenant_id") @db.Uuid
+  quotationId     String           @map("quotation_id") @db.Uuid
+  previousStatus  QuotationStatus? @map("previous_status")
+  newStatus       QuotationStatus  @map("new_status")
+  changedByUserId String           @map("changed_by_user_id") @db.Uuid
+  remarks         String?          @db.Text
+  changedAt       DateTime         @default(now()) @map("changed_at") @db.Timestamptz(6)
+
+  tenant        Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  quotation     Quotation @relation(fields: [tenantId, quotationId], references: [tenantId, id], onDelete: Cascade)
+  changedByUser User      @relation("QuotationStatusChanger", fields: [tenantId, changedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, quotationId, changedAt])
+  @@map("quotation_status_history")
+}
+
+model SalesOrder {
+  id                   String           @id @default(uuid()) @db.Uuid
+  tenantId             String           @map("tenant_id") @db.Uuid
+  orderNumber          String           @map("order_number") @db.VarChar(60)
+  quotationId          String?          @map("quotation_id") @db.Uuid
+  customerId           String           @map("customer_id") @db.Uuid
+  branchId             String           @map("branch_id") @db.Uuid
+  warehouseId          String?          @map("warehouse_id") @db.Uuid
+  storeId              String?          @map("store_id") @db.Uuid
+  createdByUserId      String           @map("created_by_user_id") @db.Uuid
+  orderDate            DateTime         @map("order_date") @db.Date
+  expectedDeliveryDate DateTime?        @map("expected_delivery_date") @db.Date
+  deliveryAddress      String?          @map("delivery_address") @db.Text
+  paymentTerms         String?          @map("payment_terms") @db.VarChar(150)
+  subtotal             Decimal          @db.Decimal(14, 2)
+  discountAmount       Decimal          @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxAmount            Decimal          @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  totalAmount          Decimal          @map("total_amount") @db.Decimal(14, 2)
+  currency             String           @default("USD") @db.VarChar(3)
+  status               SalesOrderStatus @default(DRAFT)
+  approvedByUserId     String?          @map("approved_by_user_id") @db.Uuid
+  approvedAt           DateTime?        @map("approved_at") @db.Timestamptz(6)
+  cancellationReason   String?          @map("cancellation_reason") @db.Text
+  version              Int              @default(1)
+  createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant            Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer          Customer           @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  quotation         Quotation?         @relation(fields: [tenantId, quotationId], references: [tenantId, id], onDelete: Restrict)
+  branch            Branch             @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  warehouse         Warehouse?         @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store             Store?             @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser     User               @relation("SalesOrderCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser    User?              @relation("SalesOrderApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+  lines             SalesOrderLine[]
+  stockReservations StockReservation[]
+  dispatches        Dispatch[]
+  invoices          Invoice[]
+  returns           Return[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, orderNumber])
+  @@index([tenantId])
+  @@index([tenantId, customerId])
+  @@index([tenantId, status])
+  @@map("sales_orders")
+}
+
+model SalesOrderLine {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  salesOrderId      String   @map("sales_order_id") @db.Uuid
+  productId         String   @map("product_id") @db.Uuid
+  productVariantId  String   @map("product_variant_id") @db.Uuid
+  description       String   @db.VarChar(255)
+  orderedQuantity   Decimal  @map("ordered_quantity") @db.Decimal(14, 3)
+  fulfilledQuantity Decimal  @default(0) @map("fulfilled_quantity") @db.Decimal(14, 3)
+  unitPrice         Decimal  @map("unit_price") @db.Decimal(14, 4)
+  discountAmount    Decimal  @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxAmount         Decimal  @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  lineTotal         Decimal  @map("line_total") @db.Decimal(14, 2)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  salesOrder     SalesOrder     @relation(fields: [tenantId, salesOrderId], references: [tenantId, id], onDelete: Cascade)
+  product        Product        @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+  dispatchLines  DispatchLine[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, salesOrderId])
+  @@map("sales_order_lines")
+}
+
+model Dispatch {
+  id                 String         @id @default(uuid()) @db.Uuid
+  tenantId           String         @map("tenant_id") @db.Uuid
+  dispatchNumber     String         @map("dispatch_number") @db.VarChar(60)
+  salesOrderId       String         @map("sales_order_id") @db.Uuid
+  warehouseId        String?        @map("warehouse_id") @db.Uuid
+  storeId            String?        @map("store_id") @db.Uuid
+  dispatchedByUserId String         @map("dispatched_by_user_id") @db.Uuid
+  dispatchDate       DateTime       @map("dispatch_date") @db.Timestamptz(6)
+  deliveryAddress    Json           @map("delivery_address")
+  dispatchMode       DispatchMode?  @map("dispatch_mode")
+  customDispatchMode String?        @map("custom_dispatch_mode") @db.VarChar(100)
+  carrier            String?        @db.VarChar(120)
+  trackingReference  String?        @map("tracking_reference") @db.VarChar(120)
+  driverName         String?        @map("driver_name") @db.VarChar(120)
+  driverPhone        String?        @map("driver_phone") @db.VarChar(10)
+  isPartial          Boolean        @default(false) @map("is_partial")
+  status             DispatchStatus @default(DRAFT)
+  receivedAt         DateTime?      @map("received_at") @db.Timestamptz(6)
+  remarks            String?        @db.Text
+  createdAt          DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant           Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  salesOrder       SalesOrder     @relation(fields: [tenantId, salesOrderId], references: [tenantId, id], onDelete: Restrict)
+  warehouse        Warehouse?     @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store            Store?         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  dispatchedByUser User           @relation("DispatchUser", fields: [tenantId, dispatchedByUserId], references: [tenantId, id], onDelete: Restrict)
+  lines            DispatchLine[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, dispatchNumber])
+  @@index([tenantId])
+  @@index([tenantId, salesOrderId])
+  @@index([tenantId, status])
+  @@map("dispatches")
+}
+
+model DispatchLine {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  dispatchId         String   @map("dispatch_id") @db.Uuid
+  salesOrderLineId   String   @map("sales_order_line_id") @db.Uuid
+  productVariantId   String   @map("product_variant_id") @db.Uuid
+  dispatchedQuantity Decimal  @map("dispatched_quantity") @db.Decimal(14, 3)
+  receivedQuantity   Decimal  @default(0) @map("received_quantity") @db.Decimal(14, 3)
+  remarks            String?  @db.Text
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  dispatch       Dispatch       @relation(fields: [tenantId, dispatchId], references: [tenantId, id], onDelete: Cascade)
+  salesOrderLine SalesOrderLine @relation(fields: [tenantId, salesOrderLineId], references: [tenantId, id], onDelete: Restrict)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, dispatchId])
+  @@map("dispatch_lines")
+}
+
+model Invoice {
+  id               String        @id @default(uuid()) @db.Uuid
+  tenantId         String        @map("tenant_id") @db.Uuid
+  invoiceNumber    String        @map("invoice_number") @db.VarChar(60)
+  customerId       String        @map("customer_id") @db.Uuid
+  salesOrderId     String?       @map("sales_order_id") @db.Uuid
+  quotationId      String?       @map("quotation_id") @db.Uuid
+  branchId         String        @map("branch_id") @db.Uuid
+  storeId          String?       @map("store_id") @db.Uuid
+  issueDate        DateTime      @map("issue_date") @db.Date
+  dueDate          DateTime      @map("due_date") @db.Date
+  subtotal         Decimal       @db.Decimal(14, 2)
+  discountAmount   Decimal       @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxAmount        Decimal       @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  totalAmount      Decimal       @map("total_amount") @db.Decimal(14, 2)
+  amountPaid       Decimal       @default(0) @map("amount_paid") @db.Decimal(14, 2)
+  balanceAmount    Decimal       @map("balance_amount") @db.Decimal(14, 2)
+  currency         String        @default("USD") @db.VarChar(3)
+  paymentTerms     String?       @map("payment_terms") @db.VarChar(150)
+  status           InvoiceStatus @default(UNPAID)
+  sellerSnapshot   Json          @map("seller_snapshot")
+  customerSnapshot Json          @map("customer_snapshot")
+  notes            String?       @db.Text
+  createdByUserId  String        @map("created_by_user_id") @db.Uuid
+  version          Int           @default(1)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant             Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer           Customer            @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  salesOrder         SalesOrder?         @relation(fields: [tenantId, salesOrderId], references: [tenantId, id], onDelete: Restrict)
+  quotation          Quotation?          @relation(fields: [tenantId, quotationId], references: [tenantId, id], onDelete: Restrict)
+  branch             Branch              @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  store              Store?              @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser      User                @relation("InvoiceCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  lines              InvoiceLine[]
+  paymentAllocations PaymentAllocation[]
+  creditNotes        CreditNote[]
+  returns            Return[]
+  storeSales         StoreSale[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, invoiceNumber])
+  @@index([tenantId])
+  @@index([tenantId, customerId])
+  @@index([tenantId, status])
+  @@index([tenantId, dueDate])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  invoiceId        String   @map("invoice_id") @db.Uuid
+  productId        String   @map("product_id") @db.Uuid
+  productVariantId String   @map("product_variant_id") @db.Uuid
+  description      String   @db.VarChar(255)
+  quantity         Decimal  @db.Decimal(14, 3)
+  unitPrice        Decimal  @map("unit_price") @db.Decimal(14, 4)
+  discountAmount   Decimal  @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxRate          Decimal  @default(0) @map("tax_rate") @db.Decimal(7, 4)
+  taxAmount        Decimal  @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  lineTotal        Decimal  @map("line_total") @db.Decimal(14, 2)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invoice        Invoice        @relation(fields: [tenantId, invoiceId], references: [tenantId, id], onDelete: Cascade)
+  product        Product        @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+  returnLines    ReturnLine[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, invoiceId])
+  @@map("invoice_lines")
+}
+
+model Payment {
+  id                   String        @id @default(uuid()) @db.Uuid
+  tenantId             String        @map("tenant_id") @db.Uuid
+  paymentNumber        String        @map("payment_number") @db.VarChar(60)
+  customerId           String        @map("customer_id") @db.Uuid
+  branchId             String        @map("branch_id") @db.Uuid
+  storeId              String?       @map("store_id") @db.Uuid
+  amount               Decimal       @db.Decimal(14, 2)
+  currency             String        @default("USD") @db.VarChar(3)
+  paymentDate          DateTime      @map("payment_date") @db.Timestamptz(6)
+  paymentMethod        PaymentMethod @map("payment_method")
+  transactionReference String?       @map("transaction_reference") @db.VarChar(150)
+  paymentStatus        PaymentStatus @default(COMPLETED) @map("payment_status")
+  remarks              String?       @db.Text
+  receivedByUserId     String        @map("received_by_user_id") @db.Uuid
+  createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer       Customer            @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  branch         Branch              @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  store          Store?              @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  receivedByUser User                @relation("PaymentReceiver", fields: [tenantId, receivedByUserId], references: [tenantId, id], onDelete: Restrict)
+  allocations    PaymentAllocation[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, paymentNumber])
+  @@index([tenantId])
+  @@index([tenantId, customerId])
+  @@index([tenantId, paymentStatus])
+  @@map("payments")
+}
+
+model PaymentAllocation {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  paymentId       String   @map("payment_id") @db.Uuid
+  invoiceId       String   @map("invoice_id") @db.Uuid
+  allocatedAmount Decimal  @map("allocated_amount") @db.Decimal(14, 2)
+  allocatedAt     DateTime @default(now()) @map("allocated_at") @db.Timestamptz(6)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  payment Payment @relation(fields: [tenantId, paymentId], references: [tenantId, id], onDelete: Restrict)
+  invoice Invoice @relation(fields: [tenantId, invoiceId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, paymentId, invoiceId])
+  @@index([tenantId])
+  @@index([tenantId, invoiceId])
+  @@map("payment_allocations")
+}
+
+model CreditNote {
+  id                  String            @id @default(uuid()) @db.Uuid
+  tenantId            String            @map("tenant_id") @db.Uuid
+  creditNoteNumber    String            @map("credit_note_number") @db.VarChar(60)
+  invoiceId           String?           @map("invoice_id") @db.Uuid
+  returnId            String?           @map("return_id") @db.Uuid
+  storeSaleId         String?           @map("store_sale_id") @db.Uuid
+  customerId          String?           @map("customer_id") @db.Uuid
+  walkInCustomerName  String?           @map("walk_in_customer_name") @db.VarChar(150)
+  walkInCustomerPhone String?           @map("walk_in_customer_phone") @db.VarChar(10)
+  resolution          ReturnResolution?
+  issueDate           DateTime          @map("issue_date") @db.Date
+  issuedAt            DateTime?         @map("issued_at") @db.Timestamptz(6)
+  reason              String            @db.Text
+  subtotal            Decimal           @db.Decimal(14, 2)
+  taxAmount           Decimal           @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  totalAmount         Decimal           @map("total_amount") @db.Decimal(14, 2)
+  status              CreditNoteStatus  @default(DRAFT)
+  createdByUserId     String            @map("created_by_user_id") @db.Uuid
+  approvedByUserId    String?           @map("approved_by_user_id") @db.Uuid
+  version             Int               @default(1)
+  createdAt           DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant                  Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer                Customer?                @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  invoice                 Invoice?                 @relation(fields: [tenantId, invoiceId], references: [tenantId, id], onDelete: Restrict)
+  returnRecord            Return?                  @relation(fields: [tenantId, returnId], references: [tenantId, id], onDelete: Restrict)
+  storeSale               StoreSale?               @relation(fields: [tenantId, storeSaleId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser           User                     @relation("CreditNoteCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser          User?                    @relation("CreditNoteApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+  storeCreditTransactions StoreCreditTransaction[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, creditNoteNumber])
+  @@index([tenantId])
+  @@index([tenantId, customerId])
+  @@index([tenantId, invoiceId])
+  @@index([tenantId, returnId])
+  @@index([tenantId, storeSaleId])
+  @@map("credit_notes")
+}
+
+model Return {
+  id                  String                   @id @default(uuid()) @db.Uuid
+  tenantId            String                   @map("tenant_id") @db.Uuid
+  returnNumber        String                   @map("return_number") @db.VarChar(60)
+  customerId          String?                  @map("customer_id") @db.Uuid
+  walkInCustomerName  String?                  @map("walk_in_customer_name") @db.VarChar(150)
+  walkInCustomerPhone String?                  @map("walk_in_customer_phone") @db.VarChar(10)
+  invoiceId           String?                  @map("invoice_id") @db.Uuid
+  salesOrderId        String?                  @map("sales_order_id") @db.Uuid
+  storeSaleId         String?                  @map("store_sale_id") @db.Uuid
+  branchId            String                   @map("branch_id") @db.Uuid
+  storeId             String?                  @map("store_id") @db.Uuid
+  returnDate          DateTime                 @map("return_date") @db.Date
+  returnReason        String                   @map("return_reason") @db.Text
+  resolution          ReturnResolution         @default(STORE_CREDIT)
+  inspectionStatus    InspectionStatus         @default(PENDING) @map("inspection_status")
+  inspectionOutcome   ReturnInspectionOutcome? @map("inspection_outcome")
+  inspectionNotes     String?                  @map("inspection_notes") @db.Text
+  inspectedByUserId   String?                  @map("inspected_by_user_id") @db.Uuid
+  inspectedAt         DateTime?                @map("inspected_at") @db.Timestamptz(6)
+  refundMethod        RefundMethod             @default(NONE) @map("refund_method")
+  refundAmount        Decimal                  @default(0) @map("refund_amount") @db.Decimal(14, 2)
+  storeCreditAmount   Decimal                  @default(0) @map("store_credit_amount") @db.Decimal(14, 2)
+  stockRestored       Boolean                  @default(false) @map("stock_restored")
+  status              ReturnStatus             @default(REQUESTED)
+  requestedByUserId   String                   @map("requested_by_user_id") @db.Uuid
+  approvedByUserId    String?                  @map("approved_by_user_id") @db.Uuid
+  approvedAt          DateTime?                @map("approved_at") @db.Timestamptz(6)
+  remarks             String?                  @db.Text
+  version             Int                      @default(1)
+  createdAt           DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant                  Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer                Customer?                @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  invoice                 Invoice?                 @relation(fields: [tenantId, invoiceId], references: [tenantId, id], onDelete: Restrict)
+  salesOrder              SalesOrder?              @relation(fields: [tenantId, salesOrderId], references: [tenantId, id], onDelete: Restrict)
+  storeSale               StoreSale?               @relation(fields: [tenantId, storeSaleId], references: [tenantId, id], onDelete: Restrict)
+  branch                  Branch                   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  store                   Store?                   @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  requestedByUser         User                     @relation("ReturnRequester", fields: [tenantId, requestedByUserId], references: [tenantId, id], onDelete: Restrict)
+  inspectedByUser         User?                    @relation("ReturnInspector", fields: [tenantId, inspectedByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser          User?                    @relation("ReturnApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+  lines                   ReturnLine[]
+  exchanges               ReturnExchange[]
+  creditNotes             CreditNote[]
+  storeCreditTransactions StoreCreditTransaction[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, returnNumber])
+  @@index([tenantId])
+  @@index([tenantId, customerId])
+  @@index([tenantId, storeSaleId])
+  @@index([tenantId, status])
+  @@map("returns")
+}
+
+model ReturnLine {
+  id               String            @id @default(uuid()) @db.Uuid
+  tenantId         String            @map("tenant_id") @db.Uuid
+  returnId         String            @map("return_id") @db.Uuid
+  invoiceLineId    String?           @map("invoice_line_id") @db.Uuid
+  storeSaleLineId  String?           @map("store_sale_line_id") @db.Uuid
+  productVariantId String            @map("product_variant_id") @db.Uuid
+  returnedQuantity Decimal           @map("returned_quantity") @db.Decimal(14, 3)
+  acceptedQuantity Decimal           @default(0) @map("accepted_quantity") @db.Decimal(14, 3)
+  damagedQuantity  Decimal           @default(0) @map("damaged_quantity") @db.Decimal(14, 3)
+  unitPrice        Decimal?          @map("unit_price") @db.Decimal(14, 4)
+  refundAmount     Decimal?          @map("refund_amount") @db.Decimal(14, 2)
+  inspectionResult InspectionStatus? @map("inspection_result")
+  reason           String?           @db.VarChar(255)
+  remarks          String?           @db.Text
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  returnRecord   Return         @relation(fields: [tenantId, returnId], references: [tenantId, id], onDelete: Cascade)
+  invoiceLine    InvoiceLine?   @relation(fields: [tenantId, invoiceLineId], references: [tenantId, id], onDelete: Restrict)
+  storeSaleLine  StoreSaleLine? @relation(fields: [tenantId, storeSaleLineId], references: [tenantId, id], onDelete: Restrict)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+
+  @@index([tenantId])
+  @@index([tenantId, returnId])
+  @@map("return_lines")
+}
+
+model ReturnExchange {
+  id                          String    @id @default(uuid()) @db.Uuid
+  tenantId                    String    @map("tenant_id") @db.Uuid
+  returnId                    String    @map("return_id") @db.Uuid
+  replacementProductVariantId String    @map("replacement_product_variant_id") @db.Uuid
+  warehouseId                 String?   @map("warehouse_id") @db.Uuid
+  storeId                     String?   @map("store_id") @db.Uuid
+  quantity                    Decimal   @db.Decimal(14, 3)
+  unitPrice                   Decimal   @map("unit_price") @db.Decimal(14, 4)
+  taxAmount                   Decimal   @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  lineTotal                   Decimal   @map("line_total") @db.Decimal(14, 2)
+  issuedByUserId              String?   @map("issued_by_user_id") @db.Uuid
+  issuedAt                    DateTime? @map("issued_at") @db.Timestamptz(6)
+  createdAt                   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant                    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  returnRecord              Return         @relation(fields: [tenantId, returnId], references: [tenantId, id], onDelete: Cascade)
+  replacementProductVariant ProductVariant @relation(fields: [tenantId, replacementProductVariantId], references: [tenantId, id], onDelete: Restrict)
+  warehouse                 Warehouse?     @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  store                     Store?         @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  issuedByUser              User?          @relation("ReturnExchangeIssuer", fields: [tenantId, issuedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, returnId])
+  @@map("return_exchanges")
+}
+
+model StoreSale {
+  id                  String          @id @default(uuid()) @db.Uuid
+  tenantId            String          @map("tenant_id") @db.Uuid
+  saleNumber          String          @map("sale_number") @db.VarChar(60)
+  storeId             String          @map("store_id") @db.Uuid
+  branchId            String          @map("branch_id") @db.Uuid
+  warehouseId         String?         @map("warehouse_id") @db.Uuid
+  customerId          String?         @map("customer_id") @db.Uuid
+  walkInCustomerName  String?         @map("walk_in_customer_name") @db.VarChar(150)
+  walkInCustomerPhone String?         @map("walk_in_customer_phone") @db.VarChar(10)
+  employeeId          String          @map("employee_id") @db.Uuid
+  invoiceId           String?         @map("invoice_id") @db.Uuid
+  saleDate            DateTime        @default(now()) @map("sale_date") @db.Timestamptz(6)
+  subtotal            Decimal         @db.Decimal(14, 2)
+  orderDiscountPct    Decimal         @default(0) @map("order_discount_pct") @db.Decimal(5, 2)
+  discountAmount      Decimal         @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxAmount           Decimal         @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  storeCreditApplied  Decimal         @default(0) @map("store_credit_applied") @db.Decimal(14, 2)
+  totalAmount         Decimal         @map("total_amount") @db.Decimal(14, 2)
+  paymentMethod       PaymentMethod?  @map("payment_method")
+  cashTendered        Decimal?        @map("cash_tendered") @db.Decimal(14, 2)
+  changeAmount        Decimal?        @map("change_amount") @db.Decimal(14, 2)
+  paymentStatus       PaymentStatus   @default(COMPLETED) @map("payment_status")
+  status              StoreSaleStatus @default(COMPLETED)
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant                  Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer                Customer?                @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  store                   Store                    @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  branch                  Branch                   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  warehouse               Warehouse?               @relation(fields: [tenantId, warehouseId], references: [tenantId, id], onDelete: Restrict)
+  employee                User                     @relation("StoreSaleEmployee", fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  invoice                 Invoice?                 @relation(fields: [tenantId, invoiceId], references: [tenantId, id], onDelete: Restrict)
+  lines                   StoreSaleLine[]
+  payments                StoreSalePayment[]
+  returns                 Return[]
+  creditNotes             CreditNote[]
+  storeCreditTransactions StoreCreditTransaction[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, saleNumber])
+  @@index([tenantId])
+  @@index([tenantId, storeId, saleDate])
+  @@index([tenantId, customerId])
+  @@map("store_sales")
+}
+
+model StoreSaleLine {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  storeSaleId      String   @map("store_sale_id") @db.Uuid
+  productId        String   @map("product_id") @db.Uuid
+  productVariantId String   @map("product_variant_id") @db.Uuid
+  quantity         Decimal  @db.Decimal(14, 3)
+  unitPrice        Decimal  @map("unit_price") @db.Decimal(14, 4)
+  discountPct      Decimal  @default(0) @map("discount_pct") @db.Decimal(5, 2)
+  discountAmount   Decimal  @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxPct           Decimal  @default(0) @map("tax_pct") @db.Decimal(5, 2)
+  taxAmount        Decimal  @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  lineTotal        Decimal  @map("line_total") @db.Decimal(14, 2)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant         Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  storeSale      StoreSale      @relation(fields: [tenantId, storeSaleId], references: [tenantId, id], onDelete: Cascade)
+  product        Product        @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  productVariant ProductVariant @relation(fields: [tenantId, productVariantId], references: [tenantId, id], onDelete: Restrict)
+  returnLines    ReturnLine[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, storeSaleId])
+  @@map("store_sale_lines")
+}
+
+model StoreSalePayment {
+  id               String        @id @default(uuid()) @db.Uuid
+  tenantId         String        @map("tenant_id") @db.Uuid
+  storeSaleId      String        @map("store_sale_id") @db.Uuid
+  paymentMethod    PaymentMethod @map("payment_method")
+  amount           Decimal       @db.Decimal(14, 2)
+  cashTendered     Decimal?      @map("cash_tendered") @db.Decimal(14, 2)
+  changeAmount     Decimal?      @map("change_amount") @db.Decimal(14, 2)
+  referenceNumber  String?       @map("reference_number") @db.VarChar(150)
+  receivedByUserId String        @map("received_by_user_id") @db.Uuid
+  paidAt           DateTime      @default(now()) @map("paid_at") @db.Timestamptz(6)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  storeSale      StoreSale @relation(fields: [tenantId, storeSaleId], references: [tenantId, id], onDelete: Cascade)
+  receivedByUser User      @relation("StoreSalePaymentReceiver", fields: [tenantId, receivedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, storeSaleId])
+  @@map("store_sale_payments")
+}
+
+model StoreDailyClosing {
+  id                  String        @id @default(uuid()) @db.Uuid
+  tenantId            String        @map("tenant_id") @db.Uuid
+  closingNumber       String?       @map("closing_number") @db.VarChar(60)
+  storeId             String        @map("store_id") @db.Uuid
+  businessDate        DateTime      @map("business_date") @db.Date
+  openedByUserId      String        @map("opened_by_user_id") @db.Uuid
+  closedByUserId      String?       @map("closed_by_user_id") @db.Uuid
+  approvedByUserId    String?       @map("approved_by_user_id") @db.Uuid
+  transactionsCount   Int           @default(0) @map("transactions_count")
+  openingCash         Decimal       @default(0) @map("opening_cash") @db.Decimal(14, 2)
+  totalCashSales      Decimal       @default(0) @map("total_cash_sales") @db.Decimal(14, 2)
+  cardTotal           Decimal       @default(0) @map("card_total") @db.Decimal(14, 2)
+  upiTotal            Decimal       @default(0) @map("upi_total") @db.Decimal(14, 2)
+  otherNonCashTotal   Decimal       @default(0) @map("other_non_cash_total") @db.Decimal(14, 2)
+  totalNonCashSales   Decimal       @default(0) @map("total_non_cash_sales") @db.Decimal(14, 2)
+  grossSales          Decimal       @default(0) @map("gross_sales") @db.Decimal(14, 2)
+  totalRefunds        Decimal       @default(0) @map("total_refunds") @db.Decimal(14, 2)
+  expectedClosingCash Decimal       @default(0) @map("expected_closing_cash") @db.Decimal(14, 2)
+  actualClosingCash   Decimal?      @map("actual_closing_cash") @db.Decimal(14, 2)
+  cashDifference      Decimal?      @map("cash_difference") @db.Decimal(14, 2)
+  status              ClosingStatus @default(OPEN)
+  openedAt            DateTime      @default(now()) @map("opened_at") @db.Timestamptz(6)
+  closedAt            DateTime?     @map("closed_at") @db.Timestamptz(6)
+  approvedAt          DateTime?     @map("approved_at") @db.Timestamptz(6)
+  remarks             String?       @db.Text
+  version             Int           @default(1)
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  store          Store  @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Restrict)
+  openedByUser   User   @relation("DailyClosingOpener", fields: [tenantId, openedByUserId], references: [tenantId, id], onDelete: Restrict)
+  closedByUser   User?  @relation("DailyClosingCloser", fields: [tenantId, closedByUserId], references: [tenantId, id], onDelete: Restrict)
+  approvedByUser User?  @relation("DailyClosingApprover", fields: [tenantId, approvedByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, closingNumber])
+  @@unique([tenantId, storeId, businessDate])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@map("store_daily_closings")
+}
+
+model CustomerStoreCredit {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  balance    Decimal  @default(0) @db.Decimal(14, 2)
+  version    Int      @default(1)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant       Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer     Customer                 @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  transactions StoreCreditTransaction[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, customerId])
+  @@index([tenantId])
+  @@map("customer_store_credits")
+}
+
+model StoreCreditTransaction {
+  id              String            @id @default(uuid()) @db.Uuid
+  tenantId        String            @map("tenant_id") @db.Uuid
+  walletId        String            @map("wallet_id") @db.Uuid
+  customerId      String            @map("customer_id") @db.Uuid
+  transactionType StoreCreditTxType @map("transaction_type")
+  amount          Decimal           @db.Decimal(14, 2)
+  balanceAfter    Decimal           @map("balance_after") @db.Decimal(14, 2)
+  returnId        String?           @map("return_id") @db.Uuid
+  creditNoteId    String?           @map("credit_note_id") @db.Uuid
+  storeSaleId     String?           @map("store_sale_id") @db.Uuid
+  remarks         String?           @db.Text
+  createdByUserId String            @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  wallet        CustomerStoreCredit @relation(fields: [tenantId, walletId], references: [tenantId, id], onDelete: Restrict)
+  customer      Customer            @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  returnRecord  Return?             @relation(fields: [tenantId, returnId], references: [tenantId, id], onDelete: Restrict)
+  creditNote    CreditNote?         @relation(fields: [tenantId, creditNoteId], references: [tenantId, id], onDelete: Restrict)
+  storeSale     StoreSale?          @relation(fields: [tenantId, storeSaleId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser User                @relation("StoreCreditTxCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, customerId, createdAt])
+  @@index([tenantId, walletId])
+  @@map("store_credit_transactions")
+}
+
+// ============================================================================
+// CRM — LEADS
+// ============================================================================
+
+enum LeadSource {
+  WALK_IN
+  WEBSITE
+  REFERRAL
+  TRADE_SHOW
+  COLD_CALL
+  SOCIAL_MEDIA
+  PARTNER
+  OTHER
+}
+
+enum LeadStatus {
+  NEW
+  INTERESTED
+  QUALIFIED
+  CONVERTED
+  LOST
+}
+
+model Lead {
+  id                  String     @id @default(uuid()) @db.Uuid
+  tenantId            String     @map("tenant_id") @db.Uuid
+  leadCode            String     @map("lead_code") @db.VarChar(50)
+  leadName            String     @map("lead_name") @db.VarChar(150)
+  companyName         String?    @map("company_name") @db.VarChar(200)
+  phone               String     @db.VarChar(10)
+  email               String?    @db.VarChar(255)
+  leadSource          LeadSource @default(WALK_IN) @map("lead_source")
+  customLeadSource    String?    @map("custom_lead_source") @db.VarChar(100)
+  status              LeadStatus @default(NEW)
+  assignedEmployeeId  String     @map("assigned_employee_id") @db.Uuid
+  branchId            String?    @map("branch_id") @db.Uuid
+  notes               String?    @db.Text
+  convertedCustomerId String?    @map("converted_customer_id") @db.Uuid
+  convertedAt         DateTime?  @map("converted_at") @db.Timestamptz(6)
+  lostReason          String?    @map("lost_reason") @db.Text
+  createdByUserId     String     @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignedEmployee  User      @relation("LeadAssignedEmployee", fields: [tenantId, assignedEmployeeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser     User      @relation("LeadCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  branch            Branch?   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  convertedCustomer Customer? @relation("LeadToCustomer")
+
+  noteEntries    LeadNote[]
+  callLogs       CallLog[]
+  followUps      CrmFollowUp[]
+  tasks          Task[]
+  fieldVisits    FieldVisit[]
+  meetings       Meeting[]
+  calendarEvents CalendarEvent[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, leadCode])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, assignedEmployeeId])
+  @@index([tenantId, branchId])
+  @@index([tenantId, createdAt])
+  @@map("leads")
+}
+
+// ============================================================================
+// CRM — CUSTOMERS, CONTACTS & NOTES
+// ============================================================================
+
+enum CustomerStatus {
+  ACTIVE
+  INACTIVE
+}
+
+model Customer {
+  id                  String         @id @default(uuid()) @db.Uuid
+  tenantId            String         @map("tenant_id") @db.Uuid
+  customerCode        String         @map("customer_code") @db.VarChar(50)
+  businessName        String         @map("business_name") @db.VarChar(200)
+  contactPerson       String         @map("contact_person") @db.VarChar(150)
+  category            String         @default("Enterprise") @db.VarChar(80)
+  customerSource      String         @default("Walk-in") @map("customer_source") @db.VarChar(80)
+  phone               String         @db.VarChar(10)
+  email               String?        @db.VarChar(255)
+  address             String?        @db.Text
+  city                String?        @db.VarChar(120)
+  state               String?        @db.VarChar(120)
+  taxId               String?        @map("tax_id") @db.VarChar(50)
+  latitude            Decimal?       @db.Decimal(10, 7)
+  longitude           Decimal?       @db.Decimal(10, 7)
+  mapZone             Json?          @map("map_zone")
+  assignedEmployeeId  String         @map("assigned_employee_id") @db.Uuid
+  branchId            String?        @map("branch_id") @db.Uuid
+  status              CustomerStatus @default(ACTIVE)
+  tags                String[]       @default([])
+  notes               String?        @db.Text
+  convertedFromLeadId String?        @map("converted_from_lead_id") @db.Uuid
+  convertedAt         DateTime?      @map("converted_at") @db.Timestamptz(6)
+  createdByUserId     String         @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant            Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignedEmployee  User    @relation("CustomerAssignedEmployee", fields: [tenantId, assignedEmployeeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser     User    @relation("CustomerCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  branch            Branch? @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  convertedFromLead Lead?   @relation("LeadToCustomer", fields: [tenantId, convertedFromLeadId], references: [tenantId, id], onDelete: Restrict)
+
+  contacts       CustomerContact[]
+  noteEntries    CustomerNote[]
+  callLogs       CallLog[]
+  followUps      CrmFollowUp[]
+  tasks           Task[]
+  fieldVisits     FieldVisit[]
+  fieldVisitStops FieldVisitStop[]
+  meetings        Meeting[]
+  calendarEvents CalendarEvent[]
+  quotations     Quotation[]
+  salesOrders SalesOrder[]
+  invoices    Invoice[]
+  payments    Payment[]
+  creditNotes             CreditNote[]
+  returns                 Return[]
+  storeSales              StoreSale[]
+  storeCreditWallet       CustomerStoreCredit?
+  storeCreditTransactions StoreCreditTransaction[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, customerCode])
+  @@unique([tenantId, phone])
+  @@unique([tenantId, convertedFromLeadId])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, category])
+  @@index([tenantId, assignedEmployeeId])
+  @@index([tenantId, branchId])
+  @@index([tenantId, createdAt])
+  @@map("customers")
+}
+
+model CustomerContact {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  customerId  String   @map("customer_id") @db.Uuid
+  name        String   @db.VarChar(150)
+  designation String   @default("Contact") @db.VarChar(120)
+  phone       String   @db.VarChar(10)
+  email       String?  @db.VarChar(255)
+  isPrimary   Boolean  @default(false) @map("is_primary")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer Customer @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, customerId])
+  @@index([tenantId, phone])
+  @@map("customer_contacts")
+}
+
+model CustomerNote {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  customerId      String   @map("customer_id") @db.Uuid
+  title           String   @db.VarChar(150)
+  description     String   @db.Text
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer      Customer @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Cascade)
+  createdByUser User     @relation("CustomerNoteCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, customerId, createdAt])
+  @@map("customer_notes")
+}
+
+// ============================================================================
+// CRM ACTIVITIES — LEAD NOTES, CALL LOGS, FOLLOW-UPS, TASKS, ATTENDANCE, VISITS & LEAVES
+// ============================================================================
+
+enum ActivityTargetType {
+  LEAD
+  CUSTOMER
+}
+
+enum CallOutcome {
+  CONNECTED
+  NOT_CONNECTED
+  BUSY
+  NOT_REACHABLE
+  CALL_BACK_REQUIRED
+}
+
+enum FollowUpStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+}
+
+enum FollowUpSourceType {
+  CALL
+  VISIT
+  MANUAL
+  CALENDAR
+}
+
+enum TaskPriority {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum TaskReviewStatus {
+  NOT_REVIEWED
+  VERIFIED
+  FOLLOW_UP_REQUESTED
+}
+
+enum ShiftAttendanceStatus {
+  PRESENT
+  LATE_ARRIVAL
+  EARLY_CHECK_OUT
+  MISSED_CHECK_OUT
+  CHECKED_OUT
+}
+
+enum AttendanceLocationStatus {
+  VERIFIED
+  PERMISSION_DENIED
+  GPS_UNAVAILABLE
+  OFFICE_TERMINAL
+}
+
+enum AttendanceCorrectionStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum FieldVisitStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  MISSED
+}
+
+enum LeaveType {
+  CASUAL
+  SICK
+  EARNED
+  EMERGENCY
+  UNPAID
+  OTHER
+}
+
+enum LeaveDayMode {
+  FULL_DAY
+  HALF_DAY
+  FIRST_HALF
+  SECOND_HALF
+}
+
+enum LeaveRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model LeadNote {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  leadId          String   @map("lead_id") @db.Uuid
+  title           String   @db.VarChar(150)
+  description     String   @db.Text
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant        Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead          Lead   @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+  createdByUser User   @relation("LeadNoteCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, leadId, createdAt])
+  @@map("lead_notes")
+}
+
+model CallLog {
+  id               String             @id @default(uuid()) @db.Uuid
+  tenantId         String             @map("tenant_id") @db.Uuid
+  targetType       ActivityTargetType @map("target_type")
+  leadId           String?            @map("lead_id") @db.Uuid
+  customerId       String?            @map("customer_id") @db.Uuid
+  contactPerson    String             @map("contact_person") @db.VarChar(150)
+  phone            String             @db.VarChar(10)
+  employeeId       String             @map("employee_id") @db.Uuid
+  branchId         String?            @map("branch_id") @db.Uuid
+  outcome          CallOutcome
+  durationSeconds  Int                @default(0) @map("duration_seconds")
+  durationLabel    String             @default("00m 00s") @map("duration_label") @db.VarChar(30)
+  remarks          String?            @db.Text
+  callDate         DateTime           @map("call_date") @db.Date
+  calledAt         DateTime           @default(now()) @map("called_at") @db.Timestamptz(6)
+  linkedFollowUpId String?            @map("linked_follow_up_id") @db.Uuid
+  linkedTaskId     String?            @map("linked_task_id") @db.Uuid
+  createdByUserId  String             @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead           Lead?        @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict)
+  customer       Customer?    @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  employee       User         @relation("CallLogEmployee", fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser  User         @relation("CallLogCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  branch         Branch?      @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  linkedFollowUp CrmFollowUp? @relation("CallToFollowUp", fields: [tenantId, linkedFollowUpId], references: [tenantId, id], onDelete: Restrict)
+  linkedTask     Task?        @relation("CallToTask", fields: [tenantId, linkedTaskId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, targetType, callDate])
+  @@index([tenantId, leadId])
+  @@index([tenantId, customerId])
+  @@index([tenantId, employeeId, callDate])
+  @@map("call_logs")
+}
+
+model CrmFollowUp {
+  id                 String             @id @default(uuid()) @db.Uuid
+  tenantId           String             @map("tenant_id") @db.Uuid
+  targetType         ActivityTargetType @map("target_type")
+  leadId             String?            @map("lead_id") @db.Uuid
+  customerId         String?            @map("customer_id") @db.Uuid
+  assignedEmployeeId String             @map("assigned_employee_id") @db.Uuid
+  branchId           String?            @map("branch_id") @db.Uuid
+  title              String             @db.VarChar(200)
+  description        String?            @db.Text
+  dueDate            DateTime           @map("due_date") @db.Date
+  dueTime            String?            @map("due_time") @db.VarChar(10)
+  status             FollowUpStatus     @default(PENDING)
+  reminderSet        Boolean            @default(true) @map("reminder_set")
+  linkedReminderId   String?            @map("linked_reminder_id") @db.Uuid
+  sourceType         FollowUpSourceType @default(MANUAL) @map("source_type")
+  sourceId           String?            @map("source_id") @db.Uuid
+  completedAt        DateTime?          @map("completed_at") @db.Timestamptz(6)
+  completionNotes    String?            @map("completion_notes") @db.Text
+  completedByUserId  String?            @map("completed_by_user_id") @db.Uuid
+  createdByUserId    String             @map("created_by_user_id") @db.Uuid
+  createdAt          DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant           Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead             Lead?     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict)
+  customer         Customer? @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  assignedEmployee User      @relation("FollowUpAssignee", fields: [tenantId, assignedEmployeeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser    User      @relation("FollowUpCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  completedByUser  User?     @relation("FollowUpCompleter", fields: [tenantId, completedByUserId], references: [tenantId, id], onDelete: Restrict)
+  branch           Branch?   @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  linkedCalls      CallLog[] @relation("CallToFollowUp")
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, status, dueDate])
+  @@index([tenantId, assignedEmployeeId, dueDate])
+  @@index([tenantId, leadId])
+  @@index([tenantId, customerId])
+  @@map("crm_follow_ups")
+}
+
+model Task {
+  id                String           @id @default(uuid()) @db.Uuid
+  tenantId          String           @map("tenant_id") @db.Uuid
+  taskCode          String           @map("task_code") @db.VarChar(50)
+  title             String           @db.VarChar(200)
+  description       String?          @db.Text
+  priority          TaskPriority     @default(MEDIUM)
+  status            TaskStatus       @default(PENDING)
+  dueDate           DateTime         @map("due_date") @db.Date
+  dueTime           String?          @map("due_time") @db.VarChar(10)
+  expectedMinutes   Int?             @map("expected_minutes")
+  assigneeId        String           @map("assignee_id") @db.Uuid
+  teamId            String?          @map("team_id") @db.Uuid
+  branchId          String?          @map("branch_id") @db.Uuid
+  customerId        String?          @map("customer_id") @db.Uuid
+  leadId            String?          @map("lead_id") @db.Uuid
+  attachmentFileId  String?          @map("attachment_file_id") @db.Uuid
+  attachmentName    String?          @map("attachment_name") @db.VarChar(255)
+  progressNote      String?          @map("progress_note") @db.Text
+  completionRemarks String?          @map("completion_remarks") @db.Text
+  reviewStatus      TaskReviewStatus @default(NOT_REVIEWED) @map("review_status")
+  reviewedByUserId  String?          @map("reviewed_by_user_id") @db.Uuid
+  reviewedAt        DateTime?        @map("reviewed_at") @db.Timestamptz(6)
+  reminderSet       Boolean          @default(true) @map("reminder_set")
+  createdByUserId   String           @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assignee       User        @relation("TaskAssignee", fields: [tenantId, assigneeId], references: [tenantId, id], onDelete: Restrict)
+  team           Team?       @relation(fields: [tenantId, teamId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser  User        @relation("TaskCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  reviewedByUser User?       @relation("TaskReviewer", fields: [tenantId, reviewedByUserId], references: [tenantId, id], onDelete: Restrict)
+  branch         Branch?     @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  customer       Customer?   @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  lead           Lead?       @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict)
+  attachmentFile TenantFile? @relation("TaskAttachmentFile", fields: [tenantId, attachmentFileId], references: [tenantId, id], onDelete: Restrict)
+  linkedCalls    CallLog[]       @relation("CallToTask")
+  fieldVisits    FieldVisit[]    @relation("TaskToFieldVisit")
+  meetings       Meeting[]       @relation("TaskToMeeting")
+  calendarEvents CalendarEvent[] @relation("TaskToCalendarEvent")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, taskCode])
+  @@index([tenantId])
+  @@index([tenantId, assigneeId, dueDate])
+  @@index([tenantId, status, dueDate])
+  @@index([tenantId, branchId])
+  @@index([tenantId, customerId])
+  @@map("tasks")
+}
+
+model AttendanceRecord {
+  id                     String                     @id @default(uuid()) @db.Uuid
+  tenantId               String                     @map("tenant_id") @db.Uuid
+  employeeId             String                     @map("employee_id") @db.Uuid
+  branchId               String?                    @map("branch_id") @db.Uuid
+  attendanceDate         DateTime                   @map("attendance_date") @db.Date
+  checkInAt              DateTime                   @map("check_in_at") @db.Timestamptz(6)
+  checkOutAt             DateTime?                  @map("check_out_at") @db.Timestamptz(6)
+  status                 ShiftAttendanceStatus      @default(PRESENT)
+  locationStatus         AttendanceLocationStatus   @default(VERIFIED) @map("location_status")
+  checkInLat             Decimal?                   @map("check_in_lat") @db.Decimal(10, 7)
+  checkInLng             Decimal?                   @map("check_in_lng") @db.Decimal(10, 7)
+  checkOutLat            Decimal?                   @map("check_out_lat") @db.Decimal(10, 7)
+  checkOutLng            Decimal?                   @map("check_out_lng") @db.Decimal(10, 7)
+  correctionStatus       AttendanceCorrectionStatus @default(NONE) @map("correction_status")
+  correctionReason       String?                    @map("correction_reason") @db.Text
+  requestedCheckOutAt    DateTime?                  @map("requested_check_out_at") @db.Timestamptz(6)
+  correctionReviewedById String?                    @map("correction_reviewed_by_id") @db.Uuid
+  correctionReviewedAt   DateTime?                  @map("correction_reviewed_at") @db.Timestamptz(6)
+  correctionRemarks      String?                    @map("correction_remarks") @db.Text
+  createdAt              DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant               Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  employee             User    @relation("AttendanceEmployee", fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  correctionReviewedBy User?   @relation("AttendanceCorrectionReviewer", fields: [tenantId, correctionReviewedById], references: [tenantId, id], onDelete: Restrict)
+  branch               Branch? @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, employeeId, attendanceDate])
+  @@index([tenantId])
+  @@index([tenantId, attendanceDate])
+  @@index([tenantId, branchId, attendanceDate])
+  @@index([tenantId, correctionStatus])
+  @@map("attendance_records")
+}
+
+model FieldVisit {
+  id               String                   @id @default(uuid()) @db.Uuid
+  tenantId         String                   @map("tenant_id") @db.Uuid
+  visitCode        String                   @map("visit_code") @db.VarChar(50)
+  entityType       ActivityTargetType       @default(CUSTOMER) @map("entity_type")
+  customerId       String?                  @map("customer_id") @db.Uuid
+  leadId           String?                  @map("lead_id") @db.Uuid
+  employeeId       String                   @map("employee_id") @db.Uuid
+  branchId         String?                  @map("branch_id") @db.Uuid
+  purpose          String                   @db.VarChar(200)
+  instructions     String?                  @db.Text
+  plannedDate      DateTime                 @map("planned_date") @db.Date
+  plannedTime      String                   @map("planned_time") @db.VarChar(10)
+  startLocationName String?                 @map("start_location_name") @db.VarChar(200)
+  startedAt        DateTime?                @map("started_at") @db.Timestamptz(6)
+  completedAt      DateTime?                @map("completed_at") @db.Timestamptz(6)
+  startLat         Decimal?                 @map("start_lat") @db.Decimal(10, 7)
+  startLng         Decimal?                 @map("start_lng") @db.Decimal(10, 7)
+  endLat           Decimal?                 @map("end_lat") @db.Decimal(10, 7)
+  endLng           Decimal?                 @map("end_lng") @db.Decimal(10, 7)
+  locationStatus   AttendanceLocationStatus @default(GPS_UNAVAILABLE) @map("location_status")
+  status           FieldVisitStatus         @default(PLANNED)
+  outcome          String?                  @db.VarChar(150)
+  cancelReason     String?                  @map("cancel_reason") @db.Text
+  remarks          String?                  @db.Text
+  followUpRequired      Boolean                  @default(false) @map("follow_up_required")
+  nextFollowUpDate      DateTime?                @map("next_follow_up_date") @db.Date
+  mapZone               Json?                    @map("map_zone")
+  sequenceOrder         Int?                     @map("sequence_order")
+  linkedTaskId          String?                  @map("linked_task_id") @db.Uuid
+  expectedDistanceKm    Decimal?                 @map("expected_distance_km") @db.Decimal(8, 2)
+  expectedTravelMinutes Int?                     @map("expected_travel_minutes")
+  expectedTaskMinutes   Int?                     @map("expected_task_minutes")
+  actualDistanceKm      Decimal?                 @map("actual_distance_km") @db.Decimal(8, 2)
+  actualTravelMinutes   Int?                     @map("actual_travel_minutes")
+  actualTaskMinutes     Int?                     @map("actual_task_minutes")
+  delayMinutes          Int?                     @map("delay_minutes")
+  attachmentFileId      String?                  @map("attachment_file_id") @db.Uuid
+  attachmentName        String?                  @map("attachment_name") @db.VarChar(255)
+  auditHistory          Json                     @default("[]") @map("audit_history")
+  createdByUserId       String                   @map("created_by_user_id") @db.Uuid
+  createdAt             DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  customer       Customer?   @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+  lead           Lead?       @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Restrict)
+  employee       User        @relation("FieldVisitEmployee", fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  createdByUser  User        @relation("FieldVisitCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: Restrict)
+  branch         Branch?     @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+  linkedTask     Task?       @relation("TaskToFieldVisit", fields: [tenantId, linkedTaskId], references: [tenantId, id], onDelete: Restrict)
+  attachmentFile TenantFile? @relation("FieldVisitAttachmentFile", fields: [tenantId, attachmentFileId], references: [tenantId, id], onDelete: Restrict)
+  stops          FieldVisitStop[]
+  breaks         FieldVisitBreak[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, visitCode])
+  @@index([tenantId])
+  @@index([tenantId, employeeId, plannedDate])
+  @@index([tenantId, status, plannedDate])
+  @@index([tenantId, customerId])
+  @@index([tenantId, leadId])
+  @@map("field_visits")
+}
+
+enum FieldVisitStopStatus {
+  PENDING
+  IN_TRANSIT
+  ARRIVED
+  COMPLETED
+}
+
+model FieldVisitStop {
+  id            String               @id @default(uuid()) @db.Uuid
+  tenantId      String               @map("tenant_id") @db.Uuid
+  fieldVisitId  String               @map("field_visit_id") @db.Uuid
+  sequenceOrder Int                  @map("sequence_order")
+  locationName  String               @map("location_name") @db.VarChar(200)
+  taskTitle     String               @map("task_title") @db.VarChar(200)
+  customerId    String?              @map("customer_id") @db.Uuid
+  departedAt    DateTime?            @map("departed_at") @db.Timestamptz(6)
+  departureLat  Decimal?             @map("departure_lat") @db.Decimal(10, 7)
+  departureLng  Decimal?             @map("departure_lng") @db.Decimal(10, 7)
+  arrivedAt     DateTime?            @map("arrived_at") @db.Timestamptz(6)
+  arrivalLat    Decimal?             @map("arrival_lat") @db.Decimal(10, 7)
+  arrivalLng    Decimal?             @map("arrival_lng") @db.Decimal(10, 7)
+  completedAt   DateTime?            @map("completed_at") @db.Timestamptz(6)
+  completionLat Decimal?             @map("completion_lat") @db.Decimal(10, 7)
+  completionLng Decimal?             @map("completion_lng") @db.Decimal(10, 7)
+  distanceKm    Decimal?             @map("distance_km") @db.Decimal(8, 2)
+  travelMinutes Int?                 @map("travel_minutes")
+  onSiteMinutes Int?                 @map("on_site_minutes")
+  outcome       String?              @db.VarChar(150)
+  remarks       String?              @db.Text
+  status        FieldVisitStopStatus @default(PENDING)
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  fieldVisit FieldVisit @relation(fields: [tenantId, fieldVisitId], references: [tenantId, id], onDelete: Cascade)
+  customer   Customer?  @relation(fields: [tenantId, customerId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, fieldVisitId, sequenceOrder])
+  @@index([tenantId])
+  @@index([tenantId, fieldVisitId])
+  @@index([tenantId, customerId])
+  @@map("field_visit_stops")
+}
+
+model FieldVisitBreak {
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  fieldVisitId    String    @map("field_visit_id") @db.Uuid
+  label           String    @db.VarChar(120)
+  startedAt       DateTime  @default(now()) @map("started_at") @db.Timestamptz(6)
+  endedAt         DateTime? @map("ended_at") @db.Timestamptz(6)
+  durationMinutes Int?      @map("duration_minutes")
+  lat             Decimal?  @db.Decimal(10, 7)
+  lng             Decimal?  @db.Decimal(10, 7)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  fieldVisit FieldVisit @relation(fields: [tenantId, fieldVisitId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, fieldVisitId])
+  @@map("field_visit_breaks")
+}
+
+model LeaveRequest {
+  id               String             @id @default(uuid()) @db.Uuid
+  tenantId         String             @map("tenant_id") @db.Uuid
+  leaveCode        String             @map("leave_code") @db.VarChar(50)
+  employeeId       String             @map("employee_id") @db.Uuid
+  branchId         String?            @map("branch_id") @db.Uuid
+  leaveType        LeaveType          @map("leave_type")
+  customLeaveType  String?            @map("custom_leave_type") @db.VarChar(80)
+  dayMode          LeaveDayMode       @default(FULL_DAY) @map("day_mode")
+  fromDate         DateTime           @map("from_date") @db.Date
+  toDate           DateTime           @map("to_date") @db.Date
+  daysCount        Decimal            @map("days_count") @db.Decimal(5, 1)
+  reason           String             @db.Text
+  handoverNote     String?            @map("handover_note") @db.Text
+  status           LeaveRequestStatus @default(PENDING)
+  reviewedByUserId String?            @map("reviewed_by_user_id") @db.Uuid
+  reviewedAt       DateTime?          @map("reviewed_at") @db.Timestamptz(6)
+  reviewRemarks    String?            @map("review_remarks") @db.Text
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant         Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  employee       User    @relation("LeaveEmployee", fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Restrict)
+  reviewedByUser User?   @relation("LeaveReviewer", fields: [tenantId, reviewedByUserId], references: [tenantId, id], onDelete: Restrict)
+  branch         Branch? @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, leaveCode])
+  @@index([tenantId])
+  @@index([tenantId, employeeId, fromDate, toDate])
+  @@index([tenantId, status])
+  @@index([tenantId, branchId])
+  @@map("leave_requests")
+}
+
+model LeaveBalance {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  employeeId  String   @map("employee_id") @db.Uuid
+  year        Int
+  casualTotal Decimal  @default(12.0) @map("casual_total") @db.Decimal(5, 1)
+  sickTotal   Decimal  @default(8.0) @map("sick_total") @db.Decimal(5, 1)
+  earnedTotal Decimal  @default(15.0) @map("earned_total") @db.Decimal(5, 1)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  employee User   @relation(fields: [tenantId, employeeId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, employeeId, year])
+  @@index([tenantId])
+  @@map("leave_balances")
+}
+
+// ============================================================================
+// NOTIFICATIONS & ALERT PREFERENCES
+// ============================================================================
+
+model Notification {
+  id                String               @id @default(uuid()) @db.Uuid
+  tenantId          String               @map("tenant_id") @db.Uuid
+  userId            String               @map("user_id") @db.Uuid
+  title             String               @db.VarChar(200)
+  message           String               @db.Text
+  category          NotificationCategory @default(SYSTEM)
+  isRead            Boolean              @default(false) @map("is_read")
+  readAt            DateTime?            @map("read_at") @db.Timestamptz(6)
+  targetRoute       String?              @map("target_route") @db.VarChar(200)
+  requiredModule    String?              @map("required_module") @db.VarChar(60)
+  relatedEntityType String?              @map("related_entity_type") @db.VarChar(60)
+  relatedEntityId   String?              @map("related_entity_id") @db.Uuid
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, id])
+  @@index([tenantId])
+  @@index([tenantId, userId, isRead, createdAt])
+  @@index([tenantId, category])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  userId           String   @map("user_id") @db.Uuid
+  taskAssignments  Boolean  @default(true) @map("task_assignments")
+  overdueAlerts    Boolean  @default(true) @map("overdue_alerts")
+  meetingReminders Boolean  @default(true) @map("meeting_reminders")
+  approvals        Boolean  @default(true)
+  lowStock         Boolean  @default(true) @map("low_stock")
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([tenantId])
+  @@map("notification_preferences")
+}
