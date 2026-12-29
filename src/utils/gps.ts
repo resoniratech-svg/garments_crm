@@ -1,4 +1,4 @@
-import { RoleCategory } from '@/types/erp';
+import { GpsCaptureStatus, RoleCategory } from '@/types/erp';
 
 export interface GeoCoordinates {
   lat: number;
@@ -7,6 +7,10 @@ export interface GeoCoordinates {
 
 export interface GpsCaptureResult {
   coordinates?: GeoCoordinates;
+  accuracyMeters?: number;
+  capturedAtIso: string;
+  captureStatus: GpsCaptureStatus;
+  capturedAddress?: string;
   permissionDenied: boolean;
   unavailable: boolean;
 }
@@ -56,54 +60,168 @@ export function diffMinutesHHMM(start?: string, end?: string): number {
   return Math.max(0, eh * 60 + em - (sh * 60 + sm));
 }
 
+export async function reverseGeocodeCoords(
+  lat: number,
+  lng: number,
+  timeoutMs = 3000
+): Promise<string | undefined> {
+  if (typeof fetch === 'undefined') return undefined;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}&zoom=17&addressdetails=1`,
+      {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      }
+    );
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as {
+      display_name?: string;
+      address?: {
+        road?: string;
+        suburb?: string;
+        neighbourhood?: string;
+        city?: string;
+        town?: string;
+        village?: string;
+        state?: string;
+      };
+    };
+    const a = data.address;
+    if (a) {
+      const shortParts = [
+        a.road || a.neighbourhood || a.suburb,
+        a.city || a.town || a.village,
+        a.state,
+      ].filter(Boolean);
+      if (shortParts.length > 0) return shortParts.join(', ');
+    }
+    return data.display_name ? data.display_name.split(',').slice(0, 3).join(',').trim() : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 /**
- * Captures current browser GPS coordinates with a short timeout.
- * Distinguishes real GPS verification from permission denied or unavailable hardware/browser GPS.
+ * Captures fresh browser GPS coordinates (maximumAge: 0) using watchPosition to wait
+ * for a tight GPS lock, then optionally resolves a short reverse-geocoded place name.
  */
-export function captureBrowserGps(timeoutMs = 4000): Promise<GpsCaptureResult> {
+export function captureBrowserGps(
+  timeoutMs = 7000,
+  resolveAddress = true
+): Promise<GpsCaptureResult> {
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
     return Promise.resolve({
       coordinates: undefined,
+      accuracyMeters: undefined,
+      capturedAtIso: new Date().toISOString(),
+      captureStatus: 'GPS Unavailable',
+      capturedAddress: undefined,
       permissionDenied: false,
       unavailable: true,
     });
   }
-  const toResult = (pos: GeolocationPosition): GpsCaptureResult => ({
-    coordinates: {
-      lat: Number(pos.coords.latitude.toFixed(5)),
-      lng: Number(pos.coords.longitude.toFixed(5)),
-    },
-    permissionDenied: false,
-    unavailable: false,
-  });
+
+  const toResult = async (pos: GeolocationPosition): Promise<GpsCaptureResult> => {
+    const accuracyMeters = Number.isFinite(pos.coords.accuracy)
+      ? Math.round(pos.coords.accuracy)
+      : undefined;
+    const captureStatus: GpsCaptureStatus =
+      accuracyMeters !== undefined && accuracyMeters > 50 ? 'Low Accuracy' : 'Verified';
+    const coordinates: GeoCoordinates = {
+      lat: Number(pos.coords.latitude.toFixed(6)),
+      lng: Number(pos.coords.longitude.toFixed(6)),
+    };
+    const capturedAddress = resolveAddress
+      ? await reverseGeocodeCoords(coordinates.lat, coordinates.lng)
+      : undefined;
+    return {
+      coordinates,
+      accuracyMeters,
+      capturedAtIso: new Date(pos.timestamp || Date.now()).toISOString(),
+      captureStatus,
+      capturedAddress,
+      permissionDenied: false,
+      unavailable: false,
+    };
+  };
 
   return new Promise((resolve) => {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve(toResult(pos)),
+    let settled = false;
+    let bestPos: GeolocationPosition | null = null;
+    let watchId: number | null = null;
+    let timerId: number | null = null;
+
+    const cleanup = () => {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+
+    const finishWithPosition = (pos: GeolocationPosition) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void toResult(pos).then(resolve);
+    };
+
+    const finishUnavailable = (denied: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({
+        coordinates: undefined,
+        accuracyMeters: undefined,
+        capturedAtIso: new Date().toISOString(),
+        captureStatus: denied ? 'Permission Denied' : 'GPS Unavailable',
+        capturedAddress: undefined,
+        permissionDenied: denied,
+        unavailable: !denied,
+      });
+    };
+
+    timerId = window.setTimeout(() => {
+      if (settled) return;
+      if (bestPos) {
+        finishWithPosition(bestPos);
+        return;
+      }
+      cleanup();
+      navigator.geolocation.getCurrentPosition(
+        (pos) => finishWithPosition(pos),
+        (fallbackErr) => finishUnavailable(fallbackErr.code === fallbackErr.PERMISSION_DENIED),
+        { enableHighAccuracy: false, timeout: 4000, maximumAge: 0 }
+      );
+    }, timeoutMs);
+
+    watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (
+          !bestPos ||
+          (Number.isFinite(pos.coords.accuracy) &&
+            pos.coords.accuracy < (bestPos.coords.accuracy || Infinity))
+        ) {
+          bestPos = pos;
+        }
+        if (Number.isFinite(pos.coords.accuracy) && pos.coords.accuracy <= 30) {
+          finishWithPosition(pos);
+        }
+      },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
-          resolve({
-            coordinates: undefined,
-            permissionDenied: true,
-            unavailable: false,
-          });
-          return;
+          finishUnavailable(true);
         }
-        // Fallback to network/Wi-Fi location when high-accuracy GPS times out on desktop/indoor
-        navigator.geolocation.getCurrentPosition(
-          (pos) => resolve(toResult(pos)),
-          (fallbackErr) => {
-            const denied = fallbackErr.code === fallbackErr.PERMISSION_DENIED;
-            resolve({
-              coordinates: undefined,
-              permissionDenied: denied,
-              unavailable: !denied,
-            });
-          },
-          { enableHighAccuracy: false, timeout: 5000, maximumAge: 300000 }
-        );
       },
-      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 120000 }
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 }
     );
   });
 }

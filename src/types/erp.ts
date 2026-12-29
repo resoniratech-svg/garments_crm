@@ -634,6 +634,7 @@ export interface CrmActivityRecord {
   linkedFollowUpId?: string;
   linkedTaskId?: string;
   linkedVisitId?: string;
+  linkedStopId?: string;
   linkedMeetingId?: string;
 }
 
@@ -654,14 +655,91 @@ export interface AttendanceRecord {
   checkInTime: string;
   checkOutTime?: string;
   status: AttendanceStatus;
-  locationStatus: 'Verified' | 'Permission Denied' | 'GPS Unavailable' | 'Office Terminal';
+  locationStatus: 'Verified' | 'Low Accuracy' | 'Permission Denied' | 'GPS Unavailable' | 'Office Terminal';
   coordinates?: { lat: number; lng: number };
+  accuracyMeters?: number;
+  capturedAddress?: string;
   checkOutCoordinates?: { lat: number; lng: number };
+  checkOutAccuracyMeters?: number;
+  checkOutCapturedAddress?: string;
   correctionRequested?: {
     reason: string;
     requestedCheckOut: string;
     approvalStatus: 'Pending' | 'Approved' | 'Rejected';
   };
+}
+
+export type JourneyStatus =
+  | 'Planned'
+  | 'Started'
+  | 'In Progress'
+  | 'Completed'
+  | 'Cancelled'
+  | 'Missed';
+
+export type StopDestinationType =
+  | 'Customer'
+  | 'Lead'
+  | 'Supplier'
+  | 'Other Business Location';
+
+export type StopExecutionStatus =
+  | 'Planned'
+  | 'Travel Started'
+  | 'Arrived'
+  | 'Meeting Started'
+  | 'Meeting Completed'
+  | 'Unable to Complete'
+  | 'Skipped'
+  | 'Cancelled'
+  | 'Rescheduled'
+  // Legacy transitional statuses normalized on load
+  | 'Pending'
+  | 'In Transit'
+  | 'Completed';
+
+export type GpsCaptureStatus =
+  | 'Verified'
+  | 'Low Accuracy'
+  | 'Permission Denied'
+  | 'GPS Unavailable';
+
+export interface GeoPoint {
+  lat: number;
+  lng: number;
+  accuracyMeters?: number;
+  capturedAtIso?: string;
+  captureStatus?: GpsCaptureStatus;
+  capturedAddress?: string;
+}
+
+export interface JourneyEventLog {
+  id: string;
+  idempotencyKey: string;
+  tenantId: string;
+  journeyId: string;
+  stopId?: string;
+  employeeId: string;
+  eventType:
+    | 'journey_planned'
+    | 'journey_started'
+    | 'journey_completed'
+    | 'journey_cancelled'
+    | 'stop_reordered'
+    | 'stop_rescheduled'
+    | 'travel_started'
+    | 'stop_arrived'
+    | 'meeting_started'
+    | 'meeting_completed'
+    | 'stop_exception'
+    | 'break_started'
+    | 'break_ended';
+  occurredAtIso: string;
+  occurredTimeLocal: string;
+  actorName: string;
+  gps?: GeoPoint;
+  gpsStatus: GpsCaptureStatus | 'Not Required';
+  details?: string;
 }
 
 export interface FieldVisitAuditEntry {
@@ -673,36 +751,80 @@ export interface FieldVisitAuditEntry {
 
 export interface FieldVisitStop {
   id: string;
+  journeyId?: string;
+  tenantId?: string;
   sequence: number;
+  destinationType?: StopDestinationType;
   locationName: string;
+  destinationName?: string;
+  address?: string;
+  alternateAddressUsed?: boolean;
+  contactPerson?: string;
+  phone?: string;
+  purpose?: string;
+  plannedDate?: string;
+  plannedArrivalTime?: string;
+  estimatedMeetingMinutes?: number;
+  instructions?: string;
   taskTitle?: string;
   customerId?: string;
+  leadId?: string;
   customerName?: string;
   departedAt?: string;
+  departedAtIso?: string;
   departureCoordinates?: { lat: number; lng: number };
+  departureGps?: GeoPoint;
+  departureGpsStatus?: GpsCaptureStatus;
   arrivedAt?: string;
+  arrivedAtIso?: string;
   arrivalCoordinates?: { lat: number; lng: number };
+  arrivalGps?: GeoPoint;
+  arrivalGpsStatus?: GpsCaptureStatus;
+  meetingStartedAt?: string;
+  meetingStartedAtIso?: string;
+  meetingEndedAt?: string;
+  meetingEndedAtIso?: string;
   completedAt?: string;
   completionCoordinates?: { lat: number; lng: number };
+  meetingCompletionGps?: GeoPoint;
+  meetingCompletionGpsStatus?: GpsCaptureStatus;
   distanceKm?: number;
   travelMinutes?: number;
+  meetingMinutes?: number;
   onSiteMinutes?: number;
+  isDelayed?: boolean;
+  delayMinutes?: number;
+  delayReason?: string;
+  exceptionReason?: string;
   outcome?: string;
+  outcomeRemarks?: string;
   remarks?: string;
-  status: 'Pending' | 'In Transit' | 'Arrived' | 'Completed';
+  followUpRequired?: boolean;
+  nextFollowUpDate?: string;
+  reorderHistory?: Array<{ at: string; by: string; fromSeq: number; toSeq: number }>;
+  rescheduleHistory?: Array<{ at: string; by: string; from: string; to: string; reason?: string }>;
+  status: StopExecutionStatus;
 }
 
 export interface FieldVisitBreak {
   id: string;
+  journeyId?: string;
   label: string;
+  reason?: string;
   startedAt: string;
+  startedAtIso?: string;
   endedAt?: string;
+  endedAtIso?: string;
   durationMinutes?: number;
   coordinates?: { lat: number; lng: number };
+  startGps?: GeoPoint;
+  endGps?: GeoPoint;
 }
 
 export interface FieldVisitRecord {
   id: string;
+  tenantId?: string;
+  recordKind?: 'journey' | 'single_visit';
   entityType?: 'customer' | 'lead';
   customerId: string;
   leadId?: string;
@@ -716,23 +838,33 @@ export interface FieldVisitRecord {
   instructions?: string;
   plannedDate: string;
   plannedTime: string;
+  plannedDepartureTime?: string;
   startLocationName?: string;
   stops?: FieldVisitStop[];
   breaks?: FieldVisitBreak[];
   startedAt?: string;
+  startedAtIso?: string;
   startCoordinates?: { lat: number; lng: number };
+  startGps?: GeoPoint;
+  startGpsStatus?: GpsCaptureStatus;
   actualTime?: string;
+  completedAt?: string;
+  completedAtIso?: string;
+  endGps?: GeoPoint;
+  endGpsStatus?: GpsCaptureStatus;
   outcome?: string;
   cancelReason?: string;
   remarks: string;
-  status: 'Planned' | 'In Progress' | 'Completed' | 'Cancelled' | 'Missed';
+  status: JourneyStatus;
   mapZone: { x: number; y: number; label: string };
   coordinates?: { lat: number; lng: number };
-  locationStatus?: 'Verified' | 'Permission Denied' | 'GPS Unavailable';
+  locationStatus?: GpsCaptureStatus;
   followUpRequired?: boolean;
   nextFollowUpDate?: string;
   attachmentName?: string;
   auditHistory?: FieldVisitAuditEntry[];
+  eventLogs?: JourneyEventLog[];
+  processedEventKeys?: string[];
 }
 
 export type TaskStatus = 'Pending' | 'In Progress' | 'Completed' | 'Overdue';
@@ -955,6 +1087,43 @@ export interface StockBalanceRecord {
   reorderLevel: number;
   costPrice: number; // Strictly gated by canSeeSensitive('costPrice')
   lastUpdated: string;
+}
+
+export type ReorderFulfillmentType = 'Supplier Purchase' | 'Warehouse Transfer';
+
+export type ReorderRequestStatus =
+  | 'Requested'
+  | 'Ordered'
+  | 'In Transit'
+  | 'Received'
+  | 'Cancelled';
+
+export interface ReorderRequestRecord {
+  id: string;
+  reorderNumber: string;
+  tenantId: string;
+  balanceId: string;
+  productId: string;
+  variantId: string;
+  sku: string;
+  productName: string;
+  targetWarehouseId: string;
+  targetWarehouseName: string;
+  fulfillmentType: ReorderFulfillmentType;
+  sourceWarehouseId?: string;
+  sourceWarehouseName?: string;
+  supplierName?: string;
+  currentAvailable: number;
+  reorderLevel: number;
+  requestedQty: number;
+  receivedQty: number;
+  estimatedUnitCost: number;
+  status: ReorderRequestStatus;
+  requestedBy: string;
+  requestedAt: string;
+  receivedAt?: string;
+  linkedTransferId?: string;
+  notes?: string;
 }
 
 export type StockMovementType =

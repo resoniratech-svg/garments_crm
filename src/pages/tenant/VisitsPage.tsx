@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  ArrowDown,
+  ArrowUp,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Coffee,
   Download,
@@ -24,9 +28,26 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { FieldVisitAuditEntry, FieldVisitBreak, FieldVisitRecord, FieldVisitStop, RoleCategory } from '@/types/erp';
+import {
+  FieldVisitAuditEntry,
+  FieldVisitBreak,
+  FieldVisitRecord,
+  FieldVisitStop,
+  GeoPoint,
+  GpsCaptureStatus,
+  JourneyEventLog,
+  RoleCategory,
+  StopDestinationType,
+  StopExecutionStatus,
+} from '@/types/erp';
 import { filterByDataScope } from '@/services/permissions';
 import { CRM_TODAY_DATE, INITIAL_VISITS } from '@/data/crmOpsData';
+import {
+  calculateDelayMinutes,
+  getTenantCurrentTimeHHMM,
+  getTenantTodayDate,
+  parseHHMMToMinutes,
+} from '@/utils/date';
 import {
   calculateDistanceKm,
   captureBrowserGps,
@@ -62,6 +83,30 @@ const VISIT_PURPOSE_OPTIONS = [
   'Other',
 ] as const;
 
+const MEETING_OUTCOME_OPTIONS = [
+  'Order Booked',
+  'Payment Collected',
+  'Follow-up Required',
+  'Product Demonstrated',
+  'Customer Unavailable',
+  'Meeting Rescheduled',
+  'No Business / Not Interested',
+  'Other',
+] as const;
+
+const RESOLVED_STOP_STATUSES: StopExecutionStatus[] = [
+  'Meeting Completed',
+  'Completed',
+  'Skipped',
+  'Unable to Complete',
+  'Cancelled',
+  'Rescheduled',
+];
+
+function isStopResolved(status: StopExecutionStatus): boolean {
+  return RESOLVED_STOP_STATUSES.includes(status);
+}
+
 const SALES_ELIGIBLE_ROLES: RoleCategory[] = [
   'field_sales_executive',
   'field_sales_manager',
@@ -70,8 +115,8 @@ const SALES_ELIGIBLE_ROLES: RoleCategory[] = [
   'store_manager',
 ];
 
-function getEffectiveStatus(v: FieldVisitRecord): FieldVisitRecord['status'] {
-  if (v.status === 'Planned' && v.plannedDate < CRM_TODAY_DATE) {
+function getEffectiveStatus(v: FieldVisitRecord, todayIso = CRM_TODAY_DATE): FieldVisitRecord['status'] {
+  if (v.status === 'Planned' && v.plannedDate < todayIso) {
     return 'Missed';
   }
   return v.status;
@@ -80,9 +125,52 @@ function getEffectiveStatus(v: FieldVisitRecord): FieldVisitRecord['status'] {
 function statusPillTone(st: FieldVisitRecord['status']) {
   if (st === 'Completed') return 'success';
   if (st === 'Cancelled' || st === 'Missed') return 'danger';
-  if (st === 'In Progress') return 'warning';
+  if (st === 'In Progress' || st === 'Started') return 'warning';
   return 'info';
 }
+
+const STOP_DESTINATION_TYPES: StopDestinationType[] = [
+  'Customer',
+  'Lead',
+  'Supplier',
+  'Other Business Location',
+];
+
+interface StopDraft {
+  id: string;
+  destinationType: StopDestinationType;
+  customerId: string;
+  leadId: string;
+  destinationName: string;
+  address: string;
+  alternateAddressUsed: boolean;
+  contactPerson: string;
+  phone: string;
+  purposeCategory: string;
+  customPurpose: string;
+  plannedArrivalTime: string;
+  estimatedMeetingMinutes: number;
+  instructions: string;
+  remarks: string;
+}
+
+const makeEmptyStopDraft = (idx = 0): StopDraft => ({
+  id: `stop-${Date.now().toString(36)}-${idx + 1}`,
+  destinationType: 'Customer',
+  customerId: '',
+  leadId: '',
+  destinationName: '',
+  address: '',
+  alternateAddressUsed: false,
+  contactPerson: '',
+  phone: '',
+  purposeCategory: 'Product Demonstration',
+  customPurpose: '',
+  plannedArrivalTime: idx === 0 ? '10:00' : idx === 1 ? '12:00' : '15:00',
+  estimatedMeetingMinutes: 30,
+  instructions: '',
+  remarks: '',
+});
 
 export const VisitsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -92,6 +180,7 @@ export const VisitsPage: React.FC = () => {
   const allAttendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
   const checkInAttendance = useAppStore((s) => s.checkInAttendance);
   const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
+  const leads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const upsertFieldVisit = useAppStore((s) => s.upsertFieldVisit);
   const addFollowUpActivity = useAppStore((s) => s.addFollowUpActivity);
@@ -199,43 +288,64 @@ export const VisitsPage: React.FC = () => {
   }, [assignableEmployees, user]);
 
   const [newForm, setNewForm] = useState({
-    customerId: customers[0]?.id ?? '',
     employeeId: user?.id ?? '',
-    purposeCategory: 'Product Demonstration' as string,
-    customPurpose: '',
-    instructions: '',
-    plannedDate: CRM_TODAY_DATE,
-    plannedTime: '14:30',
-    remarks: '',
+    plannedDate: getTenantTodayDate(tenant?.timezone),
+    plannedDepartureTime: '09:30',
     startLocationName: '',
-    stopInputs: [] as Array<{ locationName: string; taskTitle: string }>,
+    remarks: '',
+    stops: [makeEmptyStopDraft(0)] as StopDraft[],
   });
+  const [expandedJourneyIds, setExpandedJourneyIds] = useState<string[]>([]);
+  const [toggledStopIds, setToggledStopIds] = useState<string[]>([]);
+  useEffect(() => {
+    setToggledStopIds([]);
+  }, [viewVisit?.id]);
   const [completingStop, setCompletingStop] = useState<{
     visit: FieldVisitRecord;
     stop: FieldVisitStop;
   } | null>(null);
-  const [stopOutcome, setStopOutcome] = useState('Task Completed');
+  const [stopOutcome, setStopOutcome] = useState<string>('Order Booked');
   const [stopRemarks, setStopRemarks] = useState('');
+  const [stopFollowUpRequired, setStopFollowUpRequired] = useState(false);
+  const [stopNextFollowUpDate, setStopNextFollowUpDate] = useState(getTenantTodayDate(tenant?.timezone));
+  const [exceptionStopTarget, setExceptionStopTarget] = useState<{
+    visit: FieldVisitRecord;
+    stop: FieldVisitStop;
+  } | null>(null);
+  const [exceptionStopStatus, setExceptionStopStatus] = useState<'Skipped' | 'Unable to Complete'>('Unable to Complete');
+  const [exceptionStopReason, setExceptionStopReason] = useState('');
   const [breakLabel, setBreakLabel] = useState<'Lunch Break' | 'Tea / Short Break'>('Lunch Break');
+  const [breakReason, setBreakReason] = useState('');
+
+  const todayTenantIso = getTenantTodayDate(tenant?.timezone);
 
   const filteredVisits = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return scopedVisits.filter((v) => {
-      const effStatus = getEffectiveStatus(v);
+      const effStatus = getEffectiveStatus(v, todayTenantIso);
       if (branchFilter !== 'all' && v.branchId !== branchFilter) return false;
       if (dateFilter && v.plannedDate !== dateFilter) return false;
       if (statusFilter !== 'all' && effStatus !== statusFilter) return false;
       if (q) {
+        const stopMatch = (v.stops ?? []).some(
+          (st) =>
+            (st.destinationName ?? st.locationName ?? '').toLowerCase().includes(q) ||
+            (st.address ?? '').toLowerCase().includes(q) ||
+            (st.purpose ?? '').toLowerCase().includes(q) ||
+            (st.outcome ?? '').toLowerCase().includes(q)
+        );
         const match =
           v.customerName.toLowerCase().includes(q) ||
           v.employeeName.toLowerCase().includes(q) ||
           v.purpose.toLowerCase().includes(q) ||
-          v.mapZone.label.toLowerCase().includes(q);
+          (v.startLocationName ?? '').toLowerCase().includes(q) ||
+          v.mapZone.label.toLowerCase().includes(q) ||
+          stopMatch;
         if (!match) return false;
       }
       return true;
     });
-  }, [scopedVisits, branchFilter, dateFilter, statusFilter, searchQuery]);
+  }, [scopedVisits, branchFilter, dateFilter, statusFilter, searchQuery, todayTenantIso]);
 
   const customerOptions = useMemo(
     () =>
@@ -245,6 +355,16 @@ export const VisitsPage: React.FC = () => {
         sublabel: [c.city, c.address].filter(Boolean).join(' • '),
       })),
     [permittedCustomers]
+  );
+
+  const leadOptions = useMemo(
+    () =>
+      leads.map((l) => ({
+        value: l.id,
+        label: l.companyName ? `${l.leadName} (${l.companyName})` : l.leadName,
+        sublabel: l.mobileNumber,
+      })),
+    [leads]
   );
 
   const assignableRepOptions = useMemo(
@@ -295,13 +415,10 @@ export const VisitsPage: React.FC = () => {
 
   const canReassignVisit = can('visits', 'edit') && showManagerTerritoryView && assignableEmployees.length > 1;
 
-  const currentTimeHHMM = () => {
-    const now = new Date();
-    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  };
+  const currentTimeHHMM = () => getTenantCurrentTimeHHMM(tenant.timezone);
 
   const makeAuditEntry = (action: string, details?: string): FieldVisitAuditEntry => ({
-    at: `${CRM_TODAY_DATE} ${currentTimeHHMM()}`,
+    at: `${todayTenantIso} ${currentTimeHHMM()}`,
     by: user.name,
     action,
     details,
@@ -311,40 +428,77 @@ export const VisitsPage: React.FC = () => {
     v.coordinates ??
     INITIAL_VISITS[activeTenantId]?.find((seed) => seed.id === v.id)?.coordinates;
 
-  const selectedCustomerObj = customers.find((c) => c.id === newForm.customerId);
-
   const openPlanDrawer = (existing?: FieldVisitRecord) => {
     if (existing) {
-      const matchedCat = VISIT_PURPOSE_OPTIONS.find((p) => p === existing.purpose);
+      const existingStops: StopDraft[] =
+        existing.stops && existing.stops.length > 0
+          ? existing.stops.map((st) => {
+              const stPurpose = st.purpose ?? st.taskTitle ?? existing.purpose;
+              const matchedCat = VISIT_PURPOSE_OPTIONS.find((p) => p === stPurpose);
+              return {
+                id: st.id,
+                destinationType: st.destinationType ?? (existing.entityType === 'lead' ? 'Lead' : 'Customer'),
+                customerId: st.customerId ?? existing.customerId ?? '',
+                leadId: st.leadId ?? existing.leadId ?? '',
+                destinationName: st.destinationName ?? st.customerName ?? st.locationName ?? existing.customerName,
+                address: st.address ?? st.locationName ?? existing.customerAddress ?? '',
+                alternateAddressUsed: Boolean(st.alternateAddressUsed),
+                contactPerson: st.contactPerson ?? '',
+                phone: st.phone ?? existing.customerPhone ?? '',
+                purposeCategory: matchedCat ?? 'Other',
+                customPurpose: matchedCat ? '' : stPurpose,
+                plannedArrivalTime: st.plannedArrivalTime ?? existing.plannedTime ?? '10:00',
+                estimatedMeetingMinutes: st.estimatedMeetingMinutes ?? 30,
+                instructions: st.instructions ?? '',
+                remarks: st.remarks ?? '',
+              };
+            })
+          : [
+              {
+                id: `stop-${Date.now().toString(36)}-1`,
+                destinationType: existing.entityType === 'lead' ? 'Lead' : 'Customer',
+                customerId: existing.customerId ?? '',
+                leadId: existing.leadId ?? '',
+                destinationName: existing.customerName,
+                address: existing.customerAddress ?? existing.mapZone.label,
+                alternateAddressUsed: false,
+                contactPerson: '',
+                phone: existing.customerPhone ?? '',
+                purposeCategory: VISIT_PURPOSE_OPTIONS.find((p) => p === existing.purpose) ?? 'Other',
+                customPurpose: VISIT_PURPOSE_OPTIONS.some((p) => p === existing.purpose) ? '' : existing.purpose,
+                plannedArrivalTime: existing.plannedTime || '10:00',
+                estimatedMeetingMinutes: 30,
+                instructions: existing.instructions ?? '',
+                remarks: '',
+              },
+            ];
       setEditingVisit(existing);
       setNewForm({
-        customerId: existing.customerId || (permittedCustomers[0]?.id ?? ''),
         employeeId: existing.employeeId,
-        purposeCategory: matchedCat ?? 'Other',
-        customPurpose: matchedCat ? '' : existing.purpose,
-        instructions: existing.instructions ?? '',
         plannedDate: existing.plannedDate,
-        plannedTime: existing.plannedTime,
-        remarks: existing.remarks,
+        plannedDepartureTime: existing.plannedDepartureTime ?? existing.plannedTime ?? '09:30',
         startLocationName: existing.startLocationName ?? '',
-        stopInputs: (existing.stops ?? []).map((s) => ({
-          locationName: s.locationName,
-          taskTitle: s.taskTitle ?? '',
-        })),
+        remarks: existing.remarks ?? '',
+        stops: existingStops,
       });
     } else {
       setEditingVisit(null);
+      const firstCust = permittedCustomers[0];
+      const firstStop: StopDraft = {
+        ...makeEmptyStopDraft(0),
+        customerId: firstCust?.id ?? '',
+        destinationName: firstCust?.businessName ?? '',
+        address: [firstCust?.address, firstCust?.city].filter(Boolean).join(', '),
+        contactPerson: firstCust?.contactPerson ?? '',
+        phone: firstCust?.phone ?? '',
+      };
       setNewForm({
-        customerId: permittedCustomers[0]?.id ?? '',
         employeeId: defaultRepId,
-        purposeCategory: 'Product Demonstration',
-        customPurpose: '',
-        instructions: '',
-        plannedDate: CRM_TODAY_DATE,
-        plannedTime: '14:30',
+        plannedDate: todayTenantIso,
+        plannedDepartureTime: '09:30',
+        startLocationName: tenant.branches[0]?.city ?? tenant.branches[0]?.name ?? '',
         remarks: '',
-        startLocationName: '',
-        stopInputs: [],
+        stops: [firstStop],
       });
     }
     setDrawerOpen(true);
@@ -362,157 +516,331 @@ export const VisitsPage: React.FC = () => {
 
   const handleCreateOrUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const resolvedPurpose =
-      newForm.purposeCategory === 'Other'
-        ? newForm.customPurpose.trim()
-        : newForm.purposeCategory;
-    if (!resolvedPurpose) return;
     if (!editingVisit && visitActionsGated) return;
+    if (newForm.stops.length === 0) {
+      addToast({ title: 'Add at least one stop to plan the journey', tone: 'error' });
+      return;
+    }
 
-    setSavingGps(true);
-    try {
-      const cust = customers.find((c) => c.id === newForm.customerId);
-      const emp =
-        assignableEmployees.find((x) => x.id === newForm.employeeId) ??
-        employees.find((x) => x.id === newForm.employeeId) ??
-        user;
+    const emp =
+      assignableEmployees.find((x) => x.id === newForm.employeeId) ??
+      employees.find((x) => x.id === newForm.employeeId) ??
+      user;
 
-      const cleanedStops: FieldVisitStop[] = newForm.stopInputs
-        .map((s) => ({
-          locationName: s.locationName.trim(),
-          taskTitle: s.taskTitle.trim(),
-        }))
-        .filter((s) => Boolean(s.locationName))
-        .map((s, idx) => ({
-          id: `stop-${Date.now().toString(36)}-${idx + 1}`,
+    const visitId = editingVisit?.id ?? `${activeTenantId}-vis-${Date.now().toString(36)}`;
+    const builtStops: FieldVisitStop[] = newForm.stops
+      .filter((s) => s.destinationName.trim() || s.address.trim())
+      .map((s, idx) => {
+        const stopPurpose =
+          s.purposeCategory === 'Other' ? s.customPurpose.trim() || 'Field Visit' : s.purposeCategory;
+        const existingStop = editingVisit?.stops?.find((es) => es.id === s.id);
+        return {
+          ...(existingStop ?? {}),
+          id: s.id,
+          journeyId: visitId,
+          tenantId: activeTenantId,
           sequence: idx + 1,
-          locationName: s.locationName,
-          taskTitle: s.taskTitle || undefined,
-          status: 'Pending',
-        }));
-
-      if (editingVisit) {
-        const updated: FieldVisitRecord = {
-          ...editingVisit,
-          entityType: 'customer',
-          customerId: cust?.id ?? editingVisit.customerId,
-          leadId: undefined,
-          customerName: cust?.businessName ?? editingVisit.customerName,
-          customerAddress: cust?.address || cust?.city || editingVisit.customerAddress,
-          customerPhone: cust?.phone || editingVisit.customerPhone,
-          employeeId: emp.id,
-          employeeName: emp.name,
-          branchId: emp.branchId ?? editingVisit.branchId,
-          purpose: resolvedPurpose,
-          instructions: newForm.instructions.trim() || undefined,
+          destinationType: s.destinationType,
+          customerId: s.destinationType === 'Customer' ? s.customerId : undefined,
+          leadId: s.destinationType === 'Lead' ? s.leadId : undefined,
+          destinationName: s.destinationName.trim() || 'Destination',
+          locationName: s.address.trim() || s.destinationName.trim(),
+          address: s.address.trim(),
+          alternateAddressUsed: s.alternateAddressUsed,
+          contactPerson: s.contactPerson.trim() || undefined,
+          phone: s.phone.trim() || undefined,
+          purpose: stopPurpose,
+          taskTitle: stopPurpose,
           plannedDate: newForm.plannedDate,
-          plannedTime: newForm.plannedTime,
-          startLocationName: newForm.startLocationName.trim() || undefined,
-          stops: cleanedStops.length > 0 ? cleanedStops : undefined,
-          remarks: newForm.remarks,
-          status: 'Planned',
-          auditHistory: [
-            ...(editingVisit.auditHistory ?? []),
-            makeAuditEntry('Edited', `${resolvedPurpose} • ${newForm.plannedDate} ${newForm.plannedTime}`),
-          ],
+          plannedArrivalTime: s.plannedArrivalTime || '10:00',
+          estimatedMeetingMinutes: s.estimatedMeetingMinutes || 30,
+          instructions: s.instructions.trim() || undefined,
+          remarks: s.remarks.trim() || undefined,
+          status: existingStop?.status ?? 'Planned',
         };
-        upsertFieldVisit(updated, false);
-        setDrawerOpen(false);
-        setEditingVisit(null);
-        return;
-      }
+      });
 
-      const zoneX = 25 + ((allVisits.length * 19) % 55);
-      const zoneY = 25 + ((allVisits.length * 23) % 55);
-      const gps = await captureBrowserGps();
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
-        : gps.coordinates
-          ? 'Verified'
-          : 'GPS Unavailable';
+    if (builtStops.length === 0) {
+      addToast({ title: 'Each stop requires a destination name or address', tone: 'error' });
+      return;
+    }
 
-      const visit: FieldVisitRecord = {
-        id: `${activeTenantId}-vis-${Date.now().toString(36)}`,
-        entityType: 'customer',
-        customerId: cust?.id ?? 'direct',
-        customerName: cust?.businessName ?? 'Prospect Site',
-        customerAddress: cust?.address || cust?.city,
-        customerPhone: cust?.phone,
+    const firstStop = builtStops[0];
+    const summaryName =
+      builtStops.length === 1
+        ? firstStop.destinationName ?? firstStop.locationName
+        : `${builtStops.length} Stops: ${builtStops.map((s) => s.destinationName ?? s.locationName).join(' → ')}`;
+    const nowIso = new Date().toISOString();
+    const nowHHMM = currentTimeHHMM();
+
+    if (editingVisit) {
+      const updated: FieldVisitRecord = {
+        ...editingVisit,
+        tenantId: activeTenantId,
+        recordKind: 'journey',
+        entityType: firstStop.destinationType === 'Lead' ? 'lead' : 'customer',
+        customerId: firstStop.customerId ?? editingVisit.customerId ?? 'journey',
+        leadId: firstStop.leadId,
+        customerName: summaryName,
+        customerAddress: firstStop.address || editingVisit.customerAddress,
+        customerPhone: firstStop.phone || editingVisit.customerPhone,
         employeeId: emp.id,
         employeeName: emp.name,
-        branchId: emp.branchId ?? tenant.branches[0]?.id ?? '',
-        purpose: resolvedPurpose,
-        instructions: newForm.instructions.trim() || undefined,
+        branchId: emp.branchId ?? editingVisit.branchId,
+        purpose: builtStops.length === 1 ? (firstStop.purpose ?? editingVisit.purpose) : `${builtStops.length}-Stop Field Journey`,
+        instructions: firstStop.instructions,
         plannedDate: newForm.plannedDate,
-        plannedTime: newForm.plannedTime,
+        plannedTime: newForm.plannedDepartureTime,
+        plannedDepartureTime: newForm.plannedDepartureTime,
         startLocationName: newForm.startLocationName.trim() || undefined,
-        stops: cleanedStops.length > 0 ? cleanedStops : undefined,
-        remarks: newForm.remarks,
-        status: 'Planned',
-        mapZone: {
-          x: zoneX,
-          y: zoneY,
-          label: cust?.city ?? 'Territory Zone',
-        },
-        coordinates: gps.coordinates,
-        locationStatus: locStatus,
+        stops: builtStops,
+        remarks: newForm.remarks.trim(),
         auditHistory: [
-          makeAuditEntry('Scheduled', `Assigned to ${emp.name} for ${newForm.plannedDate} ${newForm.plannedTime}`),
+          ...(editingVisit.auditHistory ?? []),
+          makeAuditEntry('Journey Updated', `${builtStops.length} stop(s) • ${newForm.plannedDate} ${newForm.plannedDepartureTime}`),
         ],
       };
-      upsertFieldVisit(visit, true);
+      upsertFieldVisit(updated, false);
       setDrawerOpen(false);
+      setEditingVisit(null);
+      return;
+    }
+
+    const zoneX = 25 + ((allVisits.length * 19) % 55);
+    const zoneY = 25 + ((allVisits.length * 23) % 55);
+    const planEvent: JourneyEventLog = {
+      id: `evt-${Date.now().toString(36)}`,
+      idempotencyKey: `${visitId}:journey_planned:${nowIso}`,
+      tenantId: activeTenantId,
+      journeyId: visitId,
+      employeeId: emp.id,
+      eventType: 'journey_planned',
+      occurredAtIso: nowIso,
+      occurredTimeLocal: nowHHMM,
+      actorName: user.name,
+      gpsStatus: 'Not Required',
+      details: `Planned ${builtStops.length} stop(s) from ${newForm.startLocationName || 'Origin'}`,
+    };
+
+    const visit: FieldVisitRecord = {
+      id: visitId,
+      tenantId: activeTenantId,
+      recordKind: 'journey',
+      entityType: firstStop.destinationType === 'Lead' ? 'lead' : 'customer',
+      customerId: firstStop.customerId ?? 'journey',
+      leadId: firstStop.leadId,
+      customerName: summaryName,
+      customerAddress: firstStop.address,
+      customerPhone: firstStop.phone,
+      employeeId: emp.id,
+      employeeName: emp.name,
+      branchId: emp.branchId ?? tenant.branches[0]?.id ?? '',
+      purpose: builtStops.length === 1 ? (firstStop.purpose ?? 'Field Visit') : `${builtStops.length}-Stop Field Journey`,
+      instructions: firstStop.instructions,
+      plannedDate: newForm.plannedDate,
+      plannedTime: newForm.plannedDepartureTime,
+      plannedDepartureTime: newForm.plannedDepartureTime,
+      startLocationName: newForm.startLocationName.trim() || undefined,
+      stops: builtStops,
+      remarks: newForm.remarks.trim(),
+      status: 'Planned',
+      mapZone: {
+        x: zoneX,
+        y: zoneY,
+        label: newForm.startLocationName.trim() || firstStop.address || 'Territory Zone',
+      },
+      auditHistory: [
+        makeAuditEntry('Journey Planned', `Assigned to ${emp.name} (${builtStops.length} stop(s)) for ${newForm.plannedDate} ${newForm.plannedDepartureTime}`),
+      ],
+      eventLogs: [planEvent],
+      processedEventKeys: [planEvent.idempotencyKey],
+    };
+    upsertFieldVisit(visit, true);
+    setDrawerOpen(false);
+  };
+
+  const toGeoPoint = (gps: Awaited<ReturnType<typeof captureBrowserGps>>): GeoPoint | undefined => {
+    if (!gps.coordinates) return undefined;
+    return {
+      lat: gps.coordinates.lat,
+      lng: gps.coordinates.lng,
+      accuracyMeters: gps.accuracyMeters,
+      capturedAtIso: gps.capturedAtIso,
+      captureStatus: gps.captureStatus,
+      capturedAddress: gps.capturedAddress,
+    };
+  };
+
+  const handleRetryJourneyStartGps = async (visit: FieldVisitRecord) => {
+    if (visitActionsGated) return;
+    setSavingGps(true);
+    try {
+      const gps = await captureBrowserGps();
+      const startGps = toGeoPoint(gps);
+      const locStatus: GpsCaptureStatus = gps.captureStatus;
+      upsertFieldVisit(
+        {
+          ...visit,
+          startCoordinates: startGps ? { lat: startGps.lat, lng: startGps.lng } : visit.startCoordinates,
+          startGps: startGps ?? visit.startGps,
+          startGpsStatus: locStatus,
+          coordinates: startGps ? { lat: startGps.lat, lng: startGps.lng } : visit.coordinates,
+          locationStatus: locStatus,
+          auditHistory: [
+            ...(visit.auditHistory ?? []),
+            makeAuditEntry(
+              'Journey Start GPS Retried',
+              `GPS ${locStatus}${startGps ? ` (${startGps.lat.toFixed(5)}, ${startGps.lng.toFixed(5)} ±${startGps.accuracyMeters ?? '?'}m${startGps.capturedAddress ? ` • ${startGps.capturedAddress}` : ''})` : ''}`
+            ),
+          ],
+        },
+        false
+      );
     } finally {
       setSavingGps(false);
     }
   };
 
-  const handleStartVisit = async (visit: FieldVisitRecord) => {
-    if (visitActionsGated) return;
+  const handleRetryStopGps = async (
+    visit: FieldVisitRecord,
+    stopId: string,
+    phase: 'departure' | 'arrival'
+  ) => {
+    if (visitActionsGated || !visit.stops) return;
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const resolvedCoords =
-        gps.coordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
-        : resolvedCoords
-          ? 'Verified'
-          : 'GPS Unavailable';
-      if (!resolvedCoords) {
-        addToast({
-          title: gps.permissionDenied ? 'Location permission denied' : 'GPS unavailable on device',
-          description: 'Visit started without live GPS coordinates.',
-          tone: 'warning',
-        });
-      }
-      const startedTime = currentTimeHHMM();
-      const updatedStops: FieldVisitStop[] | undefined = visit.stops?.map((s, idx) =>
-        idx === 0
-          ? {
-              ...s,
-              status: 'In Transit',
-              departedAt: startedTime,
-              departureCoordinates: resolvedCoords,
-            }
-          : s
-      );
+      const pt = toGeoPoint(gps);
+      const locStatus: GpsCaptureStatus = gps.captureStatus;
+      const updatedStops: FieldVisitStop[] = visit.stops.map((s) => {
+        if (s.id !== stopId) return s;
+        if (phase === 'departure') {
+          return {
+            ...s,
+            departureCoordinates: pt ? { lat: pt.lat, lng: pt.lng } : s.departureCoordinates,
+            departureGps: pt ?? s.departureGps,
+            departureGpsStatus: locStatus,
+          };
+        }
+        return {
+          ...s,
+          arrivalCoordinates: pt ? { lat: pt.lat, lng: pt.lng } : s.arrivalCoordinates,
+          arrivalGps: pt ?? s.arrivalGps,
+          arrivalGpsStatus: locStatus,
+        };
+      });
       upsertFieldVisit(
         {
           ...visit,
-          status: 'In Progress',
-          startedAt: startedTime,
-          startCoordinates: resolvedCoords,
-          coordinates: resolvedCoords,
+          coordinates: pt ? { lat: pt.lat, lng: pt.lng } : visit.coordinates,
           locationStatus: locStatus,
           stops: updatedStops,
           auditHistory: [
             ...(visit.auditHistory ?? []),
             makeAuditEntry(
-              'Checked In / Started',
-              `${visit.startLocationName ? `Departed ${visit.startLocationName}` : 'Started'} at ${startedTime}${resolvedCoords ? ` (${resolvedCoords.lat.toFixed(4)}, ${resolvedCoords.lng.toFixed(4)})` : ''} (${locStatus})`
+              `Stop ${phase === 'departure' ? 'Departure' : 'Arrival'} GPS Retried`,
+              `GPS ${locStatus}${pt ? ` (${pt.lat.toFixed(5)}, ${pt.lng.toFixed(5)} ±${pt.accuracyMeters ?? '?'}m${pt.capturedAddress ? ` • ${pt.capturedAddress}` : ''})` : ''}`
             ),
           ],
+        },
+        false
+      );
+    } finally {
+      setSavingGps(false);
+    }
+  };
+
+  const makeJourneyEvent = (
+    visit: FieldVisitRecord,
+    eventType: JourneyEventLog['eventType'],
+    idempotencyKey: string,
+    occurredTimeLocal: string,
+    gpsPoint: GeoPoint | undefined,
+    gpsStatus: GpsCaptureStatus | 'Not Required',
+    details: string,
+    stopId?: string
+  ): JourneyEventLog => ({
+    id: `evt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    idempotencyKey,
+    tenantId: activeTenantId,
+    journeyId: visit.id,
+    stopId,
+    employeeId: visit.employeeId,
+    eventType,
+    occurredAtIso: new Date().toISOString(),
+    occurredTimeLocal,
+    actorName: user.name,
+    gps: gpsPoint,
+    gpsStatus,
+    details,
+  });
+
+  const calcOverlapBreakMinutes = (
+    breaks: FieldVisitBreak[] | undefined,
+    startHHMM: string,
+    endHHMM: string
+  ): number => {
+    if (!breaks || breaks.length === 0) return 0;
+    const legStart = parseHHMMToMinutes(startHHMM);
+    const legEnd = parseHHMMToMinutes(endHHMM);
+    if (legStart === null || legEnd === null || legEnd <= legStart) return 0;
+    return breaks.reduce((sum, b) => {
+      const bStart = parseHHMMToMinutes(b.startedAt);
+      const bEnd = b.endedAt ? parseHHMMToMinutes(b.endedAt) : legEnd;
+      if (bStart === null || bEnd === null) return sum;
+      const overlap = Math.max(0, Math.min(legEnd, bEnd) - Math.max(legStart, bStart));
+      return sum + overlap;
+    }, 0);
+  };
+
+  const handleStartVisit = async (visit: FieldVisitRecord) => {
+    if (visitActionsGated) return;
+    const idemKey = `${visit.id}:journey_started`;
+    if (visit.processedEventKeys?.includes(idemKey)) return;
+    setSavingGps(true);
+    try {
+      const gps = await captureBrowserGps();
+      const startGps = toGeoPoint(gps);
+      const locStatus: GpsCaptureStatus = gps.captureStatus;
+      if (!startGps) {
+        addToast({
+          title: gps.permissionDenied ? 'Location permission denied' : 'GPS unavailable on device',
+          description: `Journey started without live GPS (${locStatus}).`,
+          tone: 'warning',
+        });
+      }
+      const startedTime = currentTimeHHMM();
+      const startedIso = new Date().toISOString();
+      const hasStops = Boolean(visit.stops && visit.stops.length > 0);
+      const evt = makeJourneyEvent(
+        visit,
+        'journey_started',
+        idemKey,
+        startedTime,
+        startGps,
+        locStatus,
+        `${visit.startLocationName ? `Departed ${visit.startLocationName}` : 'Journey started'} at ${startedTime} (${locStatus}${startGps?.accuracyMeters ? ` ±${startGps.accuracyMeters}m` : ''})`
+      );
+      upsertFieldVisit(
+        {
+          ...visit,
+          status: hasStops ? 'Started' : 'In Progress',
+          startedAt: startedTime,
+          startedAtIso: startedIso,
+          startCoordinates: startGps ? { lat: startGps.lat, lng: startGps.lng } : undefined,
+          startGps,
+          startGpsStatus: locStatus,
+          coordinates: startGps ? { lat: startGps.lat, lng: startGps.lng } : undefined,
+          locationStatus: locStatus,
+          auditHistory: [
+            ...(visit.auditHistory ?? []),
+            makeAuditEntry(
+              'Journey Started',
+              `${visit.startLocationName ? `Origin: ${visit.startLocationName} • ` : ''}Started at ${startedTime}${startGps ? ` (${startGps.lat.toFixed(4)}, ${startGps.lng.toFixed(4)} ±${startGps.accuracyMeters ?? '?'}m)` : ''} (${locStatus})`
+            ),
+          ],
+          eventLogs: [...(visit.eventLogs ?? []), evt],
+          processedEventKeys: [...(visit.processedEventKeys ?? []), idemKey],
         },
         false
       );
@@ -523,43 +851,67 @@ export const VisitsPage: React.FC = () => {
 
   const handleStartStopTravel = async (visit: FieldVisitRecord, stopId: string) => {
     if (visitActionsGated || !visit.stops) return;
+    const idemKey = `${visit.id}:travel_started:${stopId}`;
+    if (visit.processedEventKeys?.includes(idemKey)) return;
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const depCoords =
-        gps.coordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
-        : depCoords
-          ? 'Verified'
-          : 'GPS Unavailable';
+      const depGps = toGeoPoint(gps);
+      const locStatus: GpsCaptureStatus = gps.captureStatus;
+      if (!depGps) {
+        addToast({
+          title: gps.permissionDenied ? 'Location permission denied' : 'GPS unavailable on device',
+          description: `Travel started for stop without live GPS (${locStatus}).`,
+          tone: 'warning',
+        });
+      }
       const nowTime = currentTimeHHMM();
+      const nowIso = new Date().toISOString();
       const targetStop = visit.stops.find((s) => s.id === stopId);
+      const stopLabel = targetStop?.destinationName || targetStop?.locationName || '';
       const updatedStops: FieldVisitStop[] = visit.stops.map((s) =>
         s.id === stopId
           ? {
               ...s,
-              status: 'In Transit',
+              status: 'Travel Started',
               departedAt: nowTime,
-              departureCoordinates: depCoords,
+              departedAtIso: nowIso,
+              departureCoordinates: depGps ? { lat: depGps.lat, lng: depGps.lng } : undefined,
+              departureGps: depGps,
+              departureGpsStatus: locStatus,
             }
           : s
+      );
+      const evt = makeJourneyEvent(
+        visit,
+        'travel_started',
+        idemKey,
+        nowTime,
+        depGps,
+        locStatus,
+        `Started travel to Stop #${targetStop?.sequence ?? ''}: ${stopLabel} at ${nowTime} (${locStatus})`,
+        stopId
       );
       upsertFieldVisit(
         {
           ...visit,
+          status: 'In Progress',
           locationStatus: locStatus,
+          coordinates: depGps ? { lat: depGps.lat, lng: depGps.lng } : visit.coordinates,
           stops: updatedStops,
           auditHistory: [
             ...(visit.auditHistory ?? []),
             makeAuditEntry(
               'Stop Travel Started',
-              `Started travel to Stop ${targetStop?.sequence ?? ''}: ${targetStop?.locationName ?? ''} at ${nowTime}${depCoords ? ` (${depCoords.lat.toFixed(4)}, ${depCoords.lng.toFixed(4)})` : ''} (${locStatus})`
+              `Started travel to Stop #${targetStop?.sequence ?? ''}: ${stopLabel} at ${nowTime}${depGps ? ` (${depGps.lat.toFixed(4)}, ${depGps.lng.toFixed(4)} ±${depGps.accuracyMeters ?? '?'}m)` : ''} (${locStatus})`
             ),
           ],
+          eventLogs: [...(visit.eventLogs ?? []), evt],
+          processedEventKeys: [...(visit.processedEventKeys ?? []), idemKey],
         },
         false
       );
+      setToggledStopIds((prev) => prev.filter((id) => id !== stopId));
     } finally {
       setSavingGps(false);
     }
@@ -567,57 +919,91 @@ export const VisitsPage: React.FC = () => {
 
   const handleMarkStopArrived = async (visit: FieldVisitRecord, stopId: string) => {
     if (visitActionsGated || !visit.stops) return;
+    const idemKey = `${visit.id}:stop_arrived:${stopId}`;
+    if (visit.processedEventKeys?.includes(idemKey)) return;
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const arrivalCoords =
-        gps.coordinates ?? visit.coordinates ?? todayMyRecord?.coordinates;
-      const locStatus: FieldVisitRecord['locationStatus'] = gps.permissionDenied
-        ? 'Permission Denied'
-        : arrivalCoords
-          ? 'Verified'
-          : 'GPS Unavailable';
+      const arrGps = toGeoPoint(gps);
+      const locStatus: GpsCaptureStatus = gps.captureStatus;
+      if (!arrGps) {
+        addToast({
+          title: gps.permissionDenied ? 'Location permission denied' : 'GPS unavailable on device',
+          description: `Stop arrival recorded without live GPS (${locStatus}).`,
+          tone: 'warning',
+        });
+      }
       const nowTime = currentTimeHHMM();
+      const nowIso = new Date().toISOString();
       const targetIdx = visit.stops.findIndex((s) => s.id === stopId);
       const targetStop = targetIdx >= 0 ? visit.stops[targetIdx] : undefined;
+      const stopLabel = targetStop?.destinationName || targetStop?.locationName || '';
       const prevStop = targetIdx > 0 ? visit.stops[targetIdx - 1] : undefined;
       const prevCoords =
         targetStop?.departureCoordinates ??
         prevStop?.arrivalCoordinates ??
-        visit.startCoordinates ??
-        visit.coordinates;
+        visit.startCoordinates;
       const distanceKm =
-        prevCoords && arrivalCoords
-          ? calculateDistanceKm(prevCoords, arrivalCoords)
+        prevCoords && arrGps
+          ? calculateDistanceKm(prevCoords, { lat: arrGps.lat, lng: arrGps.lng })
           : undefined;
-      const travelMinutes = targetStop?.departedAt
+      const rawTravelMinutes = targetStop?.departedAt
         ? diffMinutesHHMM(targetStop.departedAt, nowTime)
         : undefined;
+      const overlapBreakMins =
+        targetStop?.departedAt && rawTravelMinutes !== undefined
+          ? calcOverlapBreakMinutes(visit.breaks, targetStop.departedAt, nowTime)
+          : 0;
+      const travelMinutes =
+        rawTravelMinutes !== undefined
+          ? Math.max(0, rawTravelMinutes - overlapBreakMins)
+          : undefined;
+      const delayMinutes = targetStop?.plannedArrivalTime
+        ? calculateDelayMinutes(targetStop.plannedArrivalTime, nowTime)
+        : 0;
+      const isDelayed = delayMinutes > 0;
       const updatedStops: FieldVisitStop[] = visit.stops.map((s) =>
         s.id === stopId
           ? {
               ...s,
               status: 'Arrived',
               arrivedAt: nowTime,
-              arrivalCoordinates: arrivalCoords,
+              arrivedAtIso: nowIso,
+              arrivalCoordinates: arrGps ? { lat: arrGps.lat, lng: arrGps.lng } : undefined,
+              arrivalGps: arrGps,
+              arrivalGpsStatus: locStatus,
               distanceKm,
               travelMinutes,
+              isDelayed,
+              delayMinutes: isDelayed ? delayMinutes : undefined,
             }
           : s
+      );
+      const evt = makeJourneyEvent(
+        visit,
+        'stop_arrived',
+        idemKey,
+        nowTime,
+        arrGps,
+        locStatus,
+        `Arrived at Stop #${targetStop?.sequence ?? ''}: ${stopLabel} at ${nowTime} (${locStatus})`,
+        stopId
       );
       upsertFieldVisit(
         {
           ...visit,
-          coordinates: arrivalCoords,
+          coordinates: arrGps ? { lat: arrGps.lat, lng: arrGps.lng } : visit.coordinates,
           locationStatus: locStatus,
           stops: updatedStops,
           auditHistory: [
             ...(visit.auditHistory ?? []),
             makeAuditEntry(
-              'Stop Reached',
-              `Reached Stop ${targetStop?.sequence ?? ''}: ${targetStop?.locationName ?? ''} at ${nowTime}${arrivalCoords ? ` (${arrivalCoords.lat.toFixed(4)}, ${arrivalCoords.lng.toFixed(4)})` : ''}${distanceKm !== undefined ? ` • ${distanceKm} km` : ''} (${locStatus})`
+              'Stop Arrived',
+              `Arrived at Stop #${targetStop?.sequence ?? ''}: ${stopLabel} at ${nowTime}${arrGps ? ` (${arrGps.lat.toFixed(4)}, ${arrGps.lng.toFixed(4)} ±${arrGps.accuracyMeters ?? '?'}m)` : ''}${travelMinutes !== undefined ? ` • Travel ${travelMinutes}m` : ''} (${locStatus})`
             ),
           ],
+          eventLogs: [...(visit.eventLogs ?? []), evt],
+          processedEventKeys: [...(visit.processedEventKeys ?? []), idemKey],
         },
         false
       );
@@ -626,63 +1012,241 @@ export const VisitsPage: React.FC = () => {
     }
   };
 
+  const handleStartStopMeeting = (visit: FieldVisitRecord, stopId: string) => {
+    if (visitActionsGated || !visit.stops) return;
+    const idemKey = `${visit.id}:meeting_started:${stopId}`;
+    if (visit.processedEventKeys?.includes(idemKey)) return;
+    const nowTime = currentTimeHHMM();
+    const nowIso = new Date().toISOString();
+    const targetStop = visit.stops.find((s) => s.id === stopId);
+    const stopLabel = targetStop?.destinationName || targetStop?.locationName || '';
+    const updatedStops: FieldVisitStop[] = visit.stops.map((s) =>
+      s.id === stopId
+        ? {
+            ...s,
+            status: 'Meeting Started',
+            meetingStartedAt: nowTime,
+            meetingStartedAtIso: nowIso,
+          }
+        : s
+    );
+    const evt = makeJourneyEvent(
+      visit,
+      'meeting_started',
+      idemKey,
+      nowTime,
+      undefined,
+      'Not Required',
+      `Started meeting at Stop #${targetStop?.sequence ?? ''}: ${stopLabel} at ${nowTime}`,
+      stopId
+    );
+    upsertFieldVisit(
+      {
+        ...visit,
+        stops: updatedStops,
+        auditHistory: [
+          ...(visit.auditHistory ?? []),
+          makeAuditEntry('Meeting Started', `Started meeting at Stop #${targetStop?.sequence ?? ''}: ${stopLabel} at ${nowTime}`),
+        ],
+        eventLogs: [...(visit.eventLogs ?? []), evt],
+        processedEventKeys: [...(visit.processedEventKeys ?? []), idemKey],
+      },
+      false
+    );
+  };
+
   const openCompleteStopModal = (visit: FieldVisitRecord, stop: FieldVisitStop) => {
     setCompletingStop({ visit, stop });
-    setStopOutcome('Task Completed');
+    setStopOutcome('Order Booked');
     setStopRemarks('');
+    setStopFollowUpRequired(false);
+    setStopNextFollowUpDate(todayTenantIso);
   };
 
   const handleConfirmCompleteStop = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!completingStop || visitActionsGated || !completingStop.visit.stops) return;
     const { visit, stop } = completingStop;
+    const idemKey = `${visit.id}:meeting_completed:${stop.id}`;
+    if (visit.processedEventKeys?.includes(idemKey)) return;
+    const trimmedRemarks = stopRemarks.trim();
+    if (!trimmedRemarks) return;
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const completionCoords =
-        gps.coordinates ??
-        stop.arrivalCoordinates ??
-        visit.coordinates ??
-        todayMyRecord?.coordinates;
+      const compGps = toGeoPoint(gps);
+      const locStatus: GpsCaptureStatus = gps.captureStatus;
       const nowTime = currentTimeHHMM();
+      const nowIso = new Date().toISOString();
+      const meetingStartRef = stop.meetingStartedAt ?? stop.arrivedAt;
+      const meetingMinutes = meetingStartRef
+        ? diffMinutesHHMM(meetingStartRef, nowTime)
+        : undefined;
       const onSiteMinutes = stop.arrivedAt
         ? diffMinutesHHMM(stop.arrivedAt, nowTime)
-        : undefined;
-      const trimmedRemarks = stopRemarks.trim();
+        : meetingMinutes;
+      const needFollowUp = stopFollowUpRequired || stopOutcome === 'Follow-up Required';
       const updatedStops: FieldVisitStop[] = (visit.stops ?? []).map((s) =>
         s.id === stop.id
           ? {
               ...s,
-              status: 'Completed',
+              status: 'Meeting Completed',
+              meetingEndedAt: nowTime,
+              meetingEndedAtIso: nowIso,
               completedAt: nowTime,
-              completionCoordinates: completionCoords,
+              completionCoordinates: compGps ? { lat: compGps.lat, lng: compGps.lng } : undefined,
+              meetingCompletionGps: compGps,
+              meetingCompletionGpsStatus: locStatus,
               outcome: stopOutcome,
-              remarks: trimmedRemarks || undefined,
+              outcomeRemarks: trimmedRemarks,
+              remarks: trimmedRemarks,
+              meetingMinutes,
               onSiteMinutes,
+              followUpRequired: needFollowUp,
+              nextFollowUpDate: needFollowUp ? stopNextFollowUpDate : undefined,
             }
           : s
       );
-      const allCompleted = updatedStops.every((s) => s.status === 'Completed');
+      const stopLabel = stop.destinationName || stop.locationName;
+      const evt = makeJourneyEvent(
+        visit,
+        'meeting_completed',
+        idemKey,
+        nowTime,
+        compGps,
+        locStatus,
+        `Completed meeting at Stop #${stop.sequence}: ${stopLabel} (${stopOutcome}) at ${nowTime} (${locStatus})`,
+        stop.id
+      );
       upsertFieldVisit(
         {
           ...visit,
           stops: updatedStops,
-          status: allCompleted ? 'Completed' : visit.status,
-          actualTime: allCompleted ? nowTime : visit.actualTime,
-          outcome: allCompleted ? stopOutcome : visit.outcome,
-          remarks: allCompleted && trimmedRemarks ? trimmedRemarks : visit.remarks,
-          coordinates: completionCoords,
+          coordinates: compGps ? { lat: compGps.lat, lng: compGps.lng } : visit.coordinates,
           auditHistory: [
             ...(visit.auditHistory ?? []),
             makeAuditEntry(
-              allCompleted ? 'Route Completed' : 'Stop Completed',
-              `Completed Stop ${stop.sequence}: ${stop.locationName} (${stopOutcome}) at ${nowTime}${completionCoords ? ` (${completionCoords.lat.toFixed(4)}, ${completionCoords.lng.toFixed(4)})` : ''}${onSiteMinutes !== undefined ? ` • ${onSiteMinutes}m on-site` : ''}`
+              'Meeting Completed',
+              `Completed Stop #${stop.sequence}: ${stopLabel} (${stopOutcome}) at ${nowTime}${meetingMinutes !== undefined ? ` • Meeting ${meetingMinutes}m` : ''} (${locStatus})`
             ),
           ],
+          eventLogs: [...(visit.eventLogs ?? []), evt],
+          processedEventKeys: [...(visit.processedEventKeys ?? []), idemKey],
         },
         false
       );
+      if (needFollowUp && stopNextFollowUpDate && (stop.customerId || stop.leadId)) {
+        addFollowUpActivity({
+          targetType: stop.destinationType === 'Lead' ? 'lead' : 'customer',
+          leadId: stop.destinationType === 'Lead' ? stop.leadId : undefined,
+          customerId: stop.destinationType === 'Lead' ? undefined : stop.customerId,
+          employeeId: visit.employeeId,
+          title: `Follow-up: ${stopLabel} (${stop.purpose || 'Field Visit'})`,
+          description: `${stopOutcome} — ${trimmedRemarks}`,
+          date: stopNextFollowUpDate,
+          time: '11:00',
+          reminderSet: true,
+        });
+      }
+      setToggledStopIds((prev) => prev.filter((id) => id !== stop.id));
       setCompletingStop(null);
+    } finally {
+      setSavingGps(false);
+    }
+  };
+
+  const handleConfirmStopException = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!exceptionStopTarget || visitActionsGated || !exceptionStopTarget.visit.stops) return;
+    const { visit, stop } = exceptionStopTarget;
+    const reason = exceptionStopReason.trim();
+    if (!reason) return;
+    const nowTime = currentTimeHHMM();
+    const idemKey = `${visit.id}:stop_exception:${stop.id}:${Date.now()}`;
+    const stopLabel = stop.destinationName || stop.locationName;
+    const updatedStops: FieldVisitStop[] = (visit.stops ?? []).map((s) =>
+      s.id === stop.id
+        ? {
+            ...s,
+            status: exceptionStopStatus,
+            exceptionReason: reason,
+            remarks: reason,
+          }
+        : s
+    );
+    const evt = makeJourneyEvent(
+      visit,
+      'stop_exception',
+      idemKey,
+      nowTime,
+      undefined,
+      'Not Required',
+      `Stop #${stop.sequence} (${stopLabel}) marked ${exceptionStopStatus}: ${reason}`,
+      stop.id
+    );
+    upsertFieldVisit(
+      {
+        ...visit,
+        stops: updatedStops,
+        auditHistory: [
+          ...(visit.auditHistory ?? []),
+          makeAuditEntry(
+            `Stop ${exceptionStopStatus}`,
+            `Stop #${stop.sequence}: ${stopLabel} marked ${exceptionStopStatus} — ${reason}`
+          ),
+        ],
+        eventLogs: [...(visit.eventLogs ?? []), evt],
+        processedEventKeys: [...(visit.processedEventKeys ?? []), idemKey],
+      },
+      false
+    );
+    setExceptionStopTarget(null);
+    setExceptionStopReason('');
+  };
+
+  const handleCompleteJourney = async (visit: FieldVisitRecord) => {
+    if (visitActionsGated) return;
+    const idemKey = `${visit.id}:journey_completed`;
+    if (visit.processedEventKeys?.includes(idemKey)) return;
+    setSavingGps(true);
+    try {
+      const gps = await captureBrowserGps();
+      const endGps = toGeoPoint(gps);
+      const locStatus: GpsCaptureStatus = gps.captureStatus;
+      const nowTime = currentTimeHHMM();
+      const nowIso = new Date().toISOString();
+      const evt = makeJourneyEvent(
+        visit,
+        'journey_completed',
+        idemKey,
+        nowTime,
+        endGps,
+        locStatus,
+        `Journey completed at ${nowTime} (${locStatus})`
+      );
+      upsertFieldVisit(
+        {
+          ...visit,
+          status: 'Completed',
+          actualTime: nowTime,
+          completedAt: nowTime,
+          completedAtIso: nowIso,
+          endGps,
+          endGpsStatus: locStatus,
+          coordinates: endGps ? { lat: endGps.lat, lng: endGps.lng } : visit.coordinates,
+          auditHistory: [
+            ...(visit.auditHistory ?? []),
+            makeAuditEntry(
+              'Journey Completed',
+              `Journey marked completed at ${nowTime}${endGps ? ` (${endGps.lat.toFixed(4)}, ${endGps.lng.toFixed(4)} ±${endGps.accuracyMeters ?? '?'}m)` : ''} (${locStatus})`
+            ),
+          ],
+          eventLogs: [...(visit.eventLogs ?? []), evt],
+          processedEventKeys: [...(visit.processedEventKeys ?? []), idemKey],
+        },
+        false
+      );
+      addToast({ title: 'Field Journey Completed', tone: 'success' });
     } finally {
       setSavingGps(false);
     }
@@ -693,24 +1257,44 @@ export const VisitsPage: React.FC = () => {
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
+      const bGps = toGeoPoint(gps);
       const nowTime = currentTimeHHMM();
+      const nowIso = new Date().toISOString();
+      const breakId = `brk-${Date.now().toString(36)}`;
+      const trimmedReason = breakReason.trim();
       const newBreak: FieldVisitBreak = {
-        id: `brk-${Date.now().toString(36)}`,
+        id: breakId,
+        journeyId: visit.id,
         label: breakLabel,
+        reason: trimmedReason || undefined,
         startedAt: nowTime,
-        coordinates: gps.coordinates ?? visit.coordinates,
+        startedAtIso: nowIso,
+        coordinates: bGps ? { lat: bGps.lat, lng: bGps.lng } : undefined,
+        startGps: bGps,
       };
+      const evt = makeJourneyEvent(
+        visit,
+        'break_started',
+        `${visit.id}:break_started:${breakId}`,
+        nowTime,
+        bGps,
+        gps.captureStatus,
+        `${breakLabel} started at ${nowTime}${trimmedReason ? ` (${trimmedReason})` : ''}`
+      );
       upsertFieldVisit(
         {
           ...visit,
           breaks: [...(visit.breaks ?? []), newBreak],
           auditHistory: [
             ...(visit.auditHistory ?? []),
-            makeAuditEntry('Break Started', `${breakLabel} started at ${nowTime}`),
+            makeAuditEntry('Break Started', `${breakLabel} started at ${nowTime}${trimmedReason ? ` — ${trimmedReason}` : ''}`),
           ],
+          eventLogs: [...(visit.eventLogs ?? []), evt],
+          processedEventKeys: [...(visit.processedEventKeys ?? []), evt.idempotencyKey],
         },
         false
       );
+      setBreakReason('');
     } finally {
       setSavingGps(false);
     }
@@ -721,16 +1305,29 @@ export const VisitsPage: React.FC = () => {
     setSavingGps(true);
     try {
       const gps = await captureBrowserGps();
+      const bGps = toGeoPoint(gps);
       const nowTime = currentTimeHHMM();
+      const nowIso = new Date().toISOString();
+      const activeBrk = visit.breaks.find((b) => !b.endedAt);
       const updatedBreaks: FieldVisitBreak[] = visit.breaks.map((b) =>
         !b.endedAt
           ? {
               ...b,
               endedAt: nowTime,
+              endedAtIso: nowIso,
               durationMinutes: diffMinutesHHMM(b.startedAt, nowTime),
-              coordinates: gps.coordinates ?? b.coordinates,
+              endGps: bGps,
             }
           : b
+      );
+      const evt = makeJourneyEvent(
+        visit,
+        'break_ended',
+        `${visit.id}:break_ended:${activeBrk?.id ?? nowTime}`,
+        nowTime,
+        bGps,
+        gps.captureStatus,
+        `Break ended at ${nowTime}`
       );
       upsertFieldVisit(
         {
@@ -740,6 +1337,8 @@ export const VisitsPage: React.FC = () => {
             ...(visit.auditHistory ?? []),
             makeAuditEntry('Break Ended', `Resumed duty at ${nowTime}`),
           ],
+          eventLogs: [...(visit.eventLogs ?? []), evt],
+          processedEventKeys: [...(visit.processedEventKeys ?? []), evt.idempotencyKey],
         },
         false
       );
@@ -880,43 +1479,91 @@ export const VisitsPage: React.FC = () => {
 
   const handleExportCsv = () => {
     const headers = [
-      'Date',
-      'Customer / Lead',
-      'Type',
+      'Journey ID',
+      'Journey Date',
+      'Employee',
+      'Starting Location',
+      'Planned Departure',
+      'Journey Status',
+      'Stop #',
+      'Destination Type',
+      'Customer / Destination',
       'Address',
-      'Rep',
       'Purpose',
-      'Planned Time',
-      'Started At',
-      'Completed At',
-      'Zone',
-      'GPS Status',
-      'Coordinates',
-      'Status',
-      'Outcome / Cancel Reason',
+      'Planned Arrival',
+      'Actual Arrival',
+      'Delay (mins)',
+      'Meeting Start',
+      'Meeting End',
+      'Travel (mins)',
+      'Meeting (mins)',
+      'Stop Status',
+      'Outcome',
+      'Remarks',
+      'Arrival GPS',
+      'Accuracy (m)',
     ];
-    const rows = filteredVisits.map((v) => {
-      const coords = getVisitCoordinates(v);
-      return [
-        v.plannedDate,
-        v.customerName,
-        v.entityType === 'lead' ? 'Lead' : 'Customer',
-        v.customerAddress ?? '',
-        v.employeeName,
-        v.purpose,
-        v.plannedTime,
-        v.startedAt ?? '',
-        v.actualTime ?? '',
-        v.mapZone.label,
-        v.locationStatus ?? (coords ? 'Verified' : ''),
-        coords ? `${coords.lat}, ${coords.lng}` : '',
-        getEffectiveStatus(v),
-        v.status === 'Cancelled'
-          ? v.cancelReason ?? ''
-          : v.outcome
-            ? `${v.outcome}${v.remarks ? ` - ${v.remarks}` : ''}`
-            : v.remarks,
-      ];
+    const rows: Array<Array<string | number>> = [];
+    filteredVisits.forEach((v) => {
+      const jStatus = getEffectiveStatus(v, todayTenantIso);
+      if (v.stops && v.stops.length > 0) {
+        v.stops.forEach((st) => {
+          const arrCoords = st.arrivalGps ?? st.arrivalCoordinates;
+          const acc = st.arrivalGps?.accuracyMeters;
+          rows.push([
+            v.id,
+            st.plannedDate ?? v.plannedDate,
+            v.employeeName,
+            v.startLocationName ?? '',
+            v.plannedDepartureTime ?? v.plannedTime,
+            jStatus,
+            st.sequence,
+            st.destinationType ?? 'Customer',
+            st.destinationName ?? st.customerName ?? st.locationName,
+            st.address ?? st.locationName,
+            st.purpose ?? st.taskTitle ?? v.purpose,
+            st.plannedArrivalTime ?? v.plannedTime,
+            st.arrivedAt ?? '',
+            st.delayMinutes ?? 0,
+            st.meetingStartedAt ?? '',
+            st.meetingEndedAt ?? st.completedAt ?? '',
+            st.travelMinutes ?? '',
+            st.meetingMinutes ?? st.onSiteMinutes ?? '',
+            st.status,
+            st.outcome ?? '',
+            st.outcomeRemarks ?? st.remarks ?? '',
+            arrCoords ? `${arrCoords.lat}, ${arrCoords.lng}` : '',
+            acc !== undefined ? acc : '',
+          ]);
+        });
+      } else {
+        const coords = getVisitCoordinates(v);
+        rows.push([
+          v.id,
+          v.plannedDate,
+          v.employeeName,
+          v.startLocationName ?? '',
+          v.plannedTime,
+          jStatus,
+          1,
+          v.entityType === 'lead' ? 'Lead' : 'Customer',
+          v.customerName,
+          v.customerAddress ?? v.mapZone.label,
+          v.purpose,
+          v.plannedTime,
+          v.startedAt ?? '',
+          0,
+          v.startedAt ?? '',
+          v.actualTime ?? '',
+          '',
+          '',
+          jStatus,
+          v.status === 'Cancelled' ? v.cancelReason ?? '' : v.outcome ?? '',
+          v.remarks,
+          coords ? `${coords.lat}, ${coords.lng}` : '',
+          v.startGps?.accuracyMeters ?? '',
+        ]);
+      }
     });
     const csv = [headers, ...rows]
       .map((row) =>
@@ -927,13 +1574,13 @@ export const VisitsPage: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `field-visits-report-${dateFilter || 'all'}.csv`;
+    a.download = `field-journeys-report-${dateFilter || 'all'}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const missedCount = filteredVisits.filter((v) => getEffectiveStatus(v) === 'Missed').length;
-  const cancelledCount = filteredVisits.filter((v) => getEffectiveStatus(v) === 'Cancelled').length;
+  const missedCount = filteredVisits.filter((v) => getEffectiveStatus(v, todayTenantIso) === 'Missed').length;
+  const cancelledCount = filteredVisits.filter((v) => getEffectiveStatus(v, todayTenantIso) === 'Cancelled').length;
 
   return (
     <div className="space-y-6">
@@ -986,20 +1633,25 @@ export const VisitsPage: React.FC = () => {
       {/* Summary KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard
-          label="Today's Visits"
-          value={filteredVisits.filter((v) => v.plannedDate === CRM_TODAY_DATE).length}
+          label="Today's Journeys"
+          value={filteredVisits.filter((v) => v.plannedDate === todayTenantIso).length}
           subtitle={`${filteredVisits.length} total in scope (${visitScope ?? 'own'})`}
           icon={<MapPin className="w-4 h-4" />}
         />
         <StatCard
           label="In Progress"
-          value={filteredVisits.filter((v) => getEffectiveStatus(v) === 'In Progress').length}
+          value={
+            filteredVisits.filter((v) => {
+              const st = getEffectiveStatus(v, todayTenantIso);
+              return st === 'In Progress' || st === 'Started';
+            }).length
+          }
           deltaTone="warning"
           icon={<Clock className="w-4 h-4" />}
         />
         <StatCard
           label="Completed"
-          value={filteredVisits.filter((v) => getEffectiveStatus(v) === 'Completed').length}
+          value={filteredVisits.filter((v) => getEffectiveStatus(v, todayTenantIso) === 'Completed').length}
           subtitle={`${missedCount} missed • ${cancelledCount} cancelled`}
           deltaTone="positive"
           icon={<CheckCircle2 className="w-4 h-4" />}
@@ -1042,6 +1694,7 @@ export const VisitsPage: React.FC = () => {
             >
               <option value="all">All Statuses</option>
               <option value="Planned">Planned</option>
+              <option value="Started">Started</option>
               <option value="In Progress">In Progress</option>
               <option value="Completed">Completed</option>
               <option value="Missed">Missed</option>
@@ -1072,20 +1725,22 @@ export const VisitsPage: React.FC = () => {
         </CardContent>
       </Card>
 
-      {/* Visit History Table */}
+      {/* Parent-Child Field Journeys Table */}
       <Card className="overflow-hidden">
         <CardHeader>
           <div>
-            <CardTitle>Scheduled & Completed Visits</CardTitle>
-            <CardDescription>View visit details, start/complete on-site visits with GPS, or manage schedules</CardDescription>
+            <CardTitle>Scheduled &amp; Completed Field Journeys</CardTitle>
+            <CardDescription>
+              Expand any journey row to inspect ordered customer stops, planned vs. actual arrival, and outcomes
+            </CardDescription>
           </div>
         </CardHeader>
         {filteredVisits.length === 0 ? (
           <CardContent className="p-6">
             <EmptyState
               icon={<MapPin className="w-6 h-6" />}
-              title={scopedVisits.length === 0 ? 'No visits scheduled' : 'No visits match filters'}
-              description={scopedVisits.length === 0 ? 'Plan a field visit to start tracking outcomes.' : 'Adjust search, employee, branch, date, or status filters.'}
+              title={scopedVisits.length === 0 ? 'No field journeys scheduled' : 'No journeys match filters'}
+              description={scopedVisits.length === 0 ? 'Plan a field journey to start tracking stops and outcomes.' : 'Adjust search, employee, branch, date, or status filters.'}
             />
           </CardContent>
         ) : (
@@ -1093,49 +1748,163 @@ export const VisitsPage: React.FC = () => {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
-                  <th className="py-3 px-4">Customer</th>
-                  <th className="py-3 px-4">Rep</th>
-                  <th className="py-3 px-4">Schedule</th>
-                  <th className="py-3 px-4">Location</th>
-                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Journey Date</th>
+                  <th className="py-3 px-4">Employee</th>
+                  <th className="py-3 px-4">Starting Location</th>
+                  <th className="py-3 px-4">Stops &amp; Destinations</th>
+                  <th className="py-3 px-4">Planned Start</th>
+                  <th className="py-3 px-4">Journey Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredVisits.map((v) => {
-                  const effStatus = getEffectiveStatus(v);
+                  const effStatus = getEffectiveStatus(v, todayTenantIso);
+                  const stops = v.stops ?? [];
+                  const hasStops = stops.length > 0;
+                  const isExpanded = expandedJourneyIds.includes(v.id);
+                  const stopCount = hasStops ? stops.length : 1;
+                  const destSummary = hasStops
+                    ? stops.map((s) => s.destinationName || s.locationName).join(' → ')
+                    : v.customerName;
+
                   return (
-                    <tr key={v.id} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4">
-                        <p className="font-semibold text-slate-900">{v.customerName}</p>
-                        <p className="text-xs text-slate-500 mt-0.5">{v.purpose}</p>
-                      </td>
-                      <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
-                        {v.employeeName}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-[13px] text-slate-700 whitespace-nowrap">
-                        {v.plannedDate} {v.plannedTime}
-                      </td>
-                      <td className="py-3 px-4 text-[13px] text-slate-600 max-w-[200px] truncate">
-                        {v.customerAddress || v.mapZone.label}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <StatusPill tone={statusPillTone(effStatus)}>
-                          {effStatus}
-                        </StatusPill>
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setViewVisit(v)}
-                          title="View Visit Details"
-                          aria-label={`View visit for ${v.customerName}`}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
+                    <React.Fragment key={v.id}>
+                      <tr className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 font-mono text-[13px] text-slate-800 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {hasStops && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedJourneyIds((prev) =>
+                                    prev.includes(v.id)
+                                      ? prev.filter((id) => id !== v.id)
+                                      : [...prev, v.id]
+                                  )
+                                }
+                                aria-label={isExpanded ? 'Collapse stops' : 'Expand stops'}
+                                className="p-0.5 rounded hover:bg-slate-200/70 text-slate-500"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-4 h-4" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4" />
+                                )}
+                              </button>
+                            )}
+                            <span>{v.plannedDate}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
+                          {v.employeeName}
+                        </td>
+                        <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
+                          {v.startLocationName || v.mapZone.label}
+                        </td>
+                        <td className="py-3 px-4 max-w-[280px]">
+                          <div className="flex items-center gap-2">
+                            <StatusPill tone="neutral" hideIcon>
+                              {stopCount} {stopCount === 1 ? 'Stop' : 'Stops'}
+                            </StatusPill>
+                            <span className="text-[13px] font-medium text-slate-800 truncate" title={destSummary}>
+                              {destSummary}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[13px] text-slate-700 whitespace-nowrap">
+                          {v.plannedDepartureTime || v.plannedTime}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <StatusPill tone={statusPillTone(effStatus)}>
+                            {effStatus}
+                          </StatusPill>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setViewVisit(v)}
+                            title="View Journey Details"
+                            aria-label={`View journey for ${v.employeeName}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                      {hasStops && isExpanded && (
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={7} className="px-6 py-3">
+                            <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto">
+                              <table className="w-full text-left border-collapse text-xs">
+                                <thead>
+                                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                    <th className="py-2 px-3">#</th>
+                                    <th className="py-2 px-3">Customer / Destination</th>
+                                    <th className="py-2 px-3">Address</th>
+                                    <th className="py-2 px-3">Purpose</th>
+                                    <th className="py-2 px-3">Planned</th>
+                                    <th className="py-2 px-3">Actual Arrival</th>
+                                    <th className="py-2 px-3">Status</th>
+                                    <th className="py-2 px-3">Outcome</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {stops.map((st) => (
+                                    <tr key={st.id} className="hover:bg-slate-50/60">
+                                      <td className="py-2 px-3 font-mono font-semibold text-slate-500">
+                                        {st.sequence}
+                                      </td>
+                                      <td className="py-2 px-3 font-semibold text-slate-900">
+                                        {st.destinationName || st.customerName || st.locationName}
+                                        {st.destinationType && st.destinationType !== 'Customer' && (
+                                          <span className="ml-1.5 text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                                            {st.destinationType}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-600 max-w-[180px] truncate" title={st.address || st.locationName}>
+                                        {st.address || st.locationName}
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-700">
+                                        {st.purpose || st.taskTitle || v.purpose}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono text-slate-600 whitespace-nowrap">
+                                        {st.plannedArrivalTime || v.plannedTime}
+                                      </td>
+                                      <td className="py-2 px-3 font-mono text-slate-700 whitespace-nowrap">
+                                        {st.arrivedAt || '—'}
+                                      </td>
+                                      <td className="py-2 px-3 whitespace-nowrap">
+                                        <StatusPill
+                                          tone={
+                                            st.status === 'Meeting Completed' || st.status === 'Completed'
+                                              ? 'success'
+                                              : st.status === 'Arrived' || st.status === 'Meeting Started'
+                                                ? 'info'
+                                                : st.status === 'Travel Started' || st.status === 'In Transit'
+                                                  ? 'warning'
+                                                  : st.status === 'Unable to Complete' || st.status === 'Cancelled'
+                                                    ? 'danger'
+                                                    : 'neutral'
+                                          }
+                                          hideIcon
+                                        >
+                                          {st.status}
+                                        </StatusPill>
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-700">
+                                        {st.outcome || '—'}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>
@@ -1144,118 +1913,96 @@ export const VisitsPage: React.FC = () => {
         )}
       </Card>
 
-      {/* Plan / Edit Visit Drawer */}
+      {/* Plan / Edit Field Journey Drawer */}
       <Drawer
         open={drawerOpen}
         onClose={() => {
           setDrawerOpen(false);
           setEditingVisit(null);
         }}
-        title={editingVisit ? 'Edit Field Visit' : 'Plan Field Visit'}
+        title={editingVisit ? 'Edit Field Journey' : 'Plan Field Journey'}
+        subtitle="One daily journey with ordered customer or destination stops"
+        size="lg"
       >
-        <form onSubmit={handleCreateOrUpdate} className="space-y-4 text-sm">
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Select Customer</label>
-            <SearchableSelect
-              fullWidth
-              value={newForm.customerId}
-              onChange={(val) =>
-                setNewForm({
-                  ...newForm,
-                  customerId: val === 'all' ? (permittedCustomers[0]?.id ?? '') : val,
-                })
-              }
-              options={customerOptions}
-              allLabel="Select Customer"
-              searchPlaceholder="Search customer name or city..."
-              ariaLabel="Select customer for field visit"
-            />
-          </div>
-
-          {/* Auto-populated Address & Contact */}
-          {selectedCustomerObj && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 space-y-0.5">
-              <p className="font-semibold text-slate-800">
-                Address: {selectedCustomerObj.address || selectedCustomerObj.city}
-              </p>
-              <p className="text-slate-600">
-                Contact: {selectedCustomerObj.contactPerson} • {selectedCustomerObj.phone}
-              </p>
+        <form onSubmit={handleCreateOrUpdate} className="space-y-5 text-sm">
+          {/* Section A: Journey Information */}
+          <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              1. Journey Information
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {showManagerTerritoryView && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Assigned Employee *</label>
+                  <SearchableSelect
+                    fullWidth
+                    value={newForm.employeeId}
+                    onChange={(val) =>
+                      setNewForm({
+                        ...newForm,
+                        employeeId: val === 'all' ? defaultRepId : val,
+                      })
+                    }
+                    options={assignableRepOptions}
+                    allLabel="Select Employee"
+                    searchPlaceholder="Search employee name or role..."
+                    ariaLabel="Assign representative for field journey"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Starting Location (Origin) *</label>
+                <input
+                  type="text"
+                  required
+                  value={newForm.startLocationName}
+                  onChange={(e) => setNewForm({ ...newForm, startLocationName: e.target.value })}
+                  placeholder="e.g. Karimnagar"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Journey Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={newForm.plannedDate}
+                  onChange={(e) => setNewForm({ ...newForm, plannedDate: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Planned Departure Time *</label>
+                <input
+                  type="time"
+                  required
+                  value={newForm.plannedDepartureTime}
+                  onChange={(e) => setNewForm({ ...newForm, plannedDepartureTime: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
             </div>
-          )}
-
-          {showManagerTerritoryView && (
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Assign Representative</label>
-              <SearchableSelect
-                fullWidth
-                value={newForm.employeeId}
-                onChange={(val) =>
-                  setNewForm({
-                    ...newForm,
-                    employeeId: val === 'all' ? defaultRepId : val,
-                  })
-                }
-                options={assignableRepOptions}
-                allLabel="Select Representative"
-                searchPlaceholder="Search employee name or role..."
-                ariaLabel="Assign representative for field visit"
+              <label className="block font-semibold text-slate-700 mb-1">General Journey Remarks</label>
+              <textarea
+                rows={2}
+                value={newForm.remarks}
+                onChange={(e) => setNewForm({ ...newForm, remarks: e.target.value })}
+                placeholder="Overall route notes or territory instructions..."
+                className="w-full p-2.5 rounded-lg border border-slate-200 bg-white"
               />
             </div>
-          )}
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Visit Purpose *</label>
-            <select
-              value={newForm.purposeCategory}
-              onChange={(e) => setNewForm({ ...newForm, purposeCategory: e.target.value })}
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-            >
-              {VISIT_PURPOSE_OPTIONS.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-            {newForm.purposeCategory === 'Other' && (
-              <input
-                required
-                type="text"
-                value={newForm.customPurpose}
-                onChange={(e) => setNewForm({ ...newForm, customPurpose: e.target.value })}
-                placeholder="Specify visit purpose..."
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 mt-2"
-              />
-            )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Planned Date *</label>
-              <input type="date" required value={newForm.plannedDate} onChange={(e) => setNewForm({ ...newForm, plannedDate: e.target.value })} className="w-full h-9 px-3 rounded-lg border border-slate-200" />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Planned Time *</label>
-              <input type="time" required value={newForm.plannedTime} onChange={(e) => setNewForm({ ...newForm, plannedTime: e.target.value })} className="w-full h-9 px-3 rounded-lg border border-slate-200" />
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Visit Instructions</label>
-            <textarea
-              rows={2}
-              value={newForm.instructions}
-              onChange={(e) => setNewForm({ ...newForm, instructions: e.target.value })}
-              placeholder="Specific checklist, samples, or pricing sheets to carry..."
-              className="w-full p-2.5 rounded-lg border border-slate-200"
-            />
-          </div>
-
-          {/* Multi-Stop Route (Optional) */}
-          <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+          {/* Section B: Ordered Customer / Destination Stops */}
+          <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <p className="font-semibold text-slate-800 text-xs">Multi-Stop Route (Optional)</p>
-                <p className="text-[11px] text-slate-500">
-                  Add start location & ordered villages/stops to track departure and arrival GPS per leg
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  2. Ordered Customer &amp; Destination Stops ({newForm.stops.length})
+                </p>
+                <p className="text-xs text-slate-500">
+                  Each stop has its own customer/destination, address, purpose, and planned arrival
                 </p>
               </div>
               <Button
@@ -1265,73 +2012,325 @@ export const VisitsPage: React.FC = () => {
                 onClick={() =>
                   setNewForm((f) => ({
                     ...f,
-                    stopInputs: [...f.stopInputs, { locationName: '', taskTitle: '' }],
+                    stops: [...f.stops, makeEmptyStopDraft(f.stops.length)],
                   }))
                 }
               >
                 <Plus className="w-3.5 h-3.5" /> Add Stop
               </Button>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Start Location (Origin)
-              </label>
-              <input
-                type="text"
-                value={newForm.startLocationName}
-                onChange={(e) =>
-                  setNewForm({ ...newForm, startLocationName: e.target.value })
-                }
-                placeholder="e.g. Karimnagar"
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
-              />
-            </div>
-            {newForm.stopInputs.length > 0 && (
-              <div className="space-y-2">
-                {newForm.stopInputs.map((stopVal, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <span className="text-[11px] font-mono font-semibold text-slate-500 w-14 shrink-0">
-                      Stop {idx + 1}
-                    </span>
-                    <input
-                      type="text"
-                      value={stopVal.locationName}
-                      onChange={(e) => {
-                        const next = [...newForm.stopInputs];
-                        next[idx] = { ...next[idx], locationName: e.target.value };
-                        setNewForm({ ...newForm, stopInputs: next });
-                      }}
-                      placeholder={`Location (e.g. ${idx === 0 ? 'Vemulavada' : idx === 1 ? 'Kondagattu' : 'Next Village'})`}
-                      className="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setNewForm((f) => ({
-                          ...f,
-                          stopInputs: f.stopInputs.filter((_, i) => i !== idx),
-                        }))
-                      }
-                      aria-label={`Remove Stop ${idx + 1}`}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                    >
-                      <XCircle className="w-4 h-4" />
-                    </button>
+
+            <div className="space-y-3">
+              {newForm.stops.map((stopDraft, idx) => {
+                const updateStop = (patch: Partial<StopDraft>) => {
+                  setNewForm((f) => ({
+                    ...f,
+                    stops: f.stops.map((s, i) => (i === idx ? { ...s, ...patch } : s)),
+                  }));
+                };
+                const moveStop = (dir: -1 | 1) => {
+                  const targetIdx = idx + dir;
+                  if (targetIdx < 0 || targetIdx >= newForm.stops.length) return;
+                  setNewForm((f) => {
+                    const next = [...f.stops];
+                    const [item] = next.splice(idx, 1);
+                    next.splice(targetIdx, 0, item);
+                    return { ...f, stops: next };
+                  });
+                };
+
+                return (
+                  <div key={stopDraft.id} className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-3">
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                      <span className="font-mono text-xs font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
+                        Stop #{idx + 1}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveStop(-1)}
+                          title="Move Up"
+                          className="p-1 rounded border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === newForm.stops.length - 1}
+                          onClick={() => moveStop(1)}
+                          title="Move Down"
+                          className="p-1 rounded border border-slate-200 text-slate-500 hover:bg-slate-50 disabled:opacity-40"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        {newForm.stops.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewForm((f) => ({
+                                ...f,
+                                stops: f.stops.filter((_, i) => i !== idx),
+                              }))
+                            }
+                            aria-label={`Remove Stop ${idx + 1}`}
+                            className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                          >
+                            <XCircle className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Destination Type *</label>
+                        <select
+                          value={stopDraft.destinationType}
+                          onChange={(e) =>
+                            updateStop({
+                              destinationType: e.target.value as StopDestinationType,
+                              customerId: '',
+                              leadId: '',
+                              destinationName: '',
+                              address: '',
+                              contactPerson: '',
+                              phone: '',
+                              alternateAddressUsed: false,
+                            })
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white"
+                        >
+                          {STOP_DESTINATION_TYPES.map((dt) => (
+                            <option key={dt} value={dt}>{dt}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {stopDraft.destinationType === 'Customer' && (
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Select Customer *</label>
+                          <SearchableSelect
+                            fullWidth
+                            value={stopDraft.customerId}
+                            onChange={(val) => {
+                              const cust = customers.find((c) => c.id === val);
+                              if (cust) {
+                                updateStop({
+                                  customerId: cust.id,
+                                  destinationName: cust.businessName,
+                                  address: [cust.address, cust.city, cust.state].filter(Boolean).join(', '),
+                                  contactPerson: cust.contactPerson,
+                                  phone: cust.phone,
+                                  alternateAddressUsed: false,
+                                });
+                              }
+                            }}
+                            options={customerOptions}
+                            allLabel="Select Customer"
+                            searchPlaceholder="Search customer..."
+                            ariaLabel={`Select customer for Stop ${idx + 1}`}
+                          />
+                        </div>
+                      )}
+
+                      {stopDraft.destinationType === 'Lead' && (
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Select Lead *</label>
+                          <SearchableSelect
+                            fullWidth
+                            value={stopDraft.leadId}
+                            onChange={(val) => {
+                              const lead = leads.find((l) => l.id === val);
+                              if (lead) {
+                                updateStop({
+                                  leadId: lead.id,
+                                  destinationName: lead.companyName || lead.leadName,
+                                  contactPerson: lead.leadName,
+                                  phone: lead.mobileNumber,
+                                });
+                              }
+                            }}
+                            options={leadOptions}
+                            allLabel="Select Lead"
+                            searchPlaceholder="Search lead..."
+                            ariaLabel={`Select lead for Stop ${idx + 1}`}
+                          />
+                        </div>
+                      )}
+
+                      {(stopDraft.destinationType === 'Supplier' ||
+                        stopDraft.destinationType === 'Other Business Location') && (
+                        <div>
+                          <label className="block font-semibold text-slate-700 mb-1">Destination Name *</label>
+                          <input
+                            type="text"
+                            required
+                            value={stopDraft.destinationName}
+                            onChange={(e) => updateStop({ destinationName: e.target.value })}
+                            placeholder="e.g. Sri Lakshmi Weaving Mill"
+                            className="w-full h-9 px-2.5 rounded-lg border border-slate-200"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="sm:col-span-2">
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="font-semibold text-slate-700">Visit Address *</label>
+                          {(stopDraft.destinationType === 'Customer' || stopDraft.destinationType === 'Lead') && (
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={stopDraft.alternateAddressUsed}
+                                onChange={(e) => updateStop({ alternateAddressUsed: e.target.checked })}
+                                className="rounded border-slate-300"
+                              />
+                              Use alternate visit address
+                            </label>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          required
+                          value={stopDraft.address}
+                          readOnly={
+                            (stopDraft.destinationType === 'Customer' && Boolean(stopDraft.customerId) && !stopDraft.alternateAddressUsed)
+                          }
+                          onChange={(e) => updateStop({ address: e.target.value })}
+                          placeholder="e.g. Vemulawada, Telangana"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white read-only:bg-slate-50"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Contact Person</label>
+                        <input
+                          type="text"
+                          value={stopDraft.contactPerson}
+                          onChange={(e) => updateStop({ contactPerson: e.target.value })}
+                          placeholder="Contact name"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Phone</label>
+                        <input
+                          type="text"
+                          value={stopDraft.phone}
+                          onChange={(e) => updateStop({ phone: e.target.value })}
+                          placeholder="+91..."
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Visit Purpose *</label>
+                        <select
+                          value={stopDraft.purposeCategory}
+                          onChange={(e) => updateStop({ purposeCategory: e.target.value })}
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200 bg-white"
+                        >
+                          {VISIT_PURPOSE_OPTIONS.map((p) => (
+                            <option key={p} value={p}>{p}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Planned Arrival *</label>
+                        <input
+                          type="time"
+                          required
+                          value={stopDraft.plannedArrivalTime}
+                          onChange={(e) => updateStop({ plannedArrivalTime: e.target.value })}
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Est. Duration (mins)</label>
+                        <input
+                          type="number"
+                          min={5}
+                          step={5}
+                          value={stopDraft.estimatedMeetingMinutes}
+                          onChange={(e) => updateStop({ estimatedMeetingMinutes: Number(e.target.value) })}
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200 tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    {stopDraft.purposeCategory === 'Other' && (
+                      <input
+                        required
+                        type="text"
+                        value={stopDraft.customPurpose}
+                        onChange={(e) => updateStop({ customPurpose: e.target.value })}
+                        placeholder="Specify stop purpose..."
+                        className="w-full h-9 px-2.5 rounded-lg border border-slate-200 text-xs"
+                      />
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Visit Instructions</label>
+                        <input
+                          type="text"
+                          value={stopDraft.instructions}
+                          onChange={(e) => updateStop({ instructions: e.target.value })}
+                          placeholder="Samples, overdue invoice, quotation..."
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Stop Remarks</label>
+                        <input
+                          type="text"
+                          value={stopDraft.remarks}
+                          onChange={(e) => updateStop({ remarks: e.target.value })}
+                          placeholder="Optional stop notes"
+                          className="w-full h-9 px-2.5 rounded-lg border border-slate-200"
+                        />
+                      </div>
+                    </div>
                   </div>
-                ))}
-              </div>
-            )}
+                );
+              })}
+            </div>
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Remarks</label>
-            <textarea rows={2} value={newForm.remarks} onChange={(e) => setNewForm({ ...newForm, remarks: e.target.value })} className="w-full p-2.5 rounded-lg border border-slate-200" />
+          {/* Section C: Route Information Preview */}
+          <div className="p-3.5 rounded-xl border border-indigo-200/80 bg-indigo-50/40 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <p className="font-semibold text-indigo-950">3. Planned Route Preview</p>
+              <span className="font-mono text-indigo-800">
+                {newForm.stops.length} Stop(s) • Est. Meeting:{' '}
+                {newForm.stops.reduce((sum, s) => sum + (s.estimatedMeetingMinutes || 0), 0)} mins
+              </span>
+            </div>
+            <p className="text-slate-700 leading-relaxed">
+              <span className="font-semibold">
+                {newForm.startLocationName || 'Origin'} ({newForm.plannedDepartureTime})
+              </span>
+              {newForm.stops.map((s, i) => (
+                <span key={s.id}>
+                  {' → '}
+                  <span className="font-medium">
+                    Stop {i + 1}: {s.destinationName || 'Unselected'} ({s.plannedArrivalTime})
+                  </span>
+                </span>
+              ))}
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Note: Road distance and traffic-adjusted travel ETAs require Maps Directions API integration.
+            </p>
           </div>
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit" disabled={savingGps}>
-              {savingGps ? 'Capturing GPS...' : editingVisit ? 'Save Changes' : 'Schedule Visit'}
+            <Button type="submit">
+              {editingVisit ? 'Save Journey Changes' : 'Schedule Field Journey'}
             </Button>
           </ModalActions>
         </form>
@@ -1426,36 +2425,84 @@ export const VisitsPage: React.FC = () => {
                 const breaks = liveVisit.breaks ?? [];
                 const totalDistKm = stops.reduce((sum, s) => sum + (s.distanceKm ?? 0), 0);
                 const totalTravelMins = stops.reduce((sum, s) => sum + (s.travelMinutes ?? 0), 0);
-                const totalOnSiteMins = stops.reduce((sum, s) => sum + (s.onSiteMinutes ?? 0), 0);
+                const totalOnSiteMins = stops.reduce(
+                  (sum, s) => sum + (s.meetingMinutes ?? s.onSiteMinutes ?? 0),
+                  0
+                );
                 const totalBreakMins = breaks.reduce((sum, b) => sum + (b.durationMinutes ?? 0), 0);
                 const activeBreak = breaks.find((b) => !b.endedAt);
                 const hasActiveStop = stops.some(
-                  (s) => s.status === 'In Transit' || s.status === 'Arrived'
+                  (s) =>
+                    s.status === 'Travel Started' ||
+                    s.status === 'In Transit' ||
+                    s.status === 'Arrived' ||
+                    s.status === 'Meeting Started'
                 );
+                const resolvedStopsCount = stops.filter((s) => isStopResolved(s.status)).length;
+                const allStopsResolved = stops.length > 0 && resolvedStopsCount === stops.length;
+                const canExecuteJourney =
+                  liveVisit.employeeId === user.id &&
+                  (effStatus === 'Started' || effStatus === 'In Progress');
 
                 return (
                   <div className="rounded-xl border border-slate-200 bg-white p-3.5 space-y-3 text-xs">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <p className="font-semibold text-slate-800">
-                        Route Stops ({stops.filter((s) => s.status === 'Completed').length}/{stops.length} Completed)
+                        Route Stops ({resolvedStopsCount}/{stops.length} Resolved)
                       </p>
-                      {liveVisit.startLocationName && (
-                        <span className="text-slate-500">From: {liveVisit.startLocationName}</span>
-                      )}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {liveVisit.startLocationName && (
+                          <span className="text-slate-500">From: {liveVisit.startLocationName}</span>
+                        )}
+                        {liveVisit.startGpsStatus && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <StatusPill
+                              tone={
+                                liveVisit.startGpsStatus === 'Verified'
+                                  ? 'success'
+                                  : liveVisit.startGpsStatus === 'Low Accuracy'
+                                    ? 'warning'
+                                    : 'danger'
+                              }
+                              hideIcon
+                            >
+                              Start GPS: {liveVisit.startGpsStatus}
+                              {liveVisit.startGps?.accuracyMeters
+                                ? ` (±${liveVisit.startGps.accuracyMeters}m)`
+                                : ''}
+                            </StatusPill>
+                            {liveVisit.startGps?.capturedAddress && (
+                              <span className="text-[11px] text-slate-600">
+                                ({liveVisit.startGps.capturedAddress})
+                              </span>
+                            )}
+                            {canExecuteJourney && liveVisit.startGpsStatus !== 'Verified' && (
+                              <button
+                                type="button"
+                                disabled={savingGps}
+                                onClick={() => handleRetryJourneyStartGps(liveVisit)}
+                                className="text-[11px] font-medium text-indigo-600 hover:underline disabled:opacity-50"
+                              >
+                                Retry GPS
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {/* Efficiency Summary Strip */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
-                        <p className="text-[10px] uppercase tracking-wider text-slate-400">Distance</p>
+                        <p className="text-[10px] uppercase tracking-wider text-slate-400">Distance (Straight)</p>
                         <p className="font-mono font-semibold text-slate-800">{totalDistKm.toFixed(2)} km</p>
                       </div>
                       <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
-                        <p className="text-[10px] uppercase tracking-wider text-slate-400">Travel Time</p>
+                        <p className="text-[10px] uppercase tracking-wider text-slate-400">Net Travel Time</p>
                         <p className="font-mono font-semibold text-slate-800">{totalTravelMins}m</p>
                       </div>
                       <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
-                        <p className="text-[10px] uppercase tracking-wider text-slate-400">On-Site Time</p>
+                        <p className="text-[10px] uppercase tracking-wider text-slate-400">Meeting Time</p>
                         <p className="font-mono font-semibold text-slate-800">{totalOnSiteMins}m</p>
                       </div>
                       <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/70">
@@ -1465,7 +2512,7 @@ export const VisitsPage: React.FC = () => {
                     </div>
 
                     {/* Optional Break Controls */}
-                    {liveVisit.employeeId === user.id && effStatus === 'In Progress' && (
+                    {canExecuteJourney && (
                       <div className="p-2.5 rounded-lg border border-amber-200/80 bg-amber-50/60 flex items-center justify-between gap-2 flex-wrap">
                         {activeBreak ? (
                           <>
@@ -1474,6 +2521,7 @@ export const VisitsPage: React.FC = () => {
                               <span>
                                 On <strong>{activeBreak.label}</strong> since{' '}
                                 <span className="font-mono">{activeBreak.startedAt}</span>
+                                {activeBreak.reason ? ` (${activeBreak.reason})` : ''}
                               </span>
                             </div>
                             <Button
@@ -1488,7 +2536,7 @@ export const VisitsPage: React.FC = () => {
                         ) : (
                           !hasActiveStop && (
                             <>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap flex-1">
                                 <Coffee className="w-4 h-4 text-amber-700" />
                                 <select
                                   value={breakLabel}
@@ -1502,6 +2550,13 @@ export const VisitsPage: React.FC = () => {
                                   <option value="Lunch Break">Lunch Break</option>
                                   <option value="Tea / Short Break">Tea / Short Break</option>
                                 </select>
+                                <input
+                                  type="text"
+                                  value={breakReason}
+                                  onChange={(e) => setBreakReason(e.target.value)}
+                                  placeholder="Optional break remarks"
+                                  className="h-8 px-2.5 rounded-lg border border-amber-200 bg-white text-xs text-slate-700 min-w-[160px]"
+                                />
                               </div>
                               <Button
                                 size="sm"
@@ -1521,132 +2576,247 @@ export const VisitsPage: React.FC = () => {
                     <div className="space-y-2">
                       {stops.map((stop) => {
                         const stopTone =
-                          stop.status === 'Completed'
+                          stop.status === 'Meeting Completed' || stop.status === 'Completed'
                             ? 'success'
-                            : stop.status === 'Arrived'
+                            : stop.status === 'Arrived' || stop.status === 'Meeting Started'
                               ? 'info'
-                              : stop.status === 'In Transit'
+                              : stop.status === 'Travel Started' || stop.status === 'In Transit'
                                 ? 'warning'
-                                : 'neutral';
+                                : stop.status === 'Skipped' ||
+                                    stop.status === 'Unable to Complete' ||
+                                    stop.status === 'Cancelled'
+                                  ? 'danger'
+                                  : 'neutral';
+                        const stopLabel = stop.destinationName || stop.locationName;
+                        const isPlanned = stop.status === 'Planned' || stop.status === 'Pending';
+                        const isTraveling = stop.status === 'Travel Started' || stop.status === 'In Transit';
+                        const isActiveExecution =
+                          isTraveling || stop.status === 'Arrived' || stop.status === 'Meeting Started';
+                        const isToggled = toggledStopIds.includes(stop.id);
+                        const isStopExpanded = isActiveExecution ? !isToggled : isToggled;
+                        const toggleStopExpand = () =>
+                          setToggledStopIds((prev) =>
+                            prev.includes(stop.id)
+                              ? prev.filter((id) => id !== stop.id)
+                              : [...prev, stop.id]
+                          );
                         return (
                           <div
                             key={stop.id}
-                            className="p-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 flex items-start justify-between gap-2 flex-wrap"
+                            className="rounded-lg border border-slate-200/80 bg-slate-50/70 overflow-hidden"
                           >
-                            <div className="space-y-1 flex-1 min-w-[200px]">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-mono font-semibold text-slate-500">
+                            <button
+                              type="button"
+                              onClick={toggleStopExpand}
+                              aria-expanded={isStopExpanded}
+                              className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-100/70 transition-colors"
+                            >
+                              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                <span className="font-mono font-semibold text-slate-500 shrink-0">
                                   #{stop.sequence}
                                 </span>
-                                <span className="font-semibold text-slate-900">
-                                  {stop.locationName}
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {stopLabel}
                                 </span>
+                                {stop.destinationType && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-[10px] font-medium text-slate-700 shrink-0">
+                                    {stop.destinationType}
+                                  </span>
+                                )}
                                 <StatusPill tone={stopTone} hideIcon>
                                   {stop.status}
                                 </StatusPill>
                               </div>
-                              {stop.taskTitle && (
-                                <p className="text-[11px] font-medium text-slate-700">
-                                  Task: {stop.taskTitle}
+                              {isStopExpanded ? (
+                                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                              )}
+                            </button>
+                            {isStopExpanded && (
+                            <div className="px-3 pb-2.5 pt-1 border-t border-slate-200/70 flex items-start justify-between gap-2 flex-wrap">
+                            <div className="space-y-1 flex-1 min-w-[220px]">
+                              {(stop.address || stop.purpose) && (
+                                <p className="text-[11px] text-slate-600">
+                                  {stop.purpose ? <span className="font-medium text-slate-800">{stop.purpose}</span> : null}
+                                  {stop.purpose && stop.address ? ' • ' : ''}
+                                  {stop.address}
+                                </p>
+                              )}
+                              {stop.instructions && (
+                                <p className="text-[11px] text-slate-500 italic">
+                                  Instructions: {stop.instructions}
                                 </p>
                               )}
                               <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
-                                {stop.departedAt && <span>Departed: {stop.departedAt}</span>}
-                                {stop.arrivedAt && <span>• Reached: {stop.arrivedAt}</span>}
-                                {stop.completedAt && <span>• Completed: {stop.completedAt}</span>}
-                                {stop.distanceKm !== undefined && (
-                                  <span className="font-mono text-slate-700">
-                                    • {stop.distanceKm} km
-                                  </span>
+                                {stop.plannedArrivalTime && <span>Planned: {stop.plannedArrivalTime}</span>}
+                                {stop.departedAt && <span>• Departed: {stop.departedAt}</span>}
+                                {stop.arrivedAt && <span>• Arrived: {stop.arrivedAt}</span>}
+                                {stop.meetingStartedAt && <span>• Meeting: {stop.meetingStartedAt}</span>}
+                                {(stop.meetingEndedAt || stop.completedAt) && (
+                                  <span>• Done: {stop.meetingEndedAt ?? stop.completedAt}</span>
                                 )}
                                 {stop.travelMinutes !== undefined && (
                                   <span>• Travel: {stop.travelMinutes}m</span>
                                 )}
-                                {stop.onSiteMinutes !== undefined && (
-                                  <span>• On-site: {stop.onSiteMinutes}m</span>
+                                {(stop.meetingMinutes ?? stop.onSiteMinutes) !== undefined && (
+                                  <span>• Meeting: {stop.meetingMinutes ?? stop.onSiteMinutes}m</span>
                                 )}
                               </div>
                               <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
-                                {stop.departureCoordinates && (
-                                  <a
-                                    href={getGoogleMapsPointUrl(stop.departureCoordinates)}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-indigo-600 font-mono hover:underline"
-                                  >
-                                    Dep GPS: Lat {stop.departureCoordinates.lat.toFixed(5)}, Lng{' '}
-                                    {stop.departureCoordinates.lng.toFixed(5)}
-                                  </a>
-                                )}
-                                {stop.arrivalCoordinates && (
-                                  <a
-                                    href={getGoogleMapsPointUrl(stop.arrivalCoordinates)}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-indigo-600 font-mono hover:underline"
-                                  >
-                                    Arr GPS: Lat {stop.arrivalCoordinates.lat.toFixed(5)}, Lng{' '}
-                                    {stop.arrivalCoordinates.lng.toFixed(5)}
-                                  </a>
-                                )}
-                                {stop.completionCoordinates && (
-                                  <a
-                                    href={getGoogleMapsPointUrl(stop.completionCoordinates)}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="text-indigo-600 font-mono hover:underline"
-                                  >
-                                    Done GPS: Lat {stop.completionCoordinates.lat.toFixed(5)}, Lng{' '}
-                                    {stop.completionCoordinates.lng.toFixed(5)}
-                                  </a>
-                                )}
+                                {stop.departureGps ? (
+                                  <span className="inline-flex items-center gap-1.5 flex-wrap">
+                                    <a
+                                      href={getGoogleMapsPointUrl(stop.departureGps)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-indigo-600 font-mono hover:underline"
+                                    >
+                                      Dep GPS: {stop.departureGps.lat.toFixed(5)}, {stop.departureGps.lng.toFixed(5)}
+                                      {stop.departureGps.accuracyMeters ? ` (±${stop.departureGps.accuracyMeters}m)` : ''}
+                                    </a>
+                                    {stop.departureGps.capturedAddress && (
+                                      <span className="text-slate-600">• {stop.departureGps.capturedAddress}</span>
+                                    )}
+                                  </span>
+                                ) : stop.departureGpsStatus ? (
+                                  <span className="text-rose-600">Dep: {stop.departureGpsStatus}</span>
+                                ) : null}
+                                {canExecuteJourney &&
+                                  stop.departedAt &&
+                                  stop.departureGpsStatus !== 'Verified' && (
+                                    <button
+                                      type="button"
+                                      disabled={savingGps}
+                                      onClick={() => handleRetryStopGps(liveVisit, stop.id, 'departure')}
+                                      className="text-indigo-600 font-medium hover:underline disabled:opacity-50"
+                                    >
+                                      Retry Dep GPS
+                                    </button>
+                                  )}
+                                {stop.arrivalGps ? (
+                                  <span className="inline-flex items-center gap-1.5 flex-wrap">
+                                    <a
+                                      href={getGoogleMapsPointUrl(stop.arrivalGps)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-indigo-600 font-mono hover:underline"
+                                    >
+                                      Arr GPS: {stop.arrivalGps.lat.toFixed(5)}, {stop.arrivalGps.lng.toFixed(5)}
+                                      {stop.arrivalGps.accuracyMeters ? ` (±${stop.arrivalGps.accuracyMeters}m)` : ''}
+                                    </a>
+                                    {stop.arrivalGps.capturedAddress && (
+                                      <span className="text-slate-600">• {stop.arrivalGps.capturedAddress}</span>
+                                    )}
+                                  </span>
+                                ) : stop.arrivalGpsStatus ? (
+                                  <span className="text-rose-600">Arr: {stop.arrivalGpsStatus}</span>
+                                ) : null}
+                                {canExecuteJourney &&
+                                  stop.arrivedAt &&
+                                  stop.arrivalGpsStatus !== 'Verified' && (
+                                    <button
+                                      type="button"
+                                      disabled={savingGps}
+                                      onClick={() => handleRetryStopGps(liveVisit, stop.id, 'arrival')}
+                                      className="text-indigo-600 font-medium hover:underline disabled:opacity-50"
+                                    >
+                                      Retry Arr GPS
+                                    </button>
+                                  )}
                               </div>
-                              {(stop.outcome || stop.remarks) && (
-                                <p className="text-[11px] text-emerald-700">
-                                  {stop.outcome}
-                                  {stop.remarks ? ` — ${stop.remarks}` : ''}
+                              {(stop.outcome || stop.outcomeRemarks || stop.remarks || stop.exceptionReason) && (
+                                <p
+                                  className={`text-[11px] ${
+                                    stop.exceptionReason ? 'text-rose-700' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {stop.outcome || stop.status}
+                                  {stop.exceptionReason
+                                    ? ` — ${stop.exceptionReason}`
+                                    : stop.outcomeRemarks || stop.remarks
+                                      ? ` — ${stop.outcomeRemarks ?? stop.remarks}`
+                                      : ''}
                                 </p>
                               )}
                             </div>
-                            {liveVisit.employeeId === user.id &&
-                              effStatus === 'In Progress' &&
-                              !activeBreak && (
-                                <div className="flex items-center gap-1.5">
-                                  {stop.status === 'Pending' && !hasActiveStop && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      disabled={visitActionsGated || savingGps}
-                                      onClick={() => handleStartStopTravel(liveVisit, stop.id)}
-                                    >
-                                      <Play className="w-3.5 h-3.5" /> Start Travel
-                                    </Button>
-                                  )}
-                                  {stop.status === 'In Transit' && (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      disabled={visitActionsGated || savingGps}
-                                      onClick={() => handleMarkStopArrived(liveVisit, stop.id)}
-                                    >
-                                      <MapPin className="w-3.5 h-3.5" /> Mark Reached
-                                    </Button>
-                                  )}
-                                  {stop.status === 'Arrived' && (
-                                    <Button
-                                      size="sm"
-                                      disabled={visitActionsGated || savingGps}
-                                      onClick={() => openCompleteStopModal(liveVisit, stop)}
-                                    >
-                                      <CheckCircle2 className="w-3.5 h-3.5" /> Complete Task
-                                    </Button>
-                                  )}
-                                </div>
-                              )}
+                            {canExecuteJourney && !activeBreak && !isStopResolved(stop.status) && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {isPlanned && !hasActiveStop && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={visitActionsGated || savingGps}
+                                    onClick={() => handleStartStopTravel(liveVisit, stop.id)}
+                                  >
+                                    <Play className="w-3.5 h-3.5" /> Start Travel
+                                  </Button>
+                                )}
+                                {isTraveling && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={visitActionsGated || savingGps}
+                                    onClick={() => handleMarkStopArrived(liveVisit, stop.id)}
+                                  >
+                                    <MapPin className="w-3.5 h-3.5" /> Mark Arrived
+                                  </Button>
+                                )}
+                                {stop.status === 'Arrived' && (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={visitActionsGated || savingGps}
+                                    onClick={() => handleStartStopMeeting(liveVisit, stop.id)}
+                                  >
+                                    <Play className="w-3.5 h-3.5" /> Start Meeting
+                                  </Button>
+                                )}
+                                {stop.status === 'Meeting Started' && (
+                                  <Button
+                                    size="sm"
+                                    disabled={visitActionsGated || savingGps}
+                                    onClick={() => openCompleteStopModal(liveVisit, stop)}
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" /> Complete Meeting
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={visitActionsGated || savingGps}
+                                  onClick={() => {
+                                    setExceptionStopTarget({ visit: liveVisit, stop });
+                                    setExceptionStopStatus('Unable to Complete');
+                                    setExceptionStopReason('');
+                                  }}
+                                >
+                                  Skip / Issue
+                                </Button>
+                              </div>
+                            )}
+                            </div>
+                            )}
                           </div>
                         );
                       })}
                     </div>
+
+                    {/* Explicit Complete Journey Action once all stops are resolved */}
+                    {canExecuteJourney && allStopsResolved && !activeBreak && (
+                      <div className="pt-1 flex items-center justify-between gap-2 rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2">
+                        <span className="text-emerald-800 font-medium">
+                          All stops are resolved. Complete the journey to finalize end GPS and daily summary.
+                        </span>
+                        <Button
+                          size="sm"
+                          disabled={visitActionsGated || savingGps}
+                          onClick={() => handleCompleteJourney(liveVisit)}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" /> Complete Journey
+                        </Button>
+                      </div>
+                    )}
 
                     {/* Recorded Breaks */}
                     {breaks.length > 0 && (
@@ -1657,7 +2827,10 @@ export const VisitsPage: React.FC = () => {
                             key={b.id}
                             className="text-[11px] text-slate-600 flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200/70"
                           >
-                            <span>{b.label}</span>
+                            <span>
+                              {b.label}
+                              {b.reason ? ` — ${b.reason}` : ''}
+                            </span>
                             <span className="font-mono">
                               {b.startedAt} – {b.endedAt ?? 'Active'}
                               {b.durationMinutes !== undefined ? ` (${b.durationMinutes}m)` : ''}
@@ -1783,28 +2956,6 @@ export const VisitsPage: React.FC = () => {
                 >
                   <ShoppingCart className="w-3.5 h-3.5" /> Create Sales Order
                 </Button>
-              </div>
-
-              {/* Audit History Timeline */}
-              <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2">
-                  Audit & Activity History
-                </h4>
-                {(!viewVisit.auditHistory || viewVisit.auditHistory.length === 0) ? (
-                  <p className="text-xs text-slate-500">Initial schedule recorded ({viewVisit.plannedDate} {viewVisit.plannedTime}).</p>
-                ) : (
-                  <div className="space-y-2">
-                    {viewVisit.auditHistory.map((h, i) => (
-                      <div key={i} className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-white">
-                        <div className="flex items-center justify-between text-slate-500">
-                          <span className="font-semibold text-slate-800">{h.action}</span>
-                          <span className="font-mono">{h.at}</span>
-                        </div>
-                        <p className="text-slate-600 mt-0.5">By {h.by}{h.details ? ` — ${h.details}` : ''}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             </div>
           );
@@ -1991,47 +3142,109 @@ export const VisitsPage: React.FC = () => {
         </form>
       </Drawer>
 
-      {/* Complete Stop Task Drawer */}
+      {/* Complete Stop Meeting Drawer */}
       <Drawer
         open={Boolean(completingStop)}
         onClose={() => setCompletingStop(null)}
-        title={`Complete Stop #${completingStop?.stop.sequence ?? ''} — ${completingStop?.stop.locationName ?? ''}`}
-        subtitle={completingStop?.stop.taskTitle || completingStop?.visit.customerName}
+        title={`Complete Meeting #${completingStop?.stop.sequence ?? ''} — ${completingStop?.stop.destinationName || completingStop?.stop.locationName || ''}`}
+        subtitle={completingStop?.stop.purpose || completingStop?.visit.customerName}
       >
         <form onSubmit={handleConfirmCompleteStop} className="space-y-4 text-sm">
           <div>
-            <label className="block font-semibold text-slate-700 mb-1">Task Outcome *</label>
+            <label className="block font-semibold text-slate-700 mb-1">Meeting Outcome *</label>
             <select
               value={stopOutcome}
               onChange={(e) => setStopOutcome(e.target.value)}
               className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
             >
-              <option value="Task Completed">Task Completed</option>
-              <option value="Order Booked">Order Booked</option>
-              <option value="Payment Collected">Payment Collected</option>
-              <option value="Sample Approved">Sample Approved</option>
-              <option value="Follow-Up Needed">Follow-Up Needed</option>
-              <option value="Customer Unavailable">Customer Unavailable</option>
+              {MEETING_OUTCOME_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
             </select>
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">
-              Task Completion Details / Remarks *
+              Discussion &amp; Remarks *
             </label>
             <textarea
               rows={3}
               required
               value={stopRemarks}
               onChange={(e) => setStopRemarks(e.target.value)}
-              placeholder="Enter details of work completed at this stop..."
+              placeholder="Enter meeting discussion, order/payment notes, or next steps..."
+              className="w-full p-2.5 rounded-lg border border-slate-200"
+            />
+          </div>
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={stopFollowUpRequired || stopOutcome === 'Follow-up Required'}
+                onChange={(e) => setStopFollowUpRequired(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Schedule next follow-up in Calendar
+            </label>
+            {(stopFollowUpRequired || stopOutcome === 'Follow-up Required') && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Next Follow-up Date
+                </label>
+                <input
+                  type="date"
+                  value={stopNextFollowUpDate}
+                  onChange={(e) => setStopNextFollowUpDate(e.target.value)}
+                  className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs"
+                />
+              </div>
+            )}
+          </div>
+          <ModalActions>
+            <ModalCancelButton />
+            <Button type="submit" disabled={savingGps}>
+              Save &amp; Complete Meeting
+            </Button>
+          </ModalActions>
+        </form>
+      </Drawer>
+
+      {/* Stop Exception Drawer */}
+      <Drawer
+        open={Boolean(exceptionStopTarget)}
+        onClose={() => setExceptionStopTarget(null)}
+        title={`Stop Exception #${exceptionStopTarget?.stop.sequence ?? ''} — ${exceptionStopTarget?.stop.destinationName || exceptionStopTarget?.stop.locationName || ''}`}
+        subtitle="Record reason for skipping or being unable to complete this stop"
+      >
+        <form onSubmit={handleConfirmStopException} className="space-y-4 text-sm">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Exception Type *</label>
+            <select
+              value={exceptionStopStatus}
+              onChange={(e) =>
+                setExceptionStopStatus(e.target.value as 'Skipped' | 'Unable to Complete')
+              }
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+            >
+              <option value="Unable to Complete">Unable to Complete</option>
+              <option value="Skipped">Skipped</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Reason / Remarks *</label>
+            <textarea
+              rows={3}
+              required
+              value={exceptionStopReason}
+              onChange={(e) => setExceptionStopReason(e.target.value)}
+              placeholder="Explain why this stop could not be completed..."
               className="w-full p-2.5 rounded-lg border border-slate-200"
             />
           </div>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit" disabled={savingGps}>
-              Save & Complete Task
-            </Button>
+            <Button type="submit">Save Exception</Button>
           </ModalActions>
         </form>
       </Drawer>

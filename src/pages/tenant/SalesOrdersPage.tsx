@@ -8,6 +8,7 @@ import {
   Lock,
   Plus,
   Receipt,
+  RefreshCw,
   Search,
   Trash2,
   Truck,
@@ -58,6 +59,8 @@ export const SalesOrdersPage: React.FC = () => {
   const [reservationError, setReservationError] = useState<string | null>(null);
   const [directOpen, setDirectOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [reorderSourceNumber, setReorderSourceNumber] = useState<string | null>(null);
+  const [reorderWarnings, setReorderWarnings] = useState<string[]>([]);
 
   const tenantToday = getTenantTodayDate(tenant?.timezone);
   const addDaysIso = (baseIso: string, days: number) => {
@@ -166,12 +169,123 @@ export const SalesOrdersPage: React.FC = () => {
     );
     setDirectOpen(true);
     setFormError(null);
+    setReorderSourceNumber(null);
+    setReorderWarnings([]);
   };
+
+  const openReorderFromOrder = (o: SalesOrderRecord) => {
+    const cust = customers.find((c) => c.id === o.customerId);
+    const warnings: string[] = [];
+    const refreshedLines: CommercialLineItem[] = o.lines.map((l, idx) => {
+      const prod = products.find((p) => p.id === l.productId);
+      const variant = prod?.variants.find((v) => v.id === l.variantId);
+      const liveUnitPrice = variant?.sellingPrice ?? l.unitPrice;
+      const liveTaxPct = prod?.taxPercent ?? l.taxPct;
+      if (variant && variant.sellingPrice !== l.unitPrice) {
+        warnings.push(
+          `${l.sku}: price updated to ${fmt(liveUnitPrice)} (was ${fmt(l.unitPrice)})`
+        );
+      }
+      return {
+        id: `ro-${Date.now()}-${idx}`,
+        productId: l.productId,
+        productName: prod?.name ?? l.productName,
+        variantId: l.variantId,
+        sku: variant?.sku ?? l.sku,
+        unit: prod?.unit ?? l.unit,
+        quantity: l.quantity,
+        unitPrice: liveUnitPrice,
+        discountPct: 0,
+        taxPct: liveTaxPct,
+      };
+    });
+
+    const hasShortfall = refreshedLines.some((l) => {
+      const bal = balances.find(
+        (b) => b.variantId === l.variantId && b.warehouseId === o.warehouseId
+      );
+      return (bal ? computeAvailableStock(bal) : 0) < l.quantity;
+    });
+
+    setCustId(o.customerId);
+    setCustAddress(
+      cust
+        ? [cust.address, cust.city].filter(Boolean).join(', ')
+        : o.customerAddress ?? ''
+    );
+    setWhId(o.warehouseId);
+    setDeliveryDate(addDaysIso(tenantToday, 4));
+    setPaymentTerms(o.paymentTerms || 'Net 30 Days');
+    setInitialStatus('Draft');
+    setSubmitForApproval(false);
+    setLines(refreshedLines);
+    setFormError(null);
+    setReorderSourceNumber(o.orderNumber);
+    setReorderWarnings(warnings);
+    setViewingOrder(null);
+    setDirectOpen(true);
+    addToast({
+      title: `Repeating ${o.orderNumber}`,
+      description: hasShortfall
+        ? 'Insufficient stock in the selected warehouse. Switch location or adjust quantities.'
+        : 'Live catalogue prices and warehouse stock checked.',
+      tone: hasShortfall || warnings.length > 0 ? 'warning' : 'info',
+    });
+  };
+
+  const allOrderLocations = useMemo(
+    () => [
+      ...warehouses.map((w) => ({ id: w.id, name: w.name })),
+      ...stores.map((s) => ({ id: s.id, name: s.name })),
+    ],
+    [warehouses, stores]
+  );
+
+  const selectedWhName =
+    allOrderLocations.find((l) => l.id === whId)?.name ?? 'selected warehouse';
+
+  const lineStockIssues = useMemo(() => {
+    if (!whId || lines.length === 0) return [];
+    return lines
+      .map((l) => {
+        const bal = balances.find(
+          (b) => b.variantId === l.variantId && b.warehouseId === whId
+        );
+        const avail = bal ? computeAvailableStock(bal) : 0;
+        if (l.quantity > avail) {
+          return `${l.sku}: requested ${l.quantity}, only ${avail} available in ${selectedWhName}`;
+        }
+        return null;
+      })
+      .filter((msg): msg is string => Boolean(msg));
+  }, [balances, lines, whId, selectedWhName]);
+
+  const alternateFulfillableLocation = useMemo(() => {
+    if (lineStockIssues.length === 0 || lines.length === 0) return null;
+    return (
+      allOrderLocations.find(
+        (loc) =>
+          loc.id !== whId &&
+          lines.every((l) => {
+            const bal = balances.find(
+              (b) => b.variantId === l.variantId && b.warehouseId === loc.id
+            );
+            return (bal ? computeAvailableStock(bal) : 0) >= l.quantity;
+          })
+      ) ?? null
+    );
+  }, [allOrderLocations, balances, lineStockIssues.length, lines, whId]);
 
   const handleCreateDirect = (e: React.FormEvent) => {
     e.preventDefault();
     if (lines.length === 0) {
       setFormError('Add at least one product line item before creating the order.');
+      return;
+    }
+    if (lineStockIssues.length > 0) {
+      setFormError(
+        `Cannot place order: ${lineStockIssues[0]}. Switch to a warehouse with stock, reduce quantity, or restock in Inventory.`
+      );
       return;
     }
     setFormError(null);
@@ -359,6 +473,22 @@ export const SalesOrdersPage: React.FC = () => {
                         >
                           <Eye className="w-4 h-4" />
                         </button>
+                        {canCreate &&
+                          (o.status === 'Confirmed' ||
+                            o.status === 'Processing' ||
+                            o.status === 'Ready for Dispatch' ||
+                            o.status === 'Dispatched' ||
+                            o.status === 'Completed') && (
+                            <button
+                              type="button"
+                              onClick={() => openReorderFromOrder(o)}
+                              title="Repeat / Reorder"
+                              aria-label={`Reorder ${o.orderNumber}`}
+                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-indigo-600 hover:bg-indigo-50 hover:border-indigo-200 transition-colors"
+                            >
+                              <RefreshCw className="w-4 h-4" />
+                            </button>
+                          )}
                         {(can('sales_orders', 'edit') || canCreate) && (
                           <button
                             type="button"
@@ -384,11 +514,62 @@ export const SalesOrdersPage: React.FC = () => {
       <Drawer
         open={directOpen}
         onClose={() => setDirectOpen(false)}
-        title="Create Direct Sales Order"
-        subtitle="Check live warehouse availability and confirm to lock stock"
+        title={reorderSourceNumber ? `Repeat Order (${reorderSourceNumber})` : 'Create Direct Sales Order'}
+        subtitle={
+          reorderSourceNumber
+            ? 'Pre-filled from previous order with live catalogue pricing and warehouse stock checks'
+            : 'Check live warehouse availability and confirm to lock stock'
+        }
         size="lg"
       >
         <form onSubmit={handleCreateDirect} className="space-y-4 text-sm">
+          {(reorderWarnings.length > 0 || lineStockIssues.length > 0) && (
+            <div
+              className={`p-3 rounded-xl border space-y-1.5 ${
+                lineStockIssues.length > 0
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p className="font-semibold text-xs uppercase tracking-wide flex items-center gap-1.5">
+                  <AlertTriangle
+                    className={`w-3.5 h-3.5 ${
+                      lineStockIssues.length > 0 ? 'text-rose-700' : 'text-amber-700'
+                    }`}
+                  />
+                  Live Stock &amp; Price Checks
+                </p>
+                {alternateFulfillableLocation && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWhId(alternateFulfillableLocation.id);
+                      setFormError(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition-colors"
+                  >
+                    Switch to {alternateFulfillableLocation.name}
+                  </button>
+                )}
+              </div>
+              <ul className="list-disc pl-4 text-xs space-y-0.5">
+                {lineStockIssues.map((msg, idx) => (
+                  <li key={`stk-${idx}`} className="font-medium">
+                    {msg}
+                  </li>
+                ))}
+                {reorderWarnings.map((w, idx) => (
+                  <li key={`prc-${idx}`}>{w}</li>
+                ))}
+              </ul>
+              {lineStockIssues.length > 0 && !alternateFulfillableLocation && (
+                <p className="text-[11px] font-medium text-rose-700">
+                  No warehouse/store currently has enough stock — reduce quantity, change SKU, or restock in Inventory.
+                </p>
+              )}
+            </div>
+          )}
           {formError && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium">
               {formError}
@@ -512,7 +693,17 @@ export const SalesOrdersPage: React.FC = () => {
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">Create Direct Order</Button>
+            <Button
+              type="submit"
+              disabled={lineStockIssues.length > 0}
+              title={
+                lineStockIssues.length > 0
+                  ? 'Insufficient available stock at the selected warehouse/store'
+                  : undefined
+              }
+            >
+              Create Direct Order
+            </Button>
           </ModalActions>
         </form>
       </Drawer>
@@ -683,6 +874,20 @@ export const SalesOrdersPage: React.FC = () => {
                   <Receipt className="w-3.5 h-3.5" /> View Invoices
                 </Button>
               )}
+              {canCreate &&
+                (viewingOrder.status === 'Confirmed' ||
+                  viewingOrder.status === 'Processing' ||
+                  viewingOrder.status === 'Ready for Dispatch' ||
+                  viewingOrder.status === 'Dispatched' ||
+                  viewingOrder.status === 'Completed') && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openReorderFromOrder(viewingOrder)}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Reorder
+                  </Button>
+                )}
               {(viewingOrder.status === 'Draft' ||
                 viewingOrder.status === 'Pending Approval' ||
                 viewingOrder.status === 'Confirmed') && (

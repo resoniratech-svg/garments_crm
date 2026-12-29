@@ -7,6 +7,7 @@ import {
 import {
   buildAccountsManagerProfile,
   buildBillingStaffProfile,
+  buildInHouseSalesProfile,
   buildInventoryManagerProfile,
   buildSalesExecutiveProfile,
   buildSalesManagerProfile,
@@ -154,6 +155,15 @@ export function buildStandardRoleTemplates(): RoleTemplate[] {
       profile: buildStoreSalesExecutiveProfile(),
     },
     {
+      id: 'tpl-inhouse-sales',
+      name: 'In-House Sales',
+      category: 'store_sales_executive',
+      description: 'Handles office/showroom sales, inbound leads, calls, quotations, direct sales orders, and repeat orders without field travel.',
+      isSystemTemplate: true,
+      createdBy: 'Resonira Standard Template',
+      profile: buildInHouseSalesProfile(),
+    },
+    {
       id: 'tpl-inventory-staff',
       name: 'Inventory Staff',
       category: 'inventory_staff',
@@ -185,7 +195,7 @@ function enrichEmployees(tenantId: 'alpha' | 'beta' | 'gamma'): EmployeeRecord[]
     const reportingMgr =
       u.roleCategory === 'company_super_admin'
         ? undefined
-        : u.roleCategory === 'field_sales_executive'
+        : u.roleCategory === 'field_sales_executive' || u.roleCategory === 'store_sales_executive'
         ? salesMgr
         : u.roleCategory === 'company_admin'
         ? superAdmin

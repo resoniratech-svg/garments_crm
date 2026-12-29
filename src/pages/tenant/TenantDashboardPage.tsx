@@ -559,7 +559,8 @@ export const TenantDashboardPage: React.FC = () => {
                 Launch POS Counter
               </Button>
             )}
-            {can('quotations', 'create') && role === 'field_sales_executive' && (
+            {can('quotations', 'create') &&
+              (role === 'field_sales_executive' || role === 'store_sales_executive') && (
               <Button size="sm" onClick={() => navigate('/quotations')}>
                 <FileText className="w-3.5 h-3.5" />
                 New Quotation

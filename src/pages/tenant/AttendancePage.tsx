@@ -128,7 +128,11 @@ export const AttendancePage: React.FC = () => {
     setCheckingGps(true);
     try {
       const gps = await captureBrowserGps();
-      checkInAttendance(gps.permissionDenied, undefined, gps.coordinates, gps.unavailable);
+      checkInAttendance(gps.permissionDenied, undefined, gps.coordinates, gps.unavailable, {
+        accuracyMeters: gps.accuracyMeters,
+        capturedAddress: gps.capturedAddress,
+        captureStatus: gps.captureStatus,
+      });
     } finally {
       setCheckingGps(false);
     }
@@ -139,7 +143,10 @@ export const AttendancePage: React.FC = () => {
     setCheckingGps(true);
     try {
       const gps = await captureBrowserGps();
-      checkOutAttendance(todayMyRecord.id, undefined, gps.coordinates);
+      checkOutAttendance(todayMyRecord.id, undefined, gps.coordinates, {
+        accuracyMeters: gps.accuracyMeters,
+        capturedAddress: gps.capturedAddress,
+      });
     } finally {
       setCheckingGps(false);
     }
@@ -298,9 +305,15 @@ export const AttendancePage: React.FC = () => {
                       className="inline-flex items-center gap-1 text-xs font-mono text-indigo-600 hover:underline"
                     >
                       <MapPin className="w-3 h-3" />
-                      {todayMyRecord.coordinates.lat.toFixed(4)}, {todayMyRecord.coordinates.lng.toFixed(4)}
+                      {todayMyRecord.coordinates.lat.toFixed(5)}, {todayMyRecord.coordinates.lng.toFixed(5)}
+                      {todayMyRecord.accuracyMeters ? ` (±${todayMyRecord.accuracyMeters}m)` : ''}
                       <ExternalLink className="w-2.5 h-2.5" />
                     </a>
+                  )}
+                  {todayMyRecord.capturedAddress && (
+                    <span className="text-xs text-slate-600">
+                      • {todayMyRecord.capturedAddress}
+                    </span>
                   )}
                 </div>
               )}

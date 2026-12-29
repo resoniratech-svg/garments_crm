@@ -11,14 +11,19 @@ import {
   Package,
   Plus,
   QrCode,
+  RefreshCw,
   Search,
+  Truck,
   Wallet,
+  XCircle,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { computeAvailableStock } from '@/data/inventoryData';
-import { StockBalanceRecord, StockMovementType } from '@/types/erp';
+import { ReorderRequestRecord, StockBalanceRecord, StockMovementType } from '@/types/erp';
+
+const EMPTY_REORDER_REQUESTS: ReorderRequestRecord[] = [];
 import {
   Button,
   Card,
@@ -65,13 +70,19 @@ export const InventoryPage: React.FC = () => {
   const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
+  const reorderRequests = useAppStore(
+    (s) => s.tenantReorderRequests[s.activeTenantId] ?? EMPTY_REORDER_REQUESTS
+  );
   const recordStockOperation = useAppStore((s) => s.recordStockOperation);
   const updateReorderLevel = useAppStore((s) => s.updateReorderLevel);
+  const createReorderRequest = useAppStore((s) => s.createReorderRequest);
+  const receiveReorderRequest = useAppStore((s) => s.receiveReorderRequest);
+  const cancelReorderRequest = useAppStore((s) => s.cancelReorderRequest);
 
   const { user, tenant, can, canSeeSensitive, hasCapability } = usePermissions();
   const branches = tenant?.branches ?? [];
 
-  const [tab, setTab] = useState<'all' | 'low_stock'>('all');
+  const [tab, setTab] = useState<'all' | 'low_stock' | 'reorders'>('all');
   const [search, setSearch] = useState('');
   const [whFilter, setWhFilter] = useState('all');
 
@@ -102,6 +113,54 @@ export const InventoryPage: React.FC = () => {
   // View Stock Detail Modal
   const [viewBalanceId, setViewBalanceId] = useState<string | null>(null);
   const [reorderDraft, setReorderDraft] = useState<number>(20);
+
+  // Reorder Stock Drawer (Warehouse Transfer only)
+  const [reorderTarget, setReorderTarget] = useState<StockBalanceRecord | null>(null);
+  const [reorderQty, setReorderQty] = useState<number>(20);
+  const [reorderSourceWhId, setReorderSourceWhId] = useState<string>('');
+  const [reorderNotes, setReorderNotes] = useState<string>('');
+  const [reorderError, setReorderError] = useState<string | null>(null);
+
+  const openReorderDrawer = (b: StockBalanceRecord) => {
+    const avail = computeAvailableStock(b);
+    const suggested = Math.max(b.reorderLevel * 2 - avail, 10);
+    const otherStockLocations = balances.filter(
+      (other) =>
+        other.variantId === b.variantId &&
+        other.warehouseId !== b.warehouseId &&
+        computeAvailableStock(other) > 0
+    );
+    setReorderTarget(b);
+    setReorderQty(suggested);
+    setReorderSourceWhId(otherStockLocations[0]?.warehouseId ?? '');
+    setReorderNotes('');
+    setReorderError(null);
+  };
+
+  const handleSubmitReorder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reorderTarget) return;
+    const res = createReorderRequest({
+      balanceId: reorderTarget.id,
+      fulfillmentType: 'Warehouse Transfer',
+      requestedQty: reorderQty,
+      sourceWarehouseId: reorderSourceWhId,
+      notes: reorderNotes,
+    });
+    if (!res.ok) {
+      setReorderError(res.error || 'Could not create reorder.');
+      return;
+    }
+    setReorderTarget(null);
+  };
+
+  const openReordersCount = useMemo(
+    () =>
+      reorderRequests.filter(
+        (r) => r.status === 'Requested' || r.status === 'Ordered' || r.status === 'In Transit'
+      ).length,
+    [reorderRequests]
+  );
 
   const allLocations = useMemo(
     () => [
@@ -479,10 +538,24 @@ export const InventoryPage: React.FC = () => {
           >
             Low-Stock Alerts ({lowStockRows.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('reorders')}
+            className={cn(
+              'px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5',
+              tab === 'reorders'
+                ? 'bg-accent text-white border-accent'
+                : 'bg-white text-slate-600 border-slate-200'
+            )}
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Replenishment / Reorders ({openReordersCount} open)
+          </button>
         </div>
       </div>
 
       {/* Filter Bar */}
+      {tab !== 'reorders' && (
       <Card>
         <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="relative flex-1 max-w-md">
@@ -509,8 +582,125 @@ export const InventoryPage: React.FC = () => {
           </select>
         </CardContent>
       </Card>
+      )}
 
-      {/* Variant Stock Balances Table */}
+      {/* Replenishment / Reorders Table */}
+      {tab === 'reorders' ? (
+        <Card className="overflow-hidden">
+          {reorderRequests.length === 0 ? (
+            <CardContent className="p-6">
+              <EmptyState
+                icon={<RefreshCw className="w-6 h-6" />}
+                title="No replenishment reorders yet"
+                description="Click Reorder on any low-stock SKU in All Stock Balances or Low-Stock Alerts."
+              />
+            </CardContent>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-100 text-[11.5px] font-semibold uppercase tracking-wider text-slate-400 bg-slate-50/70">
+                    <th className="py-3 px-4">Reorder #</th>
+                    <th className="py-3 px-3">SKU &amp; Product</th>
+                    <th className="py-3 px-3">Target Location</th>
+                    <th className="py-3 px-3">Source / Supplier</th>
+                    <th className="py-3 px-3 text-right">Qty</th>
+                    <th className="py-3 px-3">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {reorderRequests.map((r) => {
+                    const isOpen =
+                      r.status === 'Requested' ||
+                      r.status === 'Ordered' ||
+                      r.status === 'In Transit';
+                    const tone =
+                      r.status === 'Received'
+                        ? 'success'
+                        : r.status === 'Cancelled'
+                          ? 'neutral'
+                          : r.status === 'In Transit'
+                            ? 'info'
+                            : 'warning';
+                    return (
+                      <tr key={r.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 font-mono text-[13px] font-semibold text-slate-800 whitespace-nowrap">
+                          <div>{r.reorderNumber}</div>
+                          <div className="text-[11px] font-normal text-slate-400">{r.requestedAt}</div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="font-semibold text-slate-900">{r.productName}</div>
+                          <div className="font-mono text-xs text-slate-500">{r.sku}</div>
+                        </td>
+                        <td className="py-3 px-3 text-slate-700 whitespace-nowrap">
+                          {r.targetWarehouseName}
+                        </td>
+                        <td className="py-3 px-3 text-slate-700 whitespace-nowrap">
+                          {r.fulfillmentType === 'Warehouse Transfer' ? (
+                            <span className="inline-flex items-center gap-1 text-xs">
+                              <Truck className="w-3.5 h-3.5 text-indigo-600" />
+                              Transfer from {r.sourceWarehouseName || 'Warehouse'}
+                            </span>
+                          ) : (
+                            <span className="text-xs">Supplier: {r.supplierName}</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                          {r.requestedQty}
+                          {r.status === 'Received' && r.receivedQty > 0 && (
+                            <span className="block text-[11px] font-normal text-emerald-700">
+                              Rec: {r.receivedQty}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <StatusPill tone={tone} hideIcon>
+                            {r.status}
+                          </StatusPill>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {canOperate && isOpen && r.fulfillmentType === 'Supplier Purchase' && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => receiveReorderRequest(r.id, r.requestedQty)}
+                              >
+                                <Check className="w-3.5 h-3.5 text-emerald-600" /> Mark Received
+                              </Button>
+                            )}
+                            {r.fulfillmentType === 'Warehouse Transfer' && r.linkedTransferId && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => navigate('/transfers')}
+                              >
+                                <Truck className="w-3.5 h-3.5" /> View Transfer
+                              </Button>
+                            )}
+                            {canOperate && isOpen && (
+                              <button
+                                type="button"
+                                onClick={() => cancelReorderRequest(r.id)}
+                                title="Cancel reorder"
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-rose-600 hover:border-rose-200 transition-colors"
+                              >
+                                <XCircle className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      ) : (
+      /* Variant Stock Balances Table */
       <Card className="overflow-hidden">
         {filtered.length === 0 ? (
           <CardContent className="p-6">
@@ -541,6 +731,11 @@ export const InventoryPage: React.FC = () => {
                   const isOut = avail <= 0;
                   const isCritical = avail <= Math.floor(b.reorderLevel * 0.4);
                   const isLow = avail < b.reorderLevel;
+                  const openReorder = reorderRequests.find(
+                    (r) =>
+                      r.balanceId === b.id &&
+                      (r.status === 'Requested' || r.status === 'Ordered' || r.status === 'In Transit')
+                  );
                   const matchedProd = products.find((p) => p.id === b.productId);
                   const matchedVar = matchedProd?.variants.find((v) => v.id === b.variantId);
                   const colour = b.colour ?? matchedVar?.colour ?? matchedVar?.attributes.Colour ?? '—';
@@ -578,19 +773,26 @@ export const InventoryPage: React.FC = () => {
                         {avail}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
-                        {isOut ? (
-                          <StatusPill tone="danger" hideIcon>
-                            Out of Stock (Min {b.reorderLevel})
-                          </StatusPill>
-                        ) : isLow ? (
-                          <StatusPill tone={isCritical ? 'danger' : 'warning'} hideIcon>
-                            {isCritical ? 'Critical' : 'Low Stock'} (Min {b.reorderLevel})
-                          </StatusPill>
-                        ) : (
-                          <StatusPill tone="success" hideIcon>
-                            In Stock (Min {b.reorderLevel})
-                          </StatusPill>
-                        )}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {isOut ? (
+                            <StatusPill tone="danger" hideIcon>
+                              Out of Stock (Min {b.reorderLevel})
+                            </StatusPill>
+                          ) : isLow ? (
+                            <StatusPill tone={isCritical ? 'danger' : 'warning'} hideIcon>
+                              {isCritical ? 'Critical' : 'Low Stock'} (Min {b.reorderLevel})
+                            </StatusPill>
+                          ) : (
+                            <StatusPill tone="success" hideIcon>
+                              In Stock (Min {b.reorderLevel})
+                            </StatusPill>
+                          )}
+                          {openReorder && (
+                            <StatusPill tone="info" hideIcon>
+                              On Order: +{openReorder.requestedQty}
+                            </StatusPill>
+                          )}
+                        </div>
                       </td>
                       {showValuation && (
                         <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-800">
@@ -598,18 +800,31 @@ export const InventoryPage: React.FC = () => {
                         </td>
                       )}
                       <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReorderDraft(b.reorderLevel);
-                            setViewBalanceId(b.id);
-                          }}
-                          title="View stock details"
-                          aria-label={`View stock for ${b.sku}`}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
-                        >
-                          <Eye className="w-4 h-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          {canOperate && isLow && !openReorder && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openReorderDrawer(b)}
+                              aria-label={`Reorder ${b.sku}`}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5 text-accent" /> Reorder
+                            </Button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReorderDraft(b.reorderLevel);
+                              setViewBalanceId(b.id);
+                            }}
+                            title="View stock details"
+                            aria-label={`View stock for ${b.sku}`}
+                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -619,6 +834,7 @@ export const InventoryPage: React.FC = () => {
           </div>
         )}
       </Card>
+      )}
 
       {/* Stock Operation Modal */}
       <Drawer
@@ -1433,6 +1649,23 @@ export const InventoryPage: React.FC = () => {
 
               {/* Footer Actions */}
               <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                {canOperate && isLow && !reorderRequests.some(
+                  (r) =>
+                    r.balanceId === viewBalance.id &&
+                    (r.status === 'Requested' || r.status === 'Ordered' || r.status === 'In Transit')
+                ) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      const target = viewBalance;
+                      setViewBalanceId(null);
+                      openReorderDrawer(target);
+                    }}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Reorder Stock
+                  </Button>
+                )}
                 {canOperate && (
                   <Button
                     type="button"
@@ -1456,6 +1689,118 @@ export const InventoryPage: React.FC = () => {
                 </Button>
               </div>
             </div>
+          );
+        })()}
+      </Drawer>
+
+      {/* Reorder Stock Drawer */}
+      <Drawer
+        open={Boolean(reorderTarget)}
+        onClose={() => setReorderTarget(null)}
+        title={`Reorder Stock — ${reorderTarget?.sku ?? ''}`}
+        subtitle={
+          reorderTarget
+            ? `${reorderTarget.productName} • ${reorderTarget.warehouseName}`
+            : undefined
+        }
+      >
+        {reorderTarget && (() => {
+          const targetAvail = computeAvailableStock(reorderTarget);
+          const otherLocations = allLocations.filter(
+            (loc) => loc.id !== reorderTarget.warehouseId
+          );
+          return (
+            <form onSubmit={handleSubmitReorder} className="space-y-4 text-sm">
+              {reorderError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium">
+                  {reorderError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-slate-400">Available</p>
+                  <p className="font-mono font-bold text-rose-700 text-base">{targetAvail}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-slate-400">Min Level</p>
+                  <p className="font-mono font-semibold text-slate-800 text-base">{reorderTarget.reorderLevel}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-slate-400">Suggested</p>
+                  <p className="font-mono font-semibold text-indigo-700 text-base">
+                    {Math.max(reorderTarget.reorderLevel * 2 - targetAvail, 10)}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Source Warehouse / Store *
+                </label>
+                <select
+                  value={reorderSourceWhId}
+                  onChange={(e) => setReorderSourceWhId(e.target.value)}
+                  required
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                >
+                  <option value="">Select source warehouse / store...</option>
+                  {otherLocations.map((loc) => {
+                    const bal = balances.find(
+                      (b) => b.variantId === reorderTarget.variantId && b.warehouseId === loc.id
+                    );
+                    const av = bal ? computeAvailableStock(bal) : 0;
+                    return (
+                      <option key={loc.id} value={loc.id} disabled={av <= 0}>
+                        {loc.name} ({loc.kind}) — {av} available
+                      </option>
+                    );
+                  })}
+                </select>
+                {otherLocations.every((loc) => {
+                  const bal = balances.find(
+                    (b) => b.variantId === reorderTarget.variantId && b.warehouseId === loc.id
+                  );
+                  return (bal ? computeAvailableStock(bal) : 0) <= 0;
+                }) && (
+                  <p className="mt-1.5 text-xs text-amber-700">
+                    No other warehouse or store currently has available stock for this SKU.
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Reorder Quantity *</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={reorderQty}
+                  onChange={(e) => setReorderQty(Math.max(1, Number(e.target.value) || 1))}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Notes</label>
+                <textarea
+                  rows={2}
+                  value={reorderNotes}
+                  onChange={(e) => setReorderNotes(e.target.value)}
+                  placeholder="Urgency, batch notes, or delivery instructions..."
+                  className="w-full p-2.5 rounded-lg border border-slate-200"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                <Button type="button" variant="ghost" size="sm" onClick={() => setReorderTarget(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={!reorderSourceWhId}>
+                  <RefreshCw className="w-3.5 h-3.5" /> Submit Reorder
+                </Button>
+              </div>
+            </form>
           );
         })()}
       </Drawer>
