@@ -2,9 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { FRONTEND_TO_BACKEND_LEAD_STATUS } from '@/services/crmMapper';
-import { type BackendUserPayload } from '@/services/rbacMapper';
-import { LeadRecord, LeadStatus } from '@/types/erp';
+import {
+  type BackendUserPayload,
+  filterSalesAssignableEmployees,
+  isSalesAssignableRoleCategory,
+} from '@/services/rbacMapper';
+import { LeadRecord } from '@/types/erp';
 import { Button, Drawer, ModalActions, ModalCancelButton } from '@/components/ui/primitives';
 
 export const LEAD_SOURCES = [
@@ -15,14 +18,6 @@ export const LEAD_SOURCES = [
   'Cold Call',
   'Social Media',
   'Partner',
-];
-
-export const LEAD_STATUSES: LeadStatus[] = [
-  'New',
-  'Interested',
-  'Qualified',
-  'Converted',
-  'Lost',
 ];
 
 interface LeadEditorDrawerProps {
@@ -42,7 +37,9 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
   const { user, tenant } = usePermissions();
 
   const isEdit = Boolean(lead);
-  const [activeEmployees, setActiveEmployees] = useState<Array<{ id: string; name: string }>>([]);
+  const [activeEmployees, setActiveEmployees] = useState<
+    Array<{ id: string; name: string; roleLabel: string }>
+  >([]);
   const [saving, setSaving] = useState(false);
 
   const [leadName, setLeadName] = useState('');
@@ -55,7 +52,6 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
   const [leadSourceError, setLeadSourceError] = useState('');
   const [assignedEmployeeId, setAssignedEmployeeId] = useState('');
   const [branchId, setBranchId] = useState('');
-  const [status, setStatus] = useState<LeadStatus>('New');
   const [notes, setNotes] = useState('');
 
   const extractTenDigits = (raw: string) => {
@@ -86,7 +82,6 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
       }
       setAssignedEmployeeId(lead.assignedEmployeeId);
       setBranchId(lead.branchId);
-      setStatus(lead.status);
       setNotes(lead.notes);
     } else {
       setLeadName('');
@@ -95,32 +90,55 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
       setEmail('');
       setLeadSource('Walk-in');
       setCustomLeadSource('');
-      setAssignedEmployeeId(user?.id || '');
+      setAssignedEmployeeId(
+        user && isSalesAssignableRoleCategory(user.roleCategory) ? user.id : ''
+      );
       setBranchId(user?.branchId || tenant?.branches[0]?.id || '');
-      setStatus('New');
       setNotes('');
     }
 
     apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100')
       .then((res) => {
         if (!active) return;
-        const emps = (res.items ?? [])
-          .filter((u) => u.status === 'ACTIVE')
-          .map((u) => ({
-            id: u.id,
-            name: `${u.firstName} ${u.lastName}`.trim(),
-          }));
-        if (emps.length === 0 && user) {
-          emps.push({ id: user.id, name: user.name });
+        const emps = filterSalesAssignableEmployees(res.items ?? []);
+        if (
+          lead?.assignedEmployeeId &&
+          !emps.some((e) => e.id === lead.assignedEmployeeId)
+        ) {
+          emps.unshift({
+            id: lead.assignedEmployeeId,
+            name: lead.assignedEmployeeName || 'Current Owner',
+            roleLabel: 'Assigned',
+          });
         }
         setActiveEmployees(emps);
         if (!lead) {
-          setAssignedEmployeeId((prev) => prev || user?.id || emps[0]?.id || '');
+          const selfSalesId =
+            user && isSalesAssignableRoleCategory(user.roleCategory) && emps.some((e) => e.id === user.id)
+              ? user.id
+              : '';
+          setAssignedEmployeeId((prev) => {
+            if (prev && emps.some((e) => e.id === prev)) return prev;
+            return selfSalesId || emps[0]?.id || '';
+          });
         }
       })
       .catch(() => {
-        if (!active || !user) return;
-        setActiveEmployees([{ id: user.id, name: user.name }]);
+        if (!active) return;
+        const fallback: Array<{ id: string; name: string; roleLabel: string }> = [];
+        if (user && isSalesAssignableRoleCategory(user.roleCategory)) {
+          fallback.push({ id: user.id, name: user.name, roleLabel: user.roleLabel });
+        } else if (lead?.assignedEmployeeId) {
+          fallback.push({
+            id: lead.assignedEmployeeId,
+            name: lead.assignedEmployeeName || 'Assigned',
+            roleLabel: 'Assigned',
+          });
+        }
+        setActiveEmployees(fallback);
+        if (!lead) {
+          setAssignedEmployeeId(fallback[0]?.id || '');
+        }
       });
 
     return () => {
@@ -146,7 +164,7 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
 
     setSaving(true);
     try {
-      const payload = {
+      const basePayload = {
         leadName: leadName.trim(),
         companyName: companyName.trim() || null,
         mobileNumber,
@@ -155,20 +173,22 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
         customLeadSource: leadSource === 'Other' ? customLeadSource.trim() : null,
         assignedEmployeeId: assignedEmployeeId || undefined,
         branchId: branchId || null,
-        status: FRONTEND_TO_BACKEND_LEAD_STATUS[status],
         notes: notes.trim() || null,
       };
 
       if (isEdit && lead) {
         await apiRequest(`/leads/${lead.id}`, {
           method: 'PATCH',
-          body: payload,
+          body: basePayload,
         });
         addToast({ title: 'Lead updated', tone: 'success' });
       } else {
         await apiRequest('/leads', {
           method: 'POST',
-          body: payload,
+          body: {
+            ...basePayload,
+            status: 'NEW',
+          },
         });
         addToast({ title: 'Lead created', tone: 'success' });
       }
@@ -261,61 +281,44 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Lead Source</label>
-            <select
-              value={leadSource}
-              onChange={(e) => {
-                setLeadSource(e.target.value);
-                if (e.target.value !== 'Other') {
-                  setCustomLeadSource('');
-                  setLeadSourceError('');
-                }
-              }}
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-            >
-              {LEAD_SOURCES.map((src) => (
-                <option key={src} value={src}>
-                  {src}
-                </option>
-              ))}
-              <option value="Other">Other</option>
-            </select>
-            {leadSource === 'Other' && (
-              <div className="mt-2">
-                <input
-                  type="text"
-                  required
-                  value={customLeadSource}
-                  onChange={(e) => {
-                    setCustomLeadSource(e.target.value);
-                    if (leadSourceError && e.target.value.trim()) setLeadSourceError('');
-                  }}
-                  placeholder="Enter lead source manually"
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                />
-                {leadSourceError && (
-                  <p className="text-xs text-rose-600 mt-1">{leadSourceError}</p>
-                )}
-              </div>
-            )}
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Lead Status</label>
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value as LeadStatus)}
-              disabled={lead?.status === 'Converted'}
-              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white disabled:bg-slate-100"
-            >
-              {LEAD_STATUSES.filter((s) => s !== 'Converted' || lead?.status === 'Converted').map((st) => (
-                <option key={st} value={st}>
-                  {st}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div>
+          <label className="block font-semibold text-slate-700 mb-1">Lead Source</label>
+          <select
+            value={leadSource}
+            onChange={(e) => {
+              setLeadSource(e.target.value);
+              if (e.target.value !== 'Other') {
+                setCustomLeadSource('');
+                setLeadSourceError('');
+              }
+            }}
+            className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+          >
+            {LEAD_SOURCES.map((src) => (
+              <option key={src} value={src}>
+                {src}
+              </option>
+            ))}
+            <option value="Other">Other</option>
+          </select>
+          {leadSource === 'Other' && (
+            <div className="mt-2">
+              <input
+                type="text"
+                required
+                value={customLeadSource}
+                onChange={(e) => {
+                  setCustomLeadSource(e.target.value);
+                  if (leadSourceError && e.target.value.trim()) setLeadSourceError('');
+                }}
+                placeholder="Enter lead source manually"
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+              />
+              {leadSourceError && (
+                <p className="text-xs text-rose-600 mt-1">{leadSourceError}</p>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -326,11 +329,15 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
               onChange={(e) => setAssignedEmployeeId(e.target.value)}
               className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
             >
-              {activeEmployees.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.name}
-                </option>
-              ))}
+              {activeEmployees.length === 0 ? (
+                <option value="">No Sales Manager / Field / Store Executive</option>
+              ) : (
+                activeEmployees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.name} ({emp.roleLabel})
+                  </option>
+                ))
+              )}
             </select>
           </div>
           <div>

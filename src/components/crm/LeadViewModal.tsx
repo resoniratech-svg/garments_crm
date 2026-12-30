@@ -6,6 +6,7 @@ import {
   Pencil,
   Phone,
   PhoneCall,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '@/services/apiClient';
@@ -41,6 +42,7 @@ interface LeadViewModalProps {
   lead: LeadRecord | null;
   onClose: () => void;
   onEdit: (lead: LeadRecord) => void;
+  onConvert?: (lead: LeadRecord) => void;
   onUpdated?: () => void;
 }
 
@@ -48,6 +50,7 @@ export const LeadViewModal: React.FC<LeadViewModalProps> = ({
   lead,
   onClose,
   onEdit,
+  onConvert,
   onUpdated,
 }) => {
   const addToast = useAppStore((s) => s.addToast);
@@ -183,27 +186,6 @@ export const LeadViewModal: React.FC<LeadViewModalProps> = ({
                 <StatusPill tone={LEAD_STATUS_TONE[lead.status]}>
                   {lead.status}
                 </StatusPill>
-                {lead.status !== 'Converted' &&
-                  lead.status !== 'Lost' &&
-                  can('leads', 'edit') && (
-                    <div className="inline-flex items-center gap-1 ml-1">
-                      {(['New', 'Interested', 'Qualified'] as LeadStatus[]).map((st) => (
-                        <button
-                          key={st}
-                          type="button"
-                          disabled={savingStatus}
-                          onClick={() => handleStatusChange(st)}
-                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-colors ${
-                            lead.status === st
-                              ? 'bg-accent text-white border-accent'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {st}
-                        </button>
-                      ))}
-                    </div>
-                  )}
               </div>
 
               {canEditLead && (
@@ -431,7 +413,7 @@ export const LeadViewModal: React.FC<LeadViewModalProps> = ({
                 >
                   Cancel
                 </Button>
-                <Button type="submit" size="sm" variant="danger">
+                <Button type="submit" size="sm" variant="danger" disabled={savingStatus}>
                   Confirm Mark as Lost
                 </Button>
               </div>
@@ -443,15 +425,33 @@ export const LeadViewModal: React.FC<LeadViewModalProps> = ({
               lead.status !== 'Lost' &&
               can('leads', 'edit') &&
               !confirmLost && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="danger"
-                  onClick={() => setConfirmLost(true)}
-                >
-                  <XCircle className="w-3.5 h-3.5" />
-                  Mark as Lost
-                </Button>
+                <>
+                  {onConvert && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={savingStatus}
+                      onClick={() => {
+                        const target = lead;
+                        handleClose();
+                        onConvert(target);
+                      }}
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      Convert
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="danger"
+                    disabled={savingStatus}
+                    onClick={() => setConfirmLost(true)}
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Mark as Lost
+                  </Button>
+                </>
               )}
             <Button type="button" size="sm" variant="outline" onClick={handleClose}>
               Close

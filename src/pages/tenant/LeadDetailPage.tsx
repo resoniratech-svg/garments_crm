@@ -367,16 +367,17 @@ export const LeadDetailPage: React.FC = () => {
                 Edit Lead
               </Button>
             )}
-            {lead.status === 'Qualified' && can('leads', 'edit') && (
-              <Button size="sm" onClick={handleConvert}>
+            {!isClosed && can('leads', 'edit') && (
+              <Button size="sm" onClick={handleConvert} disabled={savingAction}>
                 <UserCheck className="w-3.5 h-3.5" />
-                Convert to Customer
+                Convert
               </Button>
             )}
             {!isClosed && can('leads', 'edit') && (
               <Button
                 size="sm"
                 variant="danger"
+                disabled={savingAction}
                 onClick={() => {
                   setLostReason('');
                   setLostDrawerOpen(true);
@@ -511,31 +512,6 @@ export const LeadDetailPage: React.FC = () => {
             {lead.status === 'Lost' && lead.lostReason && (
               <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800">
                 <strong>Lost Reason:</strong> {lead.lostReason}
-              </div>
-            )}
-            {!isClosed && can('leads', 'edit') && (
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Quick Stage Update
-                </p>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {(['New', 'Interested', 'Qualified'] as LeadStatus[]).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      disabled={lead.status === st || savingAction}
-                      onClick={() => handleStatusUpdate(st)}
-                      className={cn(
-                        'px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors',
-                        lead.status === st
-                          ? 'bg-accent text-white border-accent'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                      )}
-                    >
-                      {st}
-                    </button>
-                  ))}
-                </div>
               </div>
             )}
           </CardContent>

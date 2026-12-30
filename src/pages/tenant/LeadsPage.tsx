@@ -45,8 +45,6 @@ import { cn } from '@/components/branding/Logos';
 type LeadTabKey =
   | 'all'
   | 'New'
-  | 'Interested'
-  | 'Qualified'
   | 'follow_ups_due'
   | 'Converted'
   | 'Lost';
@@ -176,8 +174,6 @@ export const LeadsPage: React.FC = () => {
     () => ({
       all: scopedLeads.length,
       New: scopedLeads.filter((l) => l.status === 'New').length,
-      Interested: scopedLeads.filter((l) => l.status === 'Interested').length,
-      Qualified: scopedLeads.filter((l) => l.status === 'Qualified').length,
       follow_ups_due: leadFollowUpsDue.length,
       Converted: scopedLeads.filter((l) => l.status === 'Converted').length,
       Lost: scopedLeads.filter((l) => l.status === 'Lost').length,
@@ -216,8 +212,6 @@ export const LeadsPage: React.FC = () => {
   const tabs: Array<{ key: LeadTabKey; label: string; count: number; highlightDanger?: boolean }> = [
     { key: 'all', label: 'All Leads', count: tabCounts.all },
     { key: 'New', label: 'New', count: tabCounts.New },
-    { key: 'Interested', label: 'Interested', count: tabCounts.Interested },
-    { key: 'Qualified', label: 'Qualified', count: tabCounts.Qualified },
     {
       key: 'follow_ups_due',
       label: 'Follow-ups Due',
@@ -497,15 +491,17 @@ export const LeadsPage: React.FC = () => {
                                   Follow-up
                                 </Button>
                               )}
-                            {lead.status === 'Qualified' && can('leads', 'edit') && (
-                              <Button
-                                size="sm"
-                                onClick={() => handleConvert(lead)}
-                              >
-                                <UserCheck className="w-3 h-3" />
-                                Convert
-                              </Button>
-                            )}
+                            {lead.status !== 'Converted' &&
+                              lead.status !== 'Lost' &&
+                              can('leads', 'edit') && (
+                                <Button
+                                  size="sm"
+                                  onClick={() => handleConvert(lead)}
+                                >
+                                  <UserCheck className="w-3 h-3" />
+                                  Convert
+                                </Button>
+                              )}
                           </div>
                         </td>
                       </tr>
@@ -526,6 +522,7 @@ export const LeadsPage: React.FC = () => {
           setEditingLead(leadToEdit);
           setEditorOpen(true);
         }}
+        onConvert={(leadToConvert) => setConvertTarget(leadToConvert)}
         onUpdated={loadLeadsData}
       />
 

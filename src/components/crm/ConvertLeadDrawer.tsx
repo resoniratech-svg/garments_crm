@@ -7,7 +7,11 @@ import {
   type BackendCustomerPayload,
   backendCustomerToFrontend,
 } from '@/services/crmMapper';
-import { type BackendUserPayload } from '@/services/rbacMapper';
+import {
+  type BackendUserPayload,
+  filterSalesAssignableEmployees,
+  isSalesAssignableRoleCategory,
+} from '@/services/rbacMapper';
 import {
   CustomerRecord,
   DEFAULT_CUSTOMER_CATEGORIES,
@@ -33,7 +37,9 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({
   const { tenant, user } = usePermissions();
 
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
-  const [activeEmployees, setActiveEmployees] = useState<Array<{ id: string; name: string }>>([]);
+  const [activeEmployees, setActiveEmployees] = useState<
+    Array<{ id: string; name: string; roleLabel: string }>
+  >([]);
   const [saving, setSaving] = useState(false);
   const [viewingCustomerId, setViewingCustomerId] = useState<string | null>(null);
 
@@ -81,16 +87,29 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({
     ]).then(([custRes, userRes]) => {
       if (!active) return;
       setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
-      const emps = (userRes.items ?? [])
-        .filter((u) => u.status === 'ACTIVE')
-        .map((u) => ({
-          id: u.id,
-          name: `${u.firstName} ${u.lastName}`.trim(),
-        }));
-      if (emps.length === 0 && user) {
-        emps.push({ id: user.id, name: user.name });
+      const emps = filterSalesAssignableEmployees(userRes.items ?? []);
+      if (
+        lead.assignedEmployeeId &&
+        !emps.some((e) => e.id === lead.assignedEmployeeId)
+      ) {
+        emps.unshift({
+          id: lead.assignedEmployeeId,
+          name: lead.assignedEmployeeName || 'Current Owner',
+          roleLabel: 'Assigned',
+        });
+      }
+      if (
+        emps.length === 0 &&
+        user &&
+        isSalesAssignableRoleCategory(user.roleCategory)
+      ) {
+        emps.push({ id: user.id, name: user.name, roleLabel: user.roleLabel });
       }
       setActiveEmployees(emps);
+      setAssignedEmployeeId((prev) => {
+        if (prev && emps.some((e) => e.id === prev)) return prev;
+        return emps[0]?.id || '';
+      });
     });
 
     return () => {
@@ -263,11 +282,15 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({
                 onChange={(e) => setAssignedEmployeeId(e.target.value)}
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
               >
-                {activeEmployees.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.name}
-                  </option>
-                ))}
+                {activeEmployees.length === 0 ? (
+                  <option value="">No Sales Manager / Field / Store Executive</option>
+                ) : (
+                  activeEmployees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.name} ({emp.roleLabel})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
           </div>
