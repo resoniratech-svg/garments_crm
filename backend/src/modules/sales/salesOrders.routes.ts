@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { SalesOrderStatus } from "../../generated/prisma/enums.js";
 import { getRequiredTenantContext } from "../../context/requestContext.js";
 import { uuidSchema, validateBody } from "../../lib/validation.js";
-import { authenticateTenant, requirePermission } from "../../middleware/auth.js";
+import { authenticateTenant, requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import {
   cancelSalesOrder,
   confirmSalesOrder,
@@ -52,7 +52,7 @@ const reviewOrderSchema = z.object({
 
 router.use(authenticateTenant);
 
-router.get("/", requirePermission("sales:read"), async (req, res, next) => {
+router.get("/", requireAnyPermission(["sales:read", "sales_orders:read"]), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const q = typeof req.query.q === "string" ? req.query.q : undefined;
@@ -105,7 +105,7 @@ router.post(
   }
 );
 
-router.get("/:orderId", requirePermission("sales:read"), async (req, res, next) => {
+router.get("/:orderId", requireAnyPermission(["sales:read", "sales_orders:read"]), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const orderId = uuidSchema.parse(req.params.orderId);

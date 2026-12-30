@@ -9,7 +9,7 @@ import { getRequiredTenantContext } from "../../context/requestContext.js";
 import { BadRequestError, NotFoundError } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { uuidSchema, validateBody } from "../../lib/validation.js";
-import { authenticateTenant, requirePermission } from "../../middleware/auth.js";
+import { authenticateTenant, requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import { nextTenantDocumentSequence, toIsoDateString } from "../crm/crmShared.js";
 
 const router: Router = Router();
@@ -194,7 +194,7 @@ function formatReturn(r: SelectedReturn) {
 
 router.use(authenticateTenant);
 
-router.get("/", requirePermission("billing:read"), async (req, res, next) => {
+router.get("/", requireAnyPermission(["billing:read", "returns:read"]), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const page = Math.max(1, Number(req.query.page ?? 1));
@@ -229,7 +229,7 @@ router.get("/", requirePermission("billing:read"), async (req, res, next) => {
   }
 });
 
-router.get("/credit-notes", requirePermission("billing:read"), async (req, res, next) => {
+router.get("/credit-notes", requireAnyPermission(["billing:read", "returns:read"]), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const notes = await prisma.creditNote.findMany({
@@ -435,7 +435,7 @@ router.post(
 
 router.post(
   "/:returnId/inspect",
-  requirePermission("billing:update"),
+  requireAnyPermission(["billing:update", "returns:update"]),
   validateBody(inspectReturnSchema),
   async (req, res, next) => {
     try {
@@ -541,7 +541,10 @@ router.post(
   }
 );
 
-router.post("/:returnId/approve", requirePermission("billing:approve"), async (req, res, next) => {
+router.post(
+  "/:returnId/approve",
+  requireAnyPermission(["billing:approve", "returns:approve"]),
+  async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const { tenantId, userId } = ctx;

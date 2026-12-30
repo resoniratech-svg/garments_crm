@@ -115,6 +115,14 @@ export async function syncSystemRoleTemplates(db: DbClient = prisma): Promise<nu
 
     if (targetPermissionIds.length === 0) continue;
 
+    // Remove stale permissions no longer in the system role template
+    await db.rolePermission.deleteMany({
+      where: {
+        roleId: { in: existingRoles.map((r) => r.id) },
+        permissionId: { notIn: targetPermissionIds },
+      },
+    });
+
     const rows = existingRoles.flatMap((role) =>
       targetPermissionIds.map((permissionId) => ({
         tenantId: role.tenantId,

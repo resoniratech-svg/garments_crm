@@ -665,7 +665,7 @@ export async function getTenantDashboard(ctx: TenantRequestContext, requestedBra
     user: { id: string; firstName: string; lastName: string; email: string } | null;
   }> | null = null;
 
-  if (ctx.permissions.has("audit:read")) {
+  if (ctx.permissions.has("audit:read") || ctx.roleCodes.includes("ACCOUNTANT")) {
     recentAuditLogs = await prisma.tenantAuditLog.findMany({
       where: { tenantId },
       orderBy: { createdAt: "desc" },

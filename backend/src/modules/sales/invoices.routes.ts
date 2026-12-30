@@ -6,7 +6,7 @@ import { getRequiredTenantContext } from "../../context/requestContext.js";
 import { BadRequestError, NotFoundError } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { uuidSchema, validateBody } from "../../lib/validation.js";
-import { authenticateTenant, requirePermission } from "../../middleware/auth.js";
+import { authenticateTenant, requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import {
   buildScopedWhere,
   nextTenantDocumentSequence,
@@ -147,7 +147,7 @@ function formatInvoice(inv: SelectedInvoice) {
 }
 
 router.use(authenticateTenant);
-router.use(requirePermission("billing:read"));
+router.use(requireAnyPermission(["billing:read", "invoices:read"]));
 
 router.get("/", async (req, res, next) => {
   try {

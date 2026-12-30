@@ -601,7 +601,7 @@ export async function listSalesOrders(
   filters: ListSalesOrdersFilters
 ) {
   const { tenantId } = actor;
-  const scope = await resolveModuleScopeAccess(actor, "sales", ["crm"]);
+  const scope = await resolveModuleScopeAccess(actor, "sales", ["sales_orders", "crm"]);
   const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", actor);
   const q = filters.q?.trim();
   const page = Math.max(1, filters.page ?? 1);
@@ -645,7 +645,7 @@ export async function listSalesOrders(
 }
 
 export async function getSalesOrderById(actor: TenantRequestContext, orderId: string) {
-  const scope = await resolveModuleScopeAccess(actor, "sales", ["crm"]);
+  const scope = await resolveModuleScopeAccess(actor, "sales", ["sales_orders", "crm"]);
   const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", actor);
   const order = await prisma.salesOrder.findFirst({
     where: {
@@ -661,7 +661,7 @@ export async function getSalesOrderById(actor: TenantRequestContext, orderId: st
 
 export async function confirmSalesOrder(actor: TenantRequestContext, orderId: string) {
   const { tenantId } = actor;
-  const scope = await resolveModuleScopeAccess(actor, "sales", ["crm"]);
+  const scope = await resolveModuleScopeAccess(actor, "sales", ["sales_orders", "crm"]);
   const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", actor);
 
   const existing = await prisma.salesOrder.findFirst({
@@ -724,7 +724,7 @@ export async function reviewSalesOrder(
   input: { decision: "APPROVED" | "REJECTED"; reason?: string | null }
 ) {
   const { tenantId } = actor;
-  const scope = await resolveModuleScopeAccess(actor, "sales", ["crm"]);
+  const scope = await resolveModuleScopeAccess(actor, "sales", ["sales_orders", "crm"]);
   const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", actor);
 
   const existing = await prisma.salesOrder.findFirst({
@@ -820,7 +820,7 @@ export async function cancelSalesOrder(
   reason: string
 ) {
   const { tenantId } = actor;
-  const scope = await resolveModuleScopeAccess(actor, "sales", ["crm"]);
+  const scope = await resolveModuleScopeAccess(actor, "sales", ["sales_orders", "crm"]);
   const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", actor);
 
   const existing = await prisma.salesOrder.findFirst({

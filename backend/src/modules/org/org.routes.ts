@@ -7,7 +7,7 @@ import {
   uuidSchema,
   validateBody,
 } from "../../lib/validation.js";
-import { authenticateTenant, requirePermission } from "../../middleware/auth.js";
+import { authenticateTenant, requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import {
   createBranch,
   createStore,
@@ -295,7 +295,10 @@ router.patch(
 );
 
 // ---- Stores ----
-router.get("/stores", requirePermission("org:read"), async (req, res, next) => {
+router.get(
+  "/stores",
+  requireAnyPermission(["org:read", "pos:read", "pos:create", "pos:daily_closing", "billing:read"]),
+  async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const q = typeof req.query.q === "string" ? req.query.q : undefined;
@@ -401,7 +404,10 @@ router.patch(
 );
 
 // ---- Warehouses ----
-router.get("/warehouses", requirePermission("org:read"), async (req, res, next) => {
+router.get(
+  "/warehouses",
+  requireAnyPermission(["org:read", "sales:read", "sales_orders:read", "inventory:read"]),
+  async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const q = typeof req.query.q === "string" ? req.query.q : undefined;
