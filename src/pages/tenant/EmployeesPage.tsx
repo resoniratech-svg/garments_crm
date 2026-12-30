@@ -475,8 +475,11 @@ export const EmployeesPage: React.FC = () => {
 
     setFormError(null);
     setSelectedRoleId(tpl.id);
+    const isSwitchingExecKind =
+      tpl.category !== draft.roleCategory &&
+      isSalesExecutiveRole(tpl.category);
     const defaultModesForTpl: SalesWorkingMode[] | undefined = isSalesExecutiveRole(tpl.category)
-      ? draft.authorizedWorkingModes && draft.authorizedWorkingModes.length > 0
+      ? !isSwitchingExecKind && draft.authorizedWorkingModes && draft.authorizedWorkingModes.length > 0
         ? draft.authorizedWorkingModes
         : tpl.category === 'store_sales_executive' || tpl.id === 'tpl-inhouse-sales'
           ? ['IN_HOUSE']
@@ -589,7 +592,16 @@ export const EmployeesPage: React.FC = () => {
             password: empPassword,
             designation: trimmedDesignation || draft.roleLabel,
             branchId: draft.branchId || null,
-            storeId: draft.storeId || null,
+            storeId: isSalesExec
+              ? (authModes.includes('IN_HOUSE') ? draft.defaultStoreId || authStoreIds[0] || null : null)
+              : draft.storeId || null,
+            ...(isSalesExec
+              ? {
+                  authorizedWorkingModes: authModes,
+                  defaultWorkingMode: draft.defaultWorkingMode ?? (authModes.length === 1 ? authModes[0] : null),
+                  authorizedStoreIds: authModes.includes('IN_HOUSE') ? authStoreIds : [],
+                }
+              : {}),
             reportingManagerId: draft.reportingManagerId || null,
             status: draft.status === 'active' ? 'ACTIVE' : 'INACTIVE',
             roleId: selectedRoleId,
@@ -609,7 +621,16 @@ export const EmployeesPage: React.FC = () => {
             phone: phoneDigits,
             designation: trimmedDesignation || draft.roleLabel,
             branchId: draft.branchId || null,
-            storeId: draft.storeId || null,
+            storeId: isSalesExec
+              ? (authModes.includes('IN_HOUSE') ? draft.defaultStoreId || authStoreIds[0] || null : null)
+              : draft.storeId || null,
+            ...(isSalesExec
+              ? {
+                  authorizedWorkingModes: authModes,
+                  defaultWorkingMode: draft.defaultWorkingMode ?? (authModes.length === 1 ? authModes[0] : null),
+                  authorizedStoreIds: authModes.includes('IN_HOUSE') ? authStoreIds : [],
+                }
+              : {}),
             reportingManagerId: draft.reportingManagerId || null,
             status: draft.status === 'active' ? 'ACTIVE' : 'INACTIVE',
             ...(selectedRoleId ? { roleId: selectedRoleId } : {}),

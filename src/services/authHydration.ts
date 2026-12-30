@@ -76,6 +76,9 @@ export interface BackendTenantAuthPayload {
     designation?: string | null;
     branchId?: string | null;
     storeId?: string | null;
+    authorizedStoreIds?: string[];
+    authorizedWorkingModes?: Array<'FIELD' | 'IN_HOUSE'>;
+    defaultWorkingMode?: 'FIELD' | 'IN_HOUSE' | null;
     status: string;
   };
   roles: string[];
@@ -259,6 +262,32 @@ export function mapBackendTenantPayload(payload: BackendTenantAuthPayload): {
     enabledModules,
   };
 
+  const formattedRoleLabel =
+    primaryRoleCode === 'SALES_EXECUTIVE'
+      ? 'Field Executive'
+      : primaryRoleCode === 'STORE_EXECUTIVE'
+        ? 'Store Sales Executive'
+        : primaryRoleCode
+            .toLowerCase()
+            .replace(/_/g, ' ')
+            .replace(/\b\w/g, (c) => c.toUpperCase());
+
+  const authorizedStoreIds =
+    payload.user.authorizedStoreIds && payload.user.authorizedStoreIds.length > 0
+      ? payload.user.authorizedStoreIds
+      : payload.user.storeId
+        ? [payload.user.storeId]
+        : undefined;
+
+  const authorizedWorkingModes =
+    payload.user.authorizedWorkingModes && payload.user.authorizedWorkingModes.length > 0
+      ? payload.user.authorizedWorkingModes
+      : roleCategory === 'store_sales_executive'
+        ? (['IN_HOUSE'] as Array<'FIELD' | 'IN_HOUSE'>)
+        : roleCategory === 'field_sales_executive'
+          ? (['FIELD'] as Array<'FIELD' | 'IN_HOUSE'>)
+          : undefined;
+
   const user: UserAccount = {
     id: payload.user.id,
     tenantId: payload.tenant.id,
@@ -268,13 +297,14 @@ export function mapBackendTenantPayload(payload: BackendTenantAuthPayload): {
     email: payload.user.email,
     username: payload.user.email.split('@')[0] ?? payload.user.email,
     avatarInitials: buildInitials(fullName),
-    designation: payload.user.designation ?? primaryRoleCode.replace(/_/g, ' '),
+    designation: payload.user.designation ?? formattedRoleLabel,
     branchId: payload.user.branchId ?? undefined,
+    authorizedWorkingModes,
+    defaultWorkingMode: payload.user.defaultWorkingMode ?? undefined,
+    authorizedStoreIds,
+    defaultStoreId: payload.user.storeId ?? authorizedStoreIds?.[0] ?? undefined,
     roleCategory,
-    roleLabel: primaryRoleCode
-      .toLowerCase()
-      .replace(/_/g, ' ')
-      .replace(/\b\w/g, (c) => c.toUpperCase()),
+    roleLabel: formattedRoleLabel,
     assignedRoles: payload.roles,
     permissions: permissionsProfile,
     status: payload.user.status.toUpperCase() === 'ACTIVE' ? 'active' : 'inactive',

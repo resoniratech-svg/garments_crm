@@ -161,7 +161,9 @@ import {
 } from '@/services/authHydration';
 import {
   type BackendBranchPayload,
+  type BackendStorePayload,
   backendBranchToTenantBranch,
+  backendStoreToOrgStore,
 } from '@/services/rbacMapper';
 import {
   buildStandardRoleTemplates,
@@ -1058,12 +1060,21 @@ export const useAppStore = create<AppState>()(
         storeTransactions: [],
       };
 
+      const initialStores = get().tenantStores[tenant.id] ?? emptyCrm.stores;
+      const prefKey = `${tenant.id}:${user.id}`;
+      const resolved = resolveInitialSalesSession(
+        user,
+        initialStores,
+        get().lastUsedSalesPrefs[prefKey]
+      );
       applyTenantCssVariables(tenant);
       set((s) => ({
         currentUser: user,
         activeTenantId: tenant.id,
         environment: 'tenant',
         authBooting: false,
+        activeWorkingMode: resolved.activeWorkingMode,
+        activeStoreId: resolved.activeStoreId,
         mobileMenuOpen: false,
         tenants: { ...s.tenants, [tenant.id]: tenant },
         tenantDatasets: { ...s.tenantDatasets, [tenant.id]: emptyDataset },
@@ -1133,6 +1144,33 @@ export const useAppStore = create<AppState>()(
         }
         if (Object.keys(patch).length > 0) {
           get().syncTenantConfig(tenant.id, patch);
+        }
+        if (
+          data.permissions.includes('org:read') ||
+          data.permissions.includes('pos:read') ||
+          data.permissions.includes('pos:create') ||
+          isSalesExecutiveRole(user.roleCategory)
+        ) {
+          const stores = await apiRequest<BackendStorePayload[]>('/stores').catch(() => null);
+          if (Array.isArray(stores)) {
+            const mappedStores = stores.map(backendStoreToOrgStore);
+            set((s) => {
+              const updatedResolved = resolveInitialSalesSession(
+                s.currentUser?.id === user.id ? s.currentUser : user,
+                mappedStores,
+                s.lastUsedSalesPrefs[prefKey]
+              );
+              return {
+                tenantStores: { ...s.tenantStores, [tenant.id]: mappedStores },
+                ...(s.currentUser?.id === user.id && s.activeTenantId === tenant.id
+                  ? {
+                      activeWorkingMode: updatedResolved.activeWorkingMode,
+                      activeStoreId: updatedResolved.activeStoreId,
+                    }
+                  : {}),
+              };
+            });
+          }
         }
       })();
       return { ok: true };
@@ -1226,12 +1264,21 @@ export const useAppStore = create<AppState>()(
         topPerformers: [],
         storeTransactions: [],
       };
+      const initialStores = get().tenantStores[tenant.id] ?? emptyCrm.stores;
+      const prefKey = `${tenant.id}:${user.id}`;
+      const resolved = resolveInitialSalesSession(
+        user,
+        initialStores,
+        get().lastUsedSalesPrefs[prefKey]
+      );
       applyTenantCssVariables(tenant);
       set((s) => ({
         currentUser: user,
         activeTenantId: tenant.id,
         environment: 'tenant',
         authBooting: false,
+        activeWorkingMode: resolved.activeWorkingMode,
+        activeStoreId: resolved.activeStoreId,
         tenants: { ...s.tenants, [tenant.id]: tenant },
         tenantDatasets: { ...s.tenantDatasets, [tenant.id]: emptyDataset },
         tenantEmployees: { ...s.tenantEmployees, [tenant.id]: s.tenantEmployees[tenant.id] ?? [] },
@@ -1295,6 +1342,33 @@ export const useAppStore = create<AppState>()(
         }
         if (Object.keys(patch).length > 0) {
           get().syncTenantConfig(tenant.id, patch);
+        }
+        if (
+          payload.permissions.includes('org:read') ||
+          payload.permissions.includes('pos:read') ||
+          payload.permissions.includes('pos:create') ||
+          isSalesExecutiveRole(user.roleCategory)
+        ) {
+          const stores = await apiRequest<BackendStorePayload[]>('/stores').catch(() => null);
+          if (Array.isArray(stores)) {
+            const mappedStores = stores.map(backendStoreToOrgStore);
+            set((s) => {
+              const updatedResolved = resolveInitialSalesSession(
+                s.currentUser?.id === user.id ? s.currentUser : user,
+                mappedStores,
+                s.lastUsedSalesPrefs[prefKey]
+              );
+              return {
+                tenantStores: { ...s.tenantStores, [tenant.id]: mappedStores },
+                ...(s.currentUser?.id === user.id && s.activeTenantId === tenant.id
+                  ? {
+                      activeWorkingMode: updatedResolved.activeWorkingMode,
+                      activeStoreId: updatedResolved.activeStoreId,
+                    }
+                  : {}),
+              };
+            });
+          }
         }
       })();
     } catch {

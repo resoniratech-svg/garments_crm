@@ -55,6 +55,9 @@ export interface BackendUserPayload {
   branchName: string | null;
   storeId: string | null;
   storeName: string | null;
+  authorizedStoreIds?: string[];
+  authorizedWorkingModes?: Array<'FIELD' | 'IN_HOUSE'>;
+  defaultWorkingMode?: 'FIELD' | 'IN_HOUSE' | null;
   reportingManagerId: string | null;
   reportingManagerName: string | null;
   employmentType: string | null;
@@ -172,7 +175,9 @@ export const ROLE_CODE_TO_CATEGORY: Record<string, RoleCategory> = {
   FIELD_SALES_MANAGER: 'field_sales_manager',
   STORE_MANAGER: 'store_manager',
   SALES_EXECUTIVE: 'field_sales_executive',
+  FIELD_EXECUTIVE: 'field_sales_executive',
   FIELD_SALES_EXECUTIVE: 'field_sales_executive',
+  STORE_EXECUTIVE: 'store_sales_executive',
   STORE_SALES_EXECUTIVE: 'store_sales_executive',
   INVENTORY_MANAGER: 'inventory_manager',
   INVENTORY_STAFF: 'inventory_staff',
@@ -190,7 +195,7 @@ export const CATEGORY_TO_ROLE_CODE: Record<RoleCategory, string> = {
   field_sales_manager: 'SALES_MANAGER',
   store_manager: 'SALES_MANAGER',
   field_sales_executive: 'SALES_EXECUTIVE',
-  store_sales_executive: 'SALES_EXECUTIVE',
+  store_sales_executive: 'STORE_EXECUTIVE',
   inventory_manager: 'INVENTORY_MANAGER',
   inventory_staff: 'INVENTORY_MANAGER',
   billing_staff: 'ACCOUNTANT',
@@ -230,6 +235,7 @@ const BACKEND_MODULE_TO_FRONTEND: Record<string, TenantModuleKey[]> = {
   inventory: ['inventory', 'stock_movements', 'transfers'],
   targets: ['sales_targets'],
   sales: ['quotations', 'sales_orders', 'dispatch'],
+  quotations: ['quotations'],
   sales_orders: ['sales_orders', 'dispatch'],
   invoices: ['invoices'],
   billing: ['invoices', 'payments', 'returns_exchanges'],
@@ -244,12 +250,16 @@ const GRANULAR_PERM_GRANTS: Record<
   string,
   Array<{ module: TenantModuleKey; actions: PermissionAction[] }>
 > = {
+  'quotations:read': [{ module: 'quotations', actions: ['view'] }],
+  'quotations:create': [{ module: 'quotations', actions: ['create'] }],
+  'quotations:update': [{ module: 'quotations', actions: ['edit'] }],
   'sales_orders:read': [
     { module: 'sales_orders', actions: ['view'] },
     { module: 'dispatch', actions: ['view'] },
   ],
   'invoices:read': [{ module: 'invoices', actions: ['view'] }],
   'returns:read': [{ module: 'returns_exchanges', actions: ['view'] }],
+  'returns:create': [{ module: 'returns_exchanges', actions: ['view', 'create'] }],
   'returns:update': [{ module: 'returns_exchanges', actions: ['edit'] }],
   'returns:approve': [{ module: 'returns_exchanges', actions: ['approve'] }],
   'pos:create': [{ module: 'pos_billing', actions: ['view', 'create'] }],
@@ -493,6 +503,14 @@ export function profileToBackendPermissions(
       if (!availablePermissionCodes || availablePermissionCodes.has('pos:daily_closing')) codes.add('pos:daily_closing');
       continue;
     }
+    if (feModKey === 'quotations' && !profile.modules.sales_orders && !profile.modules.dispatch && !grant.actions.includes('approve')) {
+      if (!availablePermissionCodes || availablePermissionCodes.has('quotations:read')) {
+        if (grant.actions.includes('view')) codes.add('quotations:read');
+        if (grant.actions.includes('create')) codes.add('quotations:create');
+        if (grant.actions.includes('edit')) codes.add('quotations:update');
+        continue;
+      }
+    }
     if (feModKey === 'sales_orders' && grant.actions.length === 1 && grant.actions[0] === 'view') {
       if (!availablePermissionCodes || availablePermissionCodes.has('sales_orders:read')) {
         codes.add('sales_orders:read');
@@ -506,9 +524,12 @@ export function profileToBackendPermissions(
       }
     }
     if (feModKey === 'returns_exchanges') {
-      const wantReadOnly = !grant.actions.includes('create') && !grant.actions.includes('manage');
-      if (wantReadOnly && (!availablePermissionCodes || availablePermissionCodes.has('returns:read'))) {
+      const hasFullBilling = Boolean(profile.modules.invoices && profile.modules.payments);
+      if (!hasFullBilling && (!availablePermissionCodes || availablePermissionCodes.has('returns:read'))) {
         if (grant.actions.includes('view')) codes.add('returns:read');
+        if (grant.actions.includes('create') && (!availablePermissionCodes || availablePermissionCodes.has('returns:create'))) {
+          codes.add('returns:create');
+        }
         if (grant.actions.includes('edit')) codes.add('returns:update');
         if (grant.actions.includes('approve')) codes.add('returns:approve');
         continue;
@@ -674,8 +695,19 @@ export function backendUserToEmployeeRecord(
     address: '',
     branchId: u.branchId ?? undefined,
     branchName: u.branchName ?? undefined,
-    storeId: u.storeId ?? undefined,
+    storeId: u.storeId ?? u.authorizedStoreIds?.[0] ?? undefined,
     storeName: u.storeName ?? undefined,
+    authorizedWorkingModes:
+      u.authorizedWorkingModes && u.authorizedWorkingModes.length > 0
+        ? u.authorizedWorkingModes
+        : roleCategory === 'store_sales_executive'
+          ? ['IN_HOUSE']
+          : roleCategory === 'field_sales_executive'
+            ? ['FIELD']
+            : undefined,
+    defaultWorkingMode: u.defaultWorkingMode ?? undefined,
+    authorizedStoreIds: u.authorizedStoreIds ?? (u.storeId ? [u.storeId] : undefined),
+    defaultStoreId: u.storeId ?? u.authorizedStoreIds?.[0] ?? undefined,
     designation: u.designation ?? u.roleLabel ?? 'Employee',
     reportingManagerId: u.reportingManagerId ?? undefined,
     reportingManagerName: u.reportingManagerName ?? undefined,

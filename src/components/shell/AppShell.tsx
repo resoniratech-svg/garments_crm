@@ -127,9 +127,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         .map((item) => {
           if (
             environment === 'tenant' &&
-            isSalesExec &&
-            activeWorkingMode === 'IN_HOUSE' &&
-            item.path === '/attendance-visits'
+            item.path === '/attendance-visits' &&
+            ((isSalesExec && activeWorkingMode === 'IN_HOUSE') || !can('visits', 'view'))
           ) {
             return { ...item, label: 'Attendance' };
           }
