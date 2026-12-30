@@ -19,22 +19,47 @@ export interface ResolvedUserAuthorization {
 
 /** Ensures the global system permission catalog exists idempotently. */
 export async function ensureSystemPermissions(db: DbClient = prisma): Promise<Map<string, string>> {
-  for (const perm of SYSTEM_PERMISSIONS) {
-    await db.permission.upsert({
-      where: { code: perm.code },
-      update: {
-        module: perm.module,
-        action: perm.action,
-        description: perm.description,
-      },
-      create: {
+  const existing = await db.permission.findMany({
+    select: { id: true, code: true, module: true, action: true, description: true },
+  });
+  const existingByCode = new Map(existing.map((p) => [p.code, p]));
+
+  const missing = SYSTEM_PERMISSIONS.filter((p) => !existingByCode.has(p.code));
+  if (missing.length > 0) {
+    await db.permission.createMany({
+      data: missing.map((perm) => ({
         code: perm.code,
         module: perm.module,
         action: perm.action,
         description: perm.description,
         isSystemPermission: true,
+      })),
+      skipDuplicates: true,
+    });
+  }
+
+  const changed = SYSTEM_PERMISSIONS.filter((perm) => {
+    const cur = existingByCode.get(perm.code);
+    return (
+      cur &&
+      (cur.module !== perm.module ||
+        cur.action !== perm.action ||
+        (cur.description ?? null) !== (perm.description ?? null))
+    );
+  });
+  for (const perm of changed) {
+    await db.permission.update({
+      where: { code: perm.code },
+      data: {
+        module: perm.module,
+        action: perm.action,
+        description: perm.description,
       },
     });
+  }
+
+  if (missing.length === 0) {
+    return new Map(existing.map((p) => [p.code, p.id]));
   }
 
   const all = await db.permission.findMany({
@@ -100,14 +125,57 @@ export async function provisionTenantSystemRoles(
 /** Backfills newly added template permissions onto existing tenants' system roles idempotently. */
 export async function syncSystemRoleTemplates(db: DbClient = prisma): Promise<number> {
   const permissionIdByCode = await ensureSystemPermissions(db);
+  const allTenants = await db.tenant.findMany({ select: { id: true } });
   let addedCount = 0;
 
   for (const template of TENANT_ROLE_TEMPLATES) {
+    // Ensure newly introduced system roles (e.g. STORE_EXECUTIVE) are provisioned on existing tenants
     const existingRoles = await db.role.findMany({
       where: { code: template.code, isSystemRole: true },
-      select: { id: true, tenantId: true },
+      select: { id: true, tenantId: true, name: true, description: true },
     });
+    const existingTenantIds = new Set(existingRoles.map((r) => r.tenantId));
+
+    for (const tenant of allTenants) {
+      if (existingTenantIds.has(tenant.id)) continue;
+      const createdRole = await db.role.create({
+        data: {
+          tenantId: tenant.id,
+          code: template.code,
+          name: template.name,
+          description: template.description,
+          isSystemRole: true,
+          status: "ACTIVE",
+        },
+        select: { id: true, tenantId: true, name: true, description: true },
+      });
+      if (template.fieldPermissions.length > 0) {
+        await db.roleFieldPermission.createMany({
+          data: template.fieldPermissions.map((fp) => ({
+            tenantId: tenant.id,
+            roleId: createdRole.id,
+            module: fp.module,
+            fieldCode: fp.fieldCode,
+            canView: fp.canView,
+            canEdit: fp.canEdit,
+          })),
+        });
+      }
+      existingRoles.push(createdRole);
+    }
+
     if (existingRoles.length === 0) continue;
+
+    // Keep system role display name/description aligned with template
+    const staleMetadataIds = existingRoles
+      .filter((r) => r.name !== template.name || r.description !== template.description)
+      .map((r) => r.id);
+    if (staleMetadataIds.length > 0) {
+      await db.role.updateMany({
+        where: { id: { in: staleMetadataIds } },
+        data: { name: template.name, description: template.description },
+      });
+    }
 
     const targetPermissionIds = template.permissions
       .map((code) => permissionIdByCode.get(code))

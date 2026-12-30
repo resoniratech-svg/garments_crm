@@ -461,7 +461,7 @@ export async function listQuotations(
   filters: ListQuotationsFilters
 ) {
   const { tenantId } = actor;
-  const scope = await resolveModuleScopeAccess(actor, "sales", ["crm"]);
+  const scope = await resolveModuleScopeAccess(actor, "sales", ["quotations", "crm"]);
   const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", actor);
   const q = filters.q?.trim();
   const page = Math.max(1, filters.page ?? 1);
@@ -505,7 +505,7 @@ export async function listQuotations(
 }
 
 export async function getQuotationById(actor: TenantRequestContext, quotationId: string) {
-  const scope = await resolveModuleScopeAccess(actor, "sales", ["crm"]);
+  const scope = await resolveModuleScopeAccess(actor, "sales", ["quotations", "crm"]);
   const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", actor);
   const quote = await prisma.quotation.findFirst({
     where: {
@@ -525,7 +525,7 @@ export async function updateQuotationStatus(
   input: { status: QuotationStatus; remarks?: string | null; version?: number }
 ) {
   const { tenantId } = actor;
-  const scope = await resolveModuleScopeAccess(actor, "sales", ["crm"]);
+  const scope = await resolveModuleScopeAccess(actor, "sales", ["quotations", "crm"]);
   const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", actor);
 
   const existing = await prisma.quotation.findFirst({

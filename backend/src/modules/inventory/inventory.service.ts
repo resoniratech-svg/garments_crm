@@ -67,12 +67,20 @@ async function resolveScopedLocations(ctx: TenantRequestContext): Promise<Scoped
     }
   }
 
-  if (warehouseIds.size === 0 && storeIds.size === 0 && branchIds.size === 0) {
-    const actor = await prisma.user.findUnique({
+  const [actor, storeAssignments] = await Promise.all([
+    prisma.user.findUnique({
       where: { tenantId_id: { tenantId: ctx.tenantId, id: ctx.userId } },
       select: { branchId: true, storeId: true },
-    });
-    if (actor?.storeId) storeIds.add(actor.storeId);
+    }),
+    prisma.userStoreAssignment.findMany({
+      where: { tenantId: ctx.tenantId, userId: ctx.userId },
+      select: { storeId: true },
+    }),
+  ]);
+  storeAssignments.forEach((sa) => storeIds.add(sa.storeId));
+  if (actor?.storeId) storeIds.add(actor.storeId);
+
+  if (warehouseIds.size === 0 && storeIds.size === 0 && branchIds.size === 0) {
     if (actor?.branchId) branchIds.add(actor.branchId);
   }
 

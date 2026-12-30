@@ -135,8 +135,34 @@ async function issueTenantSession(
     });
   });
 
-  const authz = await resolveUserAuthorization(tenant.id, user.id);
+  const [authz, userSalesConfig] = await Promise.all([
+    resolveUserAuthorization(tenant.id, user.id),
+    prisma.user.findUnique({
+      where: { id: user.id },
+      select: {
+        authorizedWorkingModes: true,
+        defaultWorkingMode: true,
+        storeAssignments: {
+          orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+          select: { storeId: true, isDefault: true },
+        },
+      },
+    }),
+  ]);
   const fullName = `${user.firstName} ${user.lastName}`.trim();
+
+  const authorizedStoreIds = userSalesConfig?.storeAssignments.map((a) => a.storeId) ?? [];
+  if (user.storeId && !authorizedStoreIds.includes(user.storeId)) {
+    authorizedStoreIds.unshift(user.storeId);
+  }
+  const authorizedWorkingModes =
+    userSalesConfig && userSalesConfig.authorizedWorkingModes.length > 0
+      ? userSalesConfig.authorizedWorkingModes
+      : authz.roleCodes.includes("STORE_EXECUTIVE")
+        ? ["IN_HOUSE"]
+        : authz.roleCodes.includes("SALES_EXECUTIVE")
+          ? ["FIELD"]
+          : [];
 
   const enabledModules = Array.isArray(tenant.subscription?.enabledModules)
     ? (tenant.subscription.enabledModules as string[])
@@ -178,7 +204,10 @@ async function issueTenantSession(
       phone: user.phone,
       designation: user.designation,
       branchId: user.branchId,
-      storeId: user.storeId,
+      storeId: user.storeId ?? authorizedStoreIds[0] ?? null,
+      authorizedStoreIds,
+      authorizedWorkingModes,
+      defaultWorkingMode: userSalesConfig?.defaultWorkingMode ?? null,
       status: user.status,
     },
     roles: authz.roleCodes,
@@ -439,6 +468,12 @@ export async function getTenantUserMe(tenantId: string, userId: string) {
         designation: true,
         branchId: true,
         storeId: true,
+        authorizedWorkingModes: true,
+        defaultWorkingMode: true,
+        storeAssignments: {
+          orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+          select: { storeId: true, isDefault: true },
+        },
         reportingManagerId: true,
         employmentType: true,
         status: true,
@@ -497,9 +532,41 @@ export async function getTenantUserMe(tenantId: string, userId: string) {
     throw new NotFoundError("User not found");
   }
 
+  const authorizedStoreIds = user.storeAssignments.map((a) => a.storeId);
+  if (user.storeId && !authorizedStoreIds.includes(user.storeId)) {
+    authorizedStoreIds.unshift(user.storeId);
+  }
+  const authorizedWorkingModes =
+    user.authorizedWorkingModes.length > 0
+      ? user.authorizedWorkingModes
+      : authz.roleCodes.includes("STORE_EXECUTIVE")
+        ? ["IN_HOUSE"]
+        : authz.roleCodes.includes("SALES_EXECUTIVE")
+          ? ["FIELD"]
+          : [];
+
   return {
     tenant,
-    user,
+    user: {
+      id: user.id,
+      tenantId: user.tenantId,
+      employeeCode: user.employeeCode,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      email: user.email,
+      phone: user.phone,
+      designation: user.designation,
+      branchId: user.branchId,
+      storeId: user.storeId ?? authorizedStoreIds[0] ?? null,
+      authorizedStoreIds,
+      authorizedWorkingModes,
+      defaultWorkingMode: user.defaultWorkingMode,
+      reportingManagerId: user.reportingManagerId,
+      employmentType: user.employmentType,
+      status: user.status,
+      lastLoginAt: user.lastLoginAt,
+      createdAt: user.createdAt,
+    },
     roles: authz.roleCodes,
     permissions: Array.from(authz.permissions),
     fieldPermissions: authz.fieldPermissions,

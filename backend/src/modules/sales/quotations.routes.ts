@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { QuotationStatus } from "../../generated/prisma/enums.js";
 import { getRequiredTenantContext } from "../../context/requestContext.js";
 import { uuidSchema, validateBody } from "../../lib/validation.js";
-import { authenticateTenant, requirePermission } from "../../middleware/auth.js";
+import { authenticateTenant, requireAnyPermission, requirePermission } from "../../middleware/auth.js";
 import {
   createQuotation,
   getQuotationById,
@@ -57,7 +57,7 @@ const convertSchema = z.object({
 
 router.use(authenticateTenant);
 
-router.get("/", requirePermission("sales:read"), async (req, res, next) => {
+router.get("/", requireAnyPermission(["sales:read", "quotations:read"]), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const q = typeof req.query.q === "string" ? req.query.q : undefined;
@@ -98,7 +98,7 @@ router.get("/", requirePermission("sales:read"), async (req, res, next) => {
 
 router.post(
   "/",
-  requirePermission("sales:create"),
+  requireAnyPermission(["sales:create", "quotations:create"]),
   validateBody(createQuotationSchema),
   async (req, res, next) => {
     try {
@@ -111,7 +111,7 @@ router.post(
   }
 );
 
-router.get("/:quotationId", requirePermission("sales:read"), async (req, res, next) => {
+router.get("/:quotationId", requireAnyPermission(["sales:read", "quotations:read"]), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const quotationId = uuidSchema.parse(req.params.quotationId);
@@ -124,7 +124,7 @@ router.get("/:quotationId", requirePermission("sales:read"), async (req, res, ne
 
 router.patch(
   "/:quotationId/status",
-  requirePermission("sales:update"),
+  requireAnyPermission(["sales:update", "quotations:update"]),
   validateBody(statusUpdateSchema),
   async (req, res, next) => {
     try {
@@ -164,7 +164,7 @@ router.post(
 
 router.post(
   "/:quotationId/convert-to-order",
-  requirePermission("sales:create"),
+  requireAnyPermission(["sales:create", "quotations:create"]),
   validateBody(convertSchema),
   async (req, res, next) => {
     try {

@@ -243,7 +243,7 @@ export async function registerTenant(input: RegisterTenantInput, meta: ClientMet
     });
 
     return { tenant, profile, branding, user };
-  });
+  }, { timeout: 15000 });
 
   const tokens = await signTenantTokenPair(created.user.id, created.tenant.id, sessionId);
   await prisma.userSession.create({

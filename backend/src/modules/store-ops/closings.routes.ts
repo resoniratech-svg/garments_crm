@@ -161,7 +161,7 @@ async function computeShiftTotals(
 
 router.use(authenticateTenant);
 
-router.get("/summary", requirePermission("pos:read"), async (req, res, next) => {
+router.get("/summary", requirePermission("pos:daily_closing"), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const storeId = uuidSchema.parse(req.query.storeId);
@@ -191,7 +191,7 @@ router.get("/summary", requirePermission("pos:read"), async (req, res, next) => 
   }
 });
 
-router.get("/", requirePermission("pos:read"), async (req, res, next) => {
+router.get("/", requirePermission("pos:daily_closing"), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const storeId = typeof req.query.storeId === "string" ? req.query.storeId : undefined;

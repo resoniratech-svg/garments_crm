@@ -406,7 +406,7 @@ router.patch(
 // ---- Warehouses ----
 router.get(
   "/warehouses",
-  requireAnyPermission(["org:read", "sales:read", "sales_orders:read", "inventory:read"]),
+  requireAnyPermission(["org:read", "sales:read", "quotations:read", "sales_orders:read", "inventory:read"]),
   async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();

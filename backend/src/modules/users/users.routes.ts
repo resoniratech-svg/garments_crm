@@ -41,6 +41,11 @@ const accountStatusUpdateSchema = z.preprocess(
   z.enum(["INVITED", "ACTIVE", "INACTIVE", "SUSPENDED", "TERMINATED"])
 );
 
+const salesWorkingModeSchema = z.preprocess(
+  (v) => (typeof v === "string" ? v.trim().toUpperCase() : v),
+  z.enum(["FIELD", "IN_HOUSE"])
+);
+
 const createUserSchema = z
   .object({
     firstName: z.string().trim().min(1).max(100).optional(),
@@ -54,6 +59,9 @@ const createUserSchema = z
     designation: z.string().trim().min(1).max(100).nullable().optional(),
     branchId: uuidSchema.nullable().optional(),
     storeId: uuidSchema.nullable().optional(),
+    authorizedStoreIds: z.array(uuidSchema).max(50).optional(),
+    authorizedWorkingModes: z.array(salesWorkingModeSchema).max(2).optional(),
+    defaultWorkingMode: salesWorkingModeSchema.nullable().optional(),
     reportingManagerId: uuidSchema.nullable().optional(),
     employmentType: z
       .enum(["FULL_TIME", "PART_TIME", "CONTRACT", "INTERN", "CONSULTANT"])
@@ -84,6 +92,9 @@ const updateUserSchema = z.object({
   designation: z.string().trim().min(1).max(100).nullable().optional(),
   branchId: uuidSchema.nullable().optional(),
   storeId: uuidSchema.nullable().optional(),
+  authorizedStoreIds: z.array(uuidSchema).max(50).optional(),
+  authorizedWorkingModes: z.array(salesWorkingModeSchema).max(2).optional(),
+  defaultWorkingMode: salesWorkingModeSchema.nullable().optional(),
   reportingManagerId: uuidSchema.nullable().optional(),
   employmentType: z
     .enum(["FULL_TIME", "PART_TIME", "CONTRACT", "INTERN", "CONSULTANT"])

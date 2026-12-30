@@ -371,6 +371,7 @@ model Tenant {
   leaveBalances          LeaveBalance[]
   notifications          Notification[]
   notificationPreferences NotificationPreference[]
+  userStoreAssignments   UserStoreAssignment[]
 
   // Phase 5 — Product Catalog & Inventory
   productCategories     ProductCategory[]
@@ -541,9 +542,11 @@ model User {
   passwordHash       String?         @map("password_hash") @db.Text
   profileImageFileId String?         @map("profile_image_file_id") @db.Uuid
   designation        String?         @db.VarChar(100)
-  branchId           String?         @map("branch_id") @db.Uuid
-  storeId            String?         @map("store_id") @db.Uuid
-  reportingManagerId String?         @map("reporting_manager_id") @db.Uuid
+  branchId                 String?            @map("branch_id") @db.Uuid
+  storeId                  String?            @map("store_id") @db.Uuid
+  authorizedWorkingModes   SalesWorkingMode[] @default([]) @map("authorized_working_modes")
+  defaultWorkingMode       SalesWorkingMode?  @map("default_working_mode")
+  reportingManagerId       String?            @map("reporting_manager_id") @db.Uuid
   employmentType     EmploymentType? @map("employment_type")
   status             UserStatus      @default(ACTIVE)
   lastLoginAt        DateTime?       @map("last_login_at") @db.Timestamptz(6)
@@ -650,6 +653,7 @@ model User {
   closedDailyClosings     StoreDailyClosing[]      @relation("DailyClosingCloser")
   approvedDailyClosings   StoreDailyClosing[]      @relation("DailyClosingApprover")
   storeCreditTransactions StoreCreditTransaction[] @relation("StoreCreditTxCreator")
+  storeAssignments        UserStoreAssignment[]
   approvedSupportRequests SupportAccessRequest[]  @relation("SupportAccessApprover")
   adminDelegationCeiling AdminDelegationCeiling?  @relation("AdminDelegationTarget")
   configuredDelegations  AdminDelegationCeiling[] @relation("AdminDelegationConfigurator")
@@ -1186,6 +1190,7 @@ model Store {
   branch  Branch @relation(fields: [tenantId, branchId], references: [tenantId, id], onDelete: Restrict)
   manager User?  @relation("StoreManager", fields: [tenantId, managerId], references: [tenantId, id], onDelete: Restrict)
   users   User[]
+  userAssignments UserStoreAssignment[]
 
   targetAssignments    TargetAssignment[]
   stockBalances        StockBalance[]
@@ -2473,6 +2478,36 @@ enum ClosingStatus {
   RECONCILED
 }
 
+enum SalesWorkingMode {
+  FIELD
+  IN_HOUSE
+}
+
+enum SalesChannel {
+  FIELD
+  IN_HOUSE
+  UNATTRIBUTED
+}
+
+model UserStoreAssignment {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  storeId   String   @map("store_id") @db.Uuid
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [tenantId, userId], references: [tenantId, id], onDelete: Cascade)
+  store  Store  @relation(fields: [tenantId, storeId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, storeId])
+  @@index([tenantId])
+  @@index([tenantId, userId])
+  @@index([tenantId, storeId])
+  @@map("user_store_assignments")
+}
+
 enum ReturnResolution {
   REFUND
   STORE_CREDIT
@@ -2554,6 +2589,7 @@ model Quotation {
   taxAmount          Decimal         @default(0) @map("tax_amount") @db.Decimal(14, 2)
   totalAmount        Decimal         @map("total_amount") @db.Decimal(14, 2)
   currency           String          @default("USD") @db.VarChar(3)
+  salesChannel       SalesChannel?   @map("sales_channel")
   deliveryTimeline   String?         @map("delivery_timeline") @db.VarChar(120)
   termsAndConditions String?         @map("terms_and_conditions") @db.Text
   notes              String?         @db.Text
@@ -2651,6 +2687,7 @@ model SalesOrder {
   taxAmount            Decimal          @default(0) @map("tax_amount") @db.Decimal(14, 2)
   totalAmount          Decimal          @map("total_amount") @db.Decimal(14, 2)
   currency             String           @default("USD") @db.VarChar(3)
+  salesChannel         SalesChannel?    @map("sales_channel")
   status               SalesOrderStatus @default(DRAFT)
   approvedByUserId     String?          @map("approved_by_user_id") @db.Uuid
   approvedAt           DateTime?        @map("approved_at") @db.Timestamptz(6)
@@ -3076,6 +3113,7 @@ model StoreSale {
   cashTendered        Decimal?        @map("cash_tendered") @db.Decimal(14, 2)
   changeAmount        Decimal?        @map("change_amount") @db.Decimal(14, 2)
   paymentStatus       PaymentStatus   @default(COMPLETED) @map("payment_status")
+  salesChannel        SalesChannel    @default(IN_HOUSE) @map("sales_channel")
   status              StoreSaleStatus @default(COMPLETED)
   createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)

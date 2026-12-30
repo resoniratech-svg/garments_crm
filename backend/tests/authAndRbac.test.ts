@@ -84,7 +84,7 @@ describe("8-Login Multi-Tenant Authentication & RBAC", () => {
     platformAccessToken = refreshRes.body.data.tokens.accessToken;
   });
 
-  it("2. Registers Tenant Alpha & creates Company Super Admin login with all 7 system roles", async () => {
+  it("2. Registers Tenant Alpha & creates Company Super Admin login with all 8 system roles", async () => {
     // Enforce 10-digit phone validation rule
     const badPhoneRes = await request(app)
       .post("/api/v1/tenants/register")
@@ -144,12 +144,18 @@ describe("8-Login Multi-Tenant Authentication & RBAC", () => {
       .set("Authorization", `Bearer ${companySuperAdminToken}`);
     assert.equal(platformTenantsRes.status, 401);
 
-    // Check all 7 roles provisioned
+    // Check all 8 roles provisioned
     const rolesRes = await request(app)
       .get("/api/v1/roles")
       .set("Authorization", `Bearer ${companySuperAdminToken}`);
     assert.equal(rolesRes.status, 200);
-    assert.equal(rolesRes.body.data.length, 7);
+    assert.equal(rolesRes.body.data.length, 8);
+    assert.ok(rolesRes.body.data.some((r: { code: string }) => r.code === "STORE_EXECUTIVE"));
+    assert.ok(
+      rolesRes.body.data.some(
+        (r: { code: string; name: string }) => r.code === "SALES_EXECUTIVE" && r.name === "Field Executive"
+      )
+    );
 
     // Platform Super Admin can see the registered tenant
     const listTenantsRes = await request(app)
@@ -301,6 +307,96 @@ describe("8-Login Multi-Tenant Authentication & RBAC", () => {
       .get("/api/v1/auth/me")
       .set("Authorization", `Bearer ${tokensByRole.get("EMPLOYEE")}`);
     assert.equal(afterLogoutMe.status, 401);
+  });
+
+  it("Creates Store Executive login with IN_HOUSE store assignment, credential auth, and exact 12-module RBAC isolation", async () => {
+    const store = await prisma.store.create({
+      data: {
+        tenantId: tenantAlphaId,
+        branchId: branchAlphaId,
+        storeCode: `STR-${runSuffix}`,
+        storeName: "Karimnagar Store",
+        status: "ACTIVE",
+      },
+    });
+
+    const storeExecEmail = `store-exec-${runSuffix}@alpha.invalid`;
+    const createStoreExecRes = await request(app)
+      .post("/api/v1/users")
+      .set("Authorization", `Bearer ${companyAdminToken}`)
+      .send({
+        firstName: "Riya",
+        lastName: "Store",
+        email: storeExecEmail,
+        phone: "0887766599",
+        password: TEST_PASSWORD,
+        roleCodes: ["STORE_EXECUTIVE"],
+        storeId: store.id,
+        authorizedStoreIds: [store.id],
+        authorizedWorkingModes: ["IN_HOUSE"],
+        defaultWorkingMode: "IN_HOUSE",
+      });
+    assert.equal(createStoreExecRes.status, 201);
+    assert.deepEqual(createStoreExecRes.body.data.authorizedWorkingModes, ["IN_HOUSE"]);
+    assert.equal(createStoreExecRes.body.data.defaultWorkingMode, "IN_HOUSE");
+    assert.deepEqual(createStoreExecRes.body.data.authorizedStoreIds, [store.id]);
+
+    const loginRes = await request(app).post("/api/v1/auth/login").send({
+      tenantSlug: tenantAlphaSlug,
+      email: storeExecEmail,
+      password: TEST_PASSWORD,
+    });
+    assert.equal(loginRes.status, 200);
+    assert.deepEqual(loginRes.body.data.roles, ["STORE_EXECUTIVE"]);
+    assert.deepEqual(loginRes.body.data.user.authorizedWorkingModes, ["IN_HOUSE"]);
+    assert.equal(loginRes.body.data.user.defaultWorkingMode, "IN_HOUSE");
+    assert.deepEqual(loginRes.body.data.user.authorizedStoreIds, [store.id]);
+
+    const storeExecToken = loginRes.body.data.tokens.accessToken;
+
+    // Allowed modules for Store Executive
+    assert.equal(
+      (await request(app).get("/api/v1/customers").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/quotations").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/pos/sales").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/returns").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/stores").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+
+    // Disallowed modules for Store Executive (Leads, Sales Orders, Dispatch, Daily Closing, Employees)
+    assert.equal(
+      (await request(app).get("/api/v1/leads").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      403
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/sales-orders").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      403
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/dispatches").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      403
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/closings").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      403
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/users").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      403
+    );
   });
 
   it("Enforces strict cross-tenant isolation between Tenant Alpha and Tenant Beta", async () => {

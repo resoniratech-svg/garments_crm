@@ -278,7 +278,7 @@ router.get("/credit-notes", requireAnyPermission(["billing:read", "returns:read"
 
 router.post(
   "/",
-  requirePermission("billing:create"),
+  requireAnyPermission(["billing:create", "returns:create"]),
   validateBody(createReturnSchema),
   async (req, res, next) => {
     try {

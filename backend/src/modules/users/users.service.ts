@@ -5,6 +5,7 @@ import type {
   EmploymentType,
   InvitationStatus,
   PermissionEffect,
+  SalesWorkingMode,
   UserStatus,
 } from "../../generated/prisma/enums.js";
 import type { TenantRequestContext } from "../../context/requestContext.js";
@@ -31,6 +32,9 @@ export interface CreateTenantUserInput {
   designation?: string | null;
   branchId?: string | null;
   storeId?: string | null;
+  authorizedStoreIds?: string[];
+  authorizedWorkingModes?: SalesWorkingMode[];
+  defaultWorkingMode?: SalesWorkingMode | null;
   reportingManagerId?: string | null;
   employmentType?: EmploymentType | null;
   status?: "ACTIVE" | "INACTIVE";
@@ -50,6 +54,9 @@ export interface UpdateTenantUserInput {
   designation?: string | null;
   branchId?: string | null;
   storeId?: string | null;
+  authorizedStoreIds?: string[];
+  authorizedWorkingModes?: SalesWorkingMode[];
+  defaultWorkingMode?: SalesWorkingMode | null;
   reportingManagerId?: string | null;
   employmentType?: EmploymentType | null;
   status?: UserStatus;
@@ -121,6 +128,8 @@ const userSelectFields = {
   designation: true,
   branchId: true,
   storeId: true,
+  authorizedWorkingModes: true,
+  defaultWorkingMode: true,
   reportingManagerId: true,
   employmentType: true,
   status: true,
@@ -129,6 +138,10 @@ const userSelectFields = {
   updatedAt: true,
   branch: { select: { id: true, branchName: true } },
   store: { select: { id: true, storeName: true } },
+  storeAssignments: {
+    orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+    select: { storeId: true, isDefault: true },
+  },
   reportingManager: { select: { id: true, firstName: true, lastName: true } },
   userRoles: {
     select: {
@@ -161,6 +174,19 @@ function formatUserResponse(
   const reportingManagerName = user.reportingManager
     ? `${user.reportingManager.firstName} ${user.reportingManager.lastName}`.trim()
     : null;
+  const authorizedStoreIds = user.storeAssignments.map((a) => a.storeId);
+  if (user.storeId && !authorizedStoreIds.includes(user.storeId)) {
+    authorizedStoreIds.unshift(user.storeId);
+  }
+  const roleCodes = user.userRoles.map((ur) => ur.role.code);
+  const authorizedWorkingModes: SalesWorkingMode[] =
+    user.authorizedWorkingModes.length > 0
+      ? user.authorizedWorkingModes
+      : roleCodes.includes("STORE_EXECUTIVE")
+        ? ["IN_HOUSE"]
+        : roleCodes.includes("SALES_EXECUTIVE")
+          ? ["FIELD"]
+          : [];
 
   return {
     id: user.id,
@@ -177,8 +203,11 @@ function formatUserResponse(
     designation: user.designation,
     branchId: user.branchId,
     branchName: user.branch?.branchName ?? null,
-    storeId: user.storeId,
+    storeId: user.storeId ?? authorizedStoreIds[0] ?? null,
     storeName: user.store?.storeName ?? null,
+    authorizedStoreIds,
+    authorizedWorkingModes,
+    defaultWorkingMode: user.defaultWorkingMode ?? null,
     reportingManagerId: user.reportingManagerId,
     reportingManagerName,
     employmentType: user.employmentType,
@@ -503,11 +532,42 @@ export async function createTenantUser(actor: TenantRequestContext, input: Creat
     actor
   );
   await validateReportingManager(tenantId, input.reportingManagerId);
+
+  const uniqueAuthorizedStoreIds = Array.from(
+    new Set([...(input.authorizedStoreIds ?? []), ...(input.storeId ? [input.storeId] : [])])
+  );
+  if (uniqueAuthorizedStoreIds.length > 0) {
+    const validStores = await prisma.store.findMany({
+      where: { tenantId, id: { in: uniqueAuthorizedStoreIds } },
+      select: { id: true },
+    });
+    if (validStores.length !== uniqueAuthorizedStoreIds.length) {
+      throw new BadRequestError("One or more selected stores do not belong to this tenant");
+    }
+  }
+
+  const primaryStoreId = input.storeId ?? uniqueAuthorizedStoreIds[0] ?? null;
   const { resolvedBranchId, resolvedStoreId } = await validateBranchAndStore(
     tenantId,
     input.branchId,
-    input.storeId
+    primaryStoreId
   );
+
+  const targetRoleCodes = roles.map((r) => r.code);
+  const resolvedWorkingModes: SalesWorkingMode[] =
+    input.authorizedWorkingModes && input.authorizedWorkingModes.length > 0
+      ? Array.from(new Set(input.authorizedWorkingModes))
+      : targetRoleCodes.includes("STORE_EXECUTIVE")
+        ? ["IN_HOUSE"]
+        : targetRoleCodes.includes("SALES_EXECUTIVE")
+          ? ["FIELD"]
+          : [];
+  const resolvedDefaultMode: SalesWorkingMode | null =
+    input.defaultWorkingMode && resolvedWorkingModes.includes(input.defaultWorkingMode)
+      ? input.defaultWorkingMode
+      : resolvedWorkingModes.length === 1
+        ? resolvedWorkingModes[0]
+        : null;
 
   const scopes: DataScopeInput[] =
     input.dataScopes && input.dataScopes.length > 0
@@ -546,12 +606,25 @@ export async function createTenantUser(actor: TenantRequestContext, input: Creat
         designation,
         branchId: resolvedBranchId,
         storeId: resolvedStoreId,
+        authorizedWorkingModes: resolvedWorkingModes,
+        defaultWorkingMode: resolvedDefaultMode,
         reportingManagerId: input.reportingManagerId ?? null,
         employmentType: input.employmentType ?? null,
         status: userStatus,
       },
       select: { id: true },
     });
+
+    if (uniqueAuthorizedStoreIds.length > 0) {
+      await tx.userStoreAssignment.createMany({
+        data: uniqueAuthorizedStoreIds.map((stId) => ({
+          tenantId,
+          userId: user.id,
+          storeId: stId,
+          isDefault: stId === resolvedStoreId,
+        })),
+      });
+    }
 
     await tx.userRole.createMany({
       data: roles.map((role) => ({
@@ -676,14 +749,37 @@ export async function updateTenantUser(
   }
   await validateReportingManager(tenantId, input.reportingManagerId);
 
-  const shouldValidateLocation = input.branchId !== undefined || input.storeId !== undefined;
+  const hasStoreAssignmentsUpdate = input.authorizedStoreIds !== undefined;
+  const uniqueAuthorizedStoreIds = hasStoreAssignmentsUpdate
+    ? Array.from(
+        new Set([...(input.authorizedStoreIds ?? []), ...(input.storeId ? [input.storeId] : [])])
+      )
+    : [];
+  if (hasStoreAssignmentsUpdate && uniqueAuthorizedStoreIds.length > 0) {
+    const validStores = await prisma.store.findMany({
+      where: { tenantId, id: { in: uniqueAuthorizedStoreIds } },
+      select: { id: true },
+    });
+    if (validStores.length !== uniqueAuthorizedStoreIds.length) {
+      throw new BadRequestError("One or more selected stores do not belong to this tenant");
+    }
+  }
+
+  const shouldValidateLocation =
+    input.branchId !== undefined || input.storeId !== undefined || hasStoreAssignmentsUpdate;
   let resolvedBranchId = target.branchId;
   let resolvedStoreId = target.storeId;
   if (shouldValidateLocation) {
+    const candidateStoreId =
+      input.storeId !== undefined
+        ? input.storeId
+        : hasStoreAssignmentsUpdate
+          ? uniqueAuthorizedStoreIds[0] ?? null
+          : target.storeId;
     const loc = await validateBranchAndStore(
       tenantId,
       input.branchId !== undefined ? input.branchId : target.branchId,
-      input.storeId !== undefined ? input.storeId : target.storeId
+      candidateStoreId
     );
     resolvedBranchId = loc.resolvedBranchId;
     resolvedStoreId = loc.resolvedStoreId;
@@ -726,6 +822,12 @@ export async function updateTenantUser(
         ...(input.employeeCode !== undefined ? { employeeCode: input.employeeCode } : {}),
         ...(input.designation !== undefined ? { designation: input.designation } : {}),
         ...(shouldValidateLocation ? { branchId: resolvedBranchId, storeId: resolvedStoreId } : {}),
+        ...(input.authorizedWorkingModes !== undefined
+          ? { authorizedWorkingModes: Array.from(new Set(input.authorizedWorkingModes)) }
+          : {}),
+        ...(input.defaultWorkingMode !== undefined
+          ? { defaultWorkingMode: input.defaultWorkingMode }
+          : {}),
         ...(input.reportingManagerId !== undefined
           ? { reportingManagerId: input.reportingManagerId }
           : {}),
@@ -744,6 +846,20 @@ export async function updateTenantUser(
           assignedByUserId: actor.userId,
         })),
       });
+    }
+
+    if (hasStoreAssignmentsUpdate) {
+      await tx.userStoreAssignment.deleteMany({ where: { tenantId, userId: targetUserId } });
+      if (uniqueAuthorizedStoreIds.length > 0) {
+        await tx.userStoreAssignment.createMany({
+          data: uniqueAuthorizedStoreIds.map((stId) => ({
+            tenantId,
+            userId: targetUserId,
+            storeId: stId,
+            isDefault: stId === resolvedStoreId,
+          })),
+        });
+      }
     }
 
     if ((input.status && input.status !== "ACTIVE") || newPasswordHash !== undefined) {
