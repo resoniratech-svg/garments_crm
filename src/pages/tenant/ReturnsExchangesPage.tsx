@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Eye,
   Lock,
   Plus,
   Printer,
@@ -47,6 +48,15 @@ import {
 } from '@/components/ui/primitives';
 import { cn } from '@/components/branding/Logos';
 
+const EXCHANGE_REASONS = [
+  'Size mismatch / Fit issue',
+  'Color preference',
+  'Style / Design change',
+  'Defective / Damaged piece',
+  'Wrong item received',
+  'Other',
+];
+
 export const ReturnsExchangesPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -71,10 +81,12 @@ export const ReturnsExchangesPage: React.FC = () => {
   const [retReason, setRetReason] = useState('Customer requested variant exchange');
   const [resolution, setResolution] = useState<ReturnResolution>('Store Credit');
   const [exchangeVarId, setExchangeVarId] = useState('');
+  const [exchangeReason, setExchangeReason] = useState(EXCHANGE_REASONS[0]);
 
   const [inspectTarget, setInspectTarget] = useState<ReturnExchangeRecord | null>(null);
   const [inspectOutcome, setInspectOutcome] = useState<'Accepted for Restock' | 'Damaged / Non-Sellable' | 'Rejected'>('Accepted for Restock');
   const [inspectNotes, setInspectNotes] = useState('');
+  const [viewingReturn, setViewingReturn] = useState<ReturnExchangeRecord | null>(null);
 
   const loadData = useCallback(async () => {
     if (!canViewReturns) return;
@@ -226,6 +238,12 @@ export const ReturnsExchangesPage: React.FC = () => {
     const qty = Math.min(saleLine.quantity, Math.max(1, Number(retQty)));
     setSubmitting(true);
     try {
+      const combinedReason =
+        resolution === 'Exchange' && exchangeReason
+          ? retReason.trim()
+            ? `${exchangeReason}: ${retReason.trim()}`
+            : exchangeReason
+          : retReason.trim() || 'Customer return';
       await apiRequest<BackendReturnPayload>('/returns', {
         method: 'POST',
         body: {
@@ -233,7 +251,7 @@ export const ReturnsExchangesPage: React.FC = () => {
           storeSaleLineId: saleLine.id,
           productVariantId: saleLine.variantId,
           quantity: qty,
-          returnReason: retReason,
+          returnReason: combinedReason,
           resolution: frontendReturnResolutionToBackend(resolution),
           exchangeVariantId:
             resolution === 'Exchange'
@@ -386,12 +404,24 @@ export const ReturnsExchangesPage: React.FC = () => {
                       <td className="py-3 px-3 font-medium text-slate-800 whitespace-nowrap">
                         {r.customerName}
                       </td>
-                      <td className="py-3 px-3 text-[13px] text-slate-800 max-w-[220px] truncate" title={`${r.quantity}x ${r.productName} (${r.sku}) — ${r.reason}`}>
-                        <span className="font-medium">{r.quantity}x {r.productName}</span>
-                        <span className="font-mono text-xs text-slate-500 ml-1.5">({r.sku})</span>
+                      <td className="py-3 px-3 text-[13px] text-slate-800 max-w-[240px]" title={`${r.quantity}x ${r.productName} (${r.sku}) — ${r.reason}`}>
+                        <div className="truncate">
+                          <span className="font-medium">{r.quantity}x {r.productName}</span>
+                          <span className="font-mono text-xs text-slate-500 ml-1.5">({r.sku})</span>
+                        </div>
+                        {r.resolution === 'Exchange' && r.exchangeSku && (
+                          <p className="text-[11px] font-mono text-indigo-700 truncate mt-0.5">
+                            → Replaced with {r.exchangeSku}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-3 whitespace-nowrap">
                         <StatusPill tone="accent" hideIcon>{r.resolution}</StatusPill>
+                        {r.resolution === 'Exchange' && r.exchangeReason && (
+                          <p className="text-[11px] text-slate-500 mt-0.5 max-w-[160px] truncate" title={r.exchangeReason}>
+                            {r.exchangeReason}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {fmt(r.refundAmount)}
@@ -413,6 +443,15 @@ export const ReturnsExchangesPage: React.FC = () => {
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setViewingReturn(r)}
+                            title="View return details"
+                            aria-label={`View ${r.returnNumber}`}
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </Button>
                           {r.status === 'Pending Inspection' && (
                             <Button
                               size="sm"
@@ -526,8 +565,12 @@ export const ReturnsExchangesPage: React.FC = () => {
         </div>
       )}
 
-      {/* Initiate Return Drawer */}
-      <Drawer open={createOpen} onClose={() => setCreateOpen(false)} title="Initiate Return or Exchange">
+      {/* Initiate Return / Exchange Drawer */}
+      <Drawer
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title={resolution === 'Exchange' ? 'Initiate Exchange' : 'Initiate Return or Exchange'}
+      >
         <form onSubmit={handleCreateReturn} className="space-y-4 text-sm">
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Original Store Bill</label>
@@ -548,7 +591,9 @@ export const ReturnsExchangesPage: React.FC = () => {
           </div>
           {selectedSale && selectedSale.lines.length > 0 && (
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Return Item</label>
+              <label className="block font-semibold text-slate-700 mb-1">
+                {resolution === 'Exchange' ? 'Item to Exchange' : 'Return Item'}
+              </label>
               <select
                 value={saleLine?.id ?? ''}
                 onChange={(e) => {
@@ -573,7 +618,9 @@ export const ReturnsExchangesPage: React.FC = () => {
           )}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">Return Quantity</label>
+              <label className="block font-semibold text-slate-700 mb-1">
+                {resolution === 'Exchange' ? 'Exchange Quantity' : 'Return Quantity'}
+              </label>
               <input
                 type="number"
                 min={1}
@@ -598,27 +645,45 @@ export const ReturnsExchangesPage: React.FC = () => {
           </div>
 
           {resolution === 'Exchange' && (
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Replacement SKU</label>
-              <select
-                value={exchangeVarId}
-                onChange={(e) => setExchangeVarId(e.target.value)}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-              >
-                {flatVariants.map(({ product, variant }) => (
-                  <option key={variant.id} value={variant.id}>
-                    {variant.sku} — {product.name}
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">New Replacement Item (SKU)</label>
+                <select
+                  value={exchangeVarId}
+                  onChange={(e) => setExchangeVarId(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                >
+                  {flatVariants.map(({ product, variant }) => (
+                    <option key={variant.id} value={variant.id}>
+                      {variant.sku} — {product.name} ({fmt(variant.sellingPrice)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Exchange Reason *</label>
+                <select
+                  value={exchangeReason}
+                  onChange={(e) => setExchangeReason(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                >
+                  {EXCHANGE_REASONS.map((er) => (
+                    <option key={er} value={er}>
+                      {er}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           )}
 
           <div>
-            <label className="block font-semibold text-slate-700 mb-1">Return Reason *</label>
+            <label className="block font-semibold text-slate-700 mb-1">
+              {resolution === 'Exchange' ? 'Additional Notes' : 'Return Reason *'}
+            </label>
             <textarea
               rows={2}
-              required
+              required={resolution !== 'Exchange'}
               value={retReason}
               onChange={(e) => setRetReason(e.target.value)}
               className="w-full p-2.5 rounded-lg border border-slate-200"
@@ -628,7 +693,11 @@ export const ReturnsExchangesPage: React.FC = () => {
           <ModalActions>
             <ModalCancelButton />
             <Button type="submit" disabled={submitting}>
-              {submitting ? 'Logging...' : 'Log Return (Pending Inspection)'}
+              {submitting
+                ? 'Logging...'
+                : resolution === 'Exchange'
+                  ? 'Log Exchange (Pending Inspection)'
+                  : 'Log Return (Pending Inspection)'}
             </Button>
           </ModalActions>
         </form>
@@ -690,6 +759,194 @@ export const ReturnsExchangesPage: React.FC = () => {
             </Button>
           </ModalActions>
         </form>
+      </Drawer>
+
+      <Drawer
+        open={Boolean(viewingReturn)}
+        onClose={() => setViewingReturn(null)}
+        title={
+          viewingReturn
+            ? `${viewingReturn.resolution === 'Exchange' ? 'Exchange Details' : 'Return Details'} — ${viewingReturn.returnNumber}`
+            : 'Return Details'
+        }
+        subtitle={
+          viewingReturn
+            ? `Source Bill: ${viewingReturn.sourceBillNumber} • Created ${viewingReturn.createdAt}`
+            : ''
+        }
+        size="md"
+      >
+        {viewingReturn && (
+          <div className="space-y-4 text-sm">
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+              <div>
+                <p className="text-xs text-slate-500">Status</p>
+                <div className="mt-1">
+                  <StatusPill
+                    tone={
+                      viewingReturn.status === 'Approved & Settled'
+                        ? 'success'
+                        : viewingReturn.status === 'Rejected'
+                        ? 'danger'
+                        : viewingReturn.status === 'Inspected - Accepted'
+                        ? 'info'
+                        : 'warning'
+                    }
+                  >
+                    {viewingReturn.status}
+                  </StatusPill>
+                </div>
+              </div>
+              <div className="text-right">
+                <p className="text-xs text-slate-500">Resolution</p>
+                <div className="mt-1">
+                  <StatusPill tone="accent" hideIcon>{viewingReturn.resolution}</StatusPill>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-3 rounded-xl border border-slate-200">
+                <p className="text-xs text-slate-500">Customer</p>
+                <p className="font-semibold text-slate-900 mt-0.5">{viewingReturn.customerName}</p>
+                {viewingReturn.customerPhone && (
+                  <p className="text-xs text-slate-600 mt-0.5">{viewingReturn.customerPhone}</p>
+                )}
+              </div>
+              <div className="p-3 rounded-xl border border-slate-200">
+                <p className="text-xs text-slate-500">
+                  {viewingReturn.resolution === 'Exchange' ? 'Exchange Value' : 'Return Value'}
+                </p>
+                <p className="text-base font-bold tabular-nums text-slate-900 mt-0.5">
+                  {fmt(viewingReturn.refundAmount)}
+                </p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {viewingReturn.quantity} × {fmt(viewingReturn.unitPrice)}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl border border-slate-200 space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                {viewingReturn.resolution === 'Exchange' ? 'Original Item' : 'Returned Item'}
+              </p>
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-slate-900">{viewingReturn.productName}</p>
+                  <p className="text-xs font-mono text-slate-500">SKU: {viewingReturn.sku}</p>
+                </div>
+                <span className="font-mono font-semibold text-slate-800">
+                  Qty: {viewingReturn.quantity}
+                </span>
+              </div>
+              {viewingReturn.exchangeProductName && (
+                <div className="pt-2 border-t border-slate-100">
+                  <p className="text-xs text-slate-500">Replacement / Exchange Item</p>
+                  <p className="font-medium text-slate-900 mt-0.5">
+                    {viewingReturn.exchangeProductName}{' '}
+                    {viewingReturn.exchangeSku && (
+                      <span className="font-mono text-xs text-slate-500">
+                        ({viewingReturn.exchangeSku})
+                      </span>
+                    )}
+                  </p>
+                </div>
+              )}
+              {viewingReturn.exchangeReason && (
+                <div className="pt-2 border-t border-slate-100">
+                  <p className="text-xs text-slate-500">Exchange Reason</p>
+                  <p className="font-medium text-slate-900 mt-0.5">{viewingReturn.exchangeReason}</p>
+                </div>
+              )}
+              <div className="pt-2 border-t border-slate-100">
+                <p className="text-xs text-slate-500">
+                  {viewingReturn.resolution === 'Exchange' ? 'Additional Notes' : 'Return Reason'}
+                </p>
+                <p className="text-slate-800 mt-0.5">{viewingReturn.reason}</p>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl border border-slate-200 space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Inspection &amp; Settlement
+              </p>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <span className="text-slate-500">Inspection Outcome:</span>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {viewingReturn.inspectionOutcome ?? 'Pending Inspection'}
+                  </p>
+                </div>
+                <div>
+                  <span className="text-slate-500">Inventory Restocked:</span>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {viewingReturn.stockRestored ? 'Yes (Restored to Sellable)' : 'No'}
+                  </p>
+                </div>
+                {viewingReturn.inspectedBy && (
+                  <div>
+                    <span className="text-slate-500">Inspected By:</span>
+                    <p className="font-medium text-slate-900 mt-0.5">{viewingReturn.inspectedBy}</p>
+                  </div>
+                )}
+                {viewingReturn.approvedBy && (
+                  <div>
+                    <span className="text-slate-500">Approved By:</span>
+                    <p className="font-medium text-slate-900 mt-0.5">
+                      {viewingReturn.approvedBy}
+                      {viewingReturn.approvedDate ? ` (${viewingReturn.approvedDate})` : ''}
+                    </p>
+                  </div>
+                )}
+                {viewingReturn.creditNoteNumber && (
+                  <div className="col-span-2">
+                    <span className="text-slate-500">Credit Note #:</span>
+                    <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                      {viewingReturn.creditNoteNumber}
+                    </p>
+                  </div>
+                )}
+              </div>
+              {viewingReturn.inspectionNotes && (
+                <div className="pt-2 border-t border-slate-100">
+                  <p className="text-xs text-slate-500">Inspection Notes</p>
+                  <p className="text-slate-800 mt-0.5">{viewingReturn.inspectionNotes}</p>
+                </div>
+              )}
+            </div>
+
+            <ModalActions>
+              <ModalCancelButton />
+              {viewingReturn.status === 'Pending Inspection' && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const target = viewingReturn;
+                    setViewingReturn(null);
+                    setInspectTarget(target);
+                    setInspectOutcome('Accepted for Restock');
+                  }}
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" /> Inspect
+                </Button>
+              )}
+              {(viewingReturn.status === 'Inspected - Accepted' ||
+                viewingReturn.status === 'Inspected - Damaged') &&
+                canApprove && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      handleApproveReturn(viewingReturn.id);
+                      setViewingReturn(null);
+                    }}
+                  >
+                    <Check className="w-3.5 h-3.5" /> Approve &amp; Issue CN
+                  </Button>
+                )}
+            </ModalActions>
+          </div>
+        )}
       </Drawer>
     </div>
   );

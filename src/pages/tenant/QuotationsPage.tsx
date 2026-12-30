@@ -2,15 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
-  Check,
-  Clock,
   Eye,
   FileText,
   Lock,
   Plus,
   Printer,
   Search,
-  Send,
   X,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
@@ -22,11 +19,21 @@ import {
   backendQuotationToFrontend,
 } from '@/services/salesBillingMapper';
 import { BackendCustomerPayload, backendCustomerToFrontend } from '@/services/crmMapper';
-import { BackendProductPayload, backendProductToFrontend } from '@/services/catalogInventoryMapper';
-import { BackendWarehousePayload, backendWarehouseToOrgWarehouse } from '@/services/rbacMapper';
+import {
+  BackendProductPayload,
+  backendProductToFrontend,
+  resolveLocationIds,
+} from '@/services/catalogInventoryMapper';
+import {
+  BackendStorePayload,
+  backendStoreToOrgStore,
+  BackendWarehousePayload,
+  backendWarehouseToOrgWarehouse,
+} from '@/services/rbacMapper';
 import {
   CommercialLineItem,
   CustomerRecord,
+  OrgStore,
   OrgWarehouse,
   ProductRecord,
   QuotationRecord,
@@ -58,7 +65,16 @@ export const QuotationsPage: React.FC = () => {
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [stores, setStores] = useState<OrgStore[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  const allLocations = useMemo(
+    () => [
+      ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
+      ...stores.map((st) => ({ id: st.id, name: st.name, kind: 'Store' as const })),
+    ],
+    [warehouses, stores]
+  );
 
   const [statusFilter, setStatusFilter] = useState<'all' | QuotationStatus>('all');
   const [warehouseFilter, setWarehouseFilter] = useState<string>('all');
@@ -80,11 +96,12 @@ export const QuotationsPage: React.FC = () => {
   const loadData = useCallback(async () => {
     if (!canViewQuotations) return;
     try {
-      const [qRes, cRes, pRes, wRes] = await Promise.allSettled([
+      const [qRes, cRes, pRes, wRes, sRes] = await Promise.allSettled([
         apiRequest<{ items: BackendQuotationPayload[] }>('/quotations?pageSize=100'),
         apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
         apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
         apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100'),
+        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
       ]);
       if (qRes.status === 'fulfilled') {
         setQuotations((qRes.value.items ?? []).map(backendQuotationToFrontend));
@@ -97,6 +114,9 @@ export const QuotationsPage: React.FC = () => {
       }
       if (wRes.status === 'fulfilled') {
         setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+      }
+      if (sRes.status === 'fulfilled') {
+        setStores((sRes.value.items ?? []).map(backendStoreToOrgStore));
       }
     } catch (err) {
       addToast({
@@ -143,13 +163,12 @@ export const QuotationsPage: React.FC = () => {
 
   const fmt = (n: number) => formatTenantCurrency(tenant, n);
   const canCreate = can('quotations', 'create');
-  const canApprove = can('quotations', 'approve') || hasCapability('approveTransactions');
 
   const openNewQuote = () => {
     const firstProd = products[0];
     const firstVar = firstProd?.variants[0];
     setCustId(customers[0]?.id ?? '');
-    setWhId(warehouses[0]?.id ?? '');
+    setWhId(allLocations[0]?.id ?? '');
     setQuoteDate(getTenantTodayDate(tenant.timezone));
     setValidUntil('2026-12-31');
     setDeliveryTimeline('5-7 business days');
@@ -190,12 +209,14 @@ export const QuotationsPage: React.FC = () => {
     setFormError(null);
     setSubmitting(true);
     try {
+      const loc = resolveLocationIds(whId, warehouses, stores);
       const maxDisc = Math.max(...lines.map((l) => l.discountPct || 0));
       await apiRequest<BackendQuotationPayload>('/quotations', {
         method: 'POST',
         body: {
           customerId: custId,
-          warehouseId: whId || undefined,
+          warehouseId: loc.warehouseId,
+          storeId: loc.storeId,
           quotationDate: quoteDate || undefined,
           validUntil,
           deliveryTimeline: deliveryTimeline.trim() || undefined,
@@ -347,10 +368,10 @@ export const QuotationsPage: React.FC = () => {
               onChange={(e) => setWarehouseFilter(e.target.value)}
               className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
             >
-              <option value="all">All Warehouses</option>
-              {warehouses.map((w) => (
+              <option value="all">All Warehouses &amp; Stores</option>
+              {allLocations.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.name}
+                  {w.kind === 'Store' ? `${w.name} (Store)` : w.name}
                 </option>
               ))}
             </select>
@@ -461,7 +482,11 @@ export const QuotationsPage: React.FC = () => {
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Fulfilment Warehouse *</label>
               <select value={whId} onChange={(e) => setWhId(e.target.value)} className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white">
-                {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                {allLocations.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.kind === 'Store' ? `${w.name} (Store)` : w.name}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -526,13 +551,13 @@ export const QuotationsPage: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap">
                 {activeViewingQuote.status === 'Draft' &&
                   activeViewingQuote.approvalStatus === 'Pending' &&
-                  canApprove && (
+                  (can('quotations', 'approve') || hasCapability('approveTransactions')) && (
                     <Button
                       size="sm"
                       variant="outline"
                       onClick={() => void handleApprovePending(activeViewingQuote.id)}
                     >
-                      <Check className="w-3.5 h-3.5" /> Approve
+                      Approve
                     </Button>
                   )}
 
@@ -540,43 +565,55 @@ export const QuotationsPage: React.FC = () => {
                   activeViewingQuote.approvalStatus !== 'Pending' && (
                     <Button
                       size="sm"
+                      variant="outline"
                       onClick={() => void handleStatusChange(activeViewingQuote.id, 'SENT')}
                     >
-                      <Send className="w-3.5 h-3.5" /> Send
+                      Send
                     </Button>
                   )}
 
                 {activeViewingQuote.status === 'Sent' && (
-                  <>
-                    <Button
-                      size="sm"
-                      onClick={() => void handleStatusChange(activeViewingQuote.id, 'ACCEPTED')}
-                    >
-                      <Check className="w-3.5 h-3.5" /> Accept
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleStatusChange(activeViewingQuote.id, 'REJECTED')}
-                    >
-                      <X className="w-3.5 h-3.5" /> Reject
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => void handleStatusChange(activeViewingQuote.id, 'EXPIRED')}
-                    >
-                      <Clock className="w-3.5 h-3.5" /> Mark Expired
-                    </Button>
-                  </>
-                )}
-
-                {activeViewingQuote.status === 'Accepted' && !activeViewingQuote.convertedOrderId && (
                   <Button
                     size="sm"
-                    onClick={() => void handleConvert(activeViewingQuote)}
+                    variant="outline"
+                    onClick={() => void handleStatusChange(activeViewingQuote.id, 'ACCEPTED')}
                   >
-                    Convert to Order <ArrowRight className="w-3.5 h-3.5" />
+                    Accept
+                  </Button>
+                )}
+
+                {!activeViewingQuote.convertedOrderId &&
+                  activeViewingQuote.status !== 'Rejected' &&
+                  activeViewingQuote.status !== 'Expired' && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleStatusChange(activeViewingQuote.id, 'REJECTED')}
+                      >
+                        <X className="w-3.5 h-3.5" /> Reject
+                      </Button>
+                      {activeViewingQuote.status === 'Accepted' && (
+                        <Button
+                          size="sm"
+                          onClick={() => void handleConvert(activeViewingQuote)}
+                        >
+                          Convert to Order <ArrowRight className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
+                    </>
+                  )}
+
+                {activeViewingQuote.convertedOrderId && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setViewingQuote(null);
+                      navigate('/sales-orders');
+                    }}
+                  >
+                    View Sales Order <ArrowRight className="w-3.5 h-3.5" />
                   </Button>
                 )}
 

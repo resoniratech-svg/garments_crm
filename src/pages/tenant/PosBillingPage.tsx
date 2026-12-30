@@ -411,44 +411,85 @@ export const PosBillingPage: React.FC = () => {
             </CardContent>
           </Card>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {filteredCatalog.map(({ product, variant }) => {
-              const avail = getAvailableForVariant(variant.id);
-              return (
-                <button
-                  key={variant.id}
-                  type="button"
-                  disabled={avail <= 0}
-                  onClick={() => addToCart(variant.id)}
-                  className={cn(
-                    'p-4 rounded-xl border bg-white text-left transition-all flex flex-col justify-between min-h-[126px]',
-                    avail > 0
-                      ? 'border-slate-200 hover:border-accent hover:shadow-md active:scale-[0.99]'
-                      : 'border-slate-200 opacity-50 cursor-not-allowed'
-                  )}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-slate-900 truncate">{product.name}</p>
-                      <p className="text-[11px] font-mono text-accent-fg mt-0.5">{variant.sku}</p>
-                    </div>
-                    <Package className="w-4 h-4 text-slate-400 shrink-0" />
-                  </div>
-                  <p className="text-[13px] text-slate-600 mt-1 truncate">
-                    {Object.values(variant.attributes).join(' • ') || product.unit}
-                  </p>
-                  <div className="mt-3 pt-2 border-t border-slate-100 flex items-center justify-between">
-                    <span className="text-sm font-bold text-slate-900 tabular-nums">
-                      {fmt(variant.sellingPrice)}
-                    </span>
-                    <StatusPill tone={avail > 5 ? 'success' : avail > 0 ? 'warning' : 'danger'} hideIcon>
-                      {avail} avail
-                    </StatusPill>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+          <Card className="overflow-hidden">
+            {filteredCatalog.length === 0 ? (
+              <CardContent className="p-6">
+                <EmptyState
+                  icon={<Package className="w-6 h-6" />}
+                  title="No matching products"
+                  description="Try a different SKU, product name, or category filter."
+                />
+              </CardContent>
+            ) : (
+              <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-100 text-[11.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="py-2.5 px-4">Product &amp; Variant</th>
+                      <th className="py-2.5 px-3">SKU</th>
+                      <th className="py-2.5 px-3 text-right">Price</th>
+                      <th className="py-2.5 px-3">Stock</th>
+                      <th className="py-2.5 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {filteredCatalog.map(({ product, variant }) => {
+                      const avail = getAvailableForVariant(variant.id);
+                      const variantLabel =
+                        Object.values(variant.attributes).join(' • ') || product.unit;
+                      return (
+                        <tr
+                          key={variant.id}
+                          onClick={() => {
+                            if (avail > 0) addToCart(variant.id);
+                          }}
+                          className={cn(
+                            'transition-colors',
+                            avail > 0
+                              ? 'hover:bg-slate-50/90 cursor-pointer'
+                              : 'opacity-55 cursor-not-allowed bg-slate-50/40'
+                          )}
+                        >
+                          <td className="py-2.5 px-4">
+                            <div className="font-semibold text-slate-900">{product.name}</div>
+                            <div className="text-xs text-slate-500">{variantLabel}</div>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-xs text-accent-fg whitespace-nowrap">
+                            {variant.sku}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                            {fmt(variant.sellingPrice)}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <StatusPill
+                              tone={avail > 5 ? 'success' : avail > 0 ? 'warning' : 'danger'}
+                              hideIcon
+                            >
+                              {avail} avail
+                            </StatusPill>
+                          </td>
+                          <td
+                            className="py-2.5 px-4 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={avail <= 0}
+                              onClick={() => addToCart(variant.id)}
+                            >
+                              <Plus className="w-3.5 h-3.5" /> Add
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
         </div>
 
         {/* Right: Active Cart & Checkout */}

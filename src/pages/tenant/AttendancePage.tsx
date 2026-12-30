@@ -165,6 +165,8 @@ export const AttendancePage: React.FC = () => {
           locationStatus,
           lat: gps.coordinates?.lat ?? null,
           lng: gps.coordinates?.lng ?? null,
+          accuracyMeters: gps.accuracyMeters ?? null,
+          capturedAddress: gps.capturedAddress ?? null,
         },
       });
       await loadAttendanceData();
@@ -191,6 +193,8 @@ export const AttendancePage: React.FC = () => {
           date: todayMyRecord.date,
           lat: gps.coordinates?.lat ?? null,
           lng: gps.coordinates?.lng ?? null,
+          accuracyMeters: gps.accuracyMeters ?? null,
+          capturedAddress: gps.capturedAddress ?? null,
         },
       });
       await loadAttendanceData();
@@ -406,9 +410,15 @@ export const AttendancePage: React.FC = () => {
                       className="inline-flex items-center gap-1 text-xs font-mono text-indigo-600 hover:underline"
                     >
                       <MapPin className="w-3 h-3" />
-                      {todayMyRecord.coordinates.lat.toFixed(4)}, {todayMyRecord.coordinates.lng.toFixed(4)}
+                      {todayMyRecord.coordinates.lat.toFixed(5)}, {todayMyRecord.coordinates.lng.toFixed(5)}
+                      {todayMyRecord.accuracyMeters ? ` (±${todayMyRecord.accuracyMeters}m)` : ''}
                       <ExternalLink className="w-2.5 h-2.5" />
                     </a>
+                  )}
+                  {todayMyRecord.capturedAddress && (
+                    <span className="text-xs text-slate-600">
+                      • {todayMyRecord.capturedAddress}
+                    </span>
                   )}
                 </div>
               )}

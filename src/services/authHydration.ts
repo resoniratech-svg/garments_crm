@@ -1,12 +1,8 @@
 import {
-  DataScope,
-  ModulePermissionGrant,
-  PermissionAction,
   PermissionProfile,
   PlatformModuleKey,
+  ModulePermissionGrant,
   RoleCategory,
-  SensitiveField,
-  SpecialCapability,
   TenantConfig,
   TenantModuleKey,
   TenantTheme,
@@ -15,9 +11,11 @@ import {
 import {
   EMPTY_CAPABILITIES,
   EMPTY_SENSITIVE_FIELDS,
-  FULL_CAPABILITIES,
-  FULL_SENSITIVE_FIELDS,
 } from '@/services/permissions';
+import {
+  ROLE_CODE_TO_CATEGORY,
+  buildProfileFromBackendPermissions,
+} from '@/services/rbacMapper';
 import { ALL_TENANT_MODULES } from '@/data/tenants';
 
 export interface BackendPlatformAdminPayload {
@@ -147,76 +145,6 @@ function buildInitials(name: string): string {
   );
 }
 
-const ROLE_CODE_TO_CATEGORY: Record<string, RoleCategory> = {
-  COMPANY_SUPER_ADMIN: 'company_super_admin',
-  COMPANY_ADMIN: 'company_admin',
-  SALES_MANAGER: 'sales_manager',
-  SALES_EXECUTIVE: 'field_sales_executive',
-  INVENTORY_MANAGER: 'inventory_manager',
-  BILLING_STAFF: 'billing_staff',
-  ACCOUNTANT: 'accounts_manager',
-  EMPLOYEE: 'field_sales_executive',
-};
-
-const BACKEND_ACTION_TO_FRONTEND: Record<string, PermissionAction> = {
-  read: 'view',
-  create: 'create',
-  update: 'edit',
-  delete: 'delete',
-  approve: 'approve',
-  export: 'export',
-  assign_role: 'manage',
-  assign_scope: 'manage',
-  assign: 'edit',
-  daily_closing: 'create',
-};
-
-const BACKEND_MODULE_TO_FRONTEND: Record<string, TenantModuleKey[]> = {
-  tenant: ['company_settings', 'subscription'],
-  branding: ['company_settings'],
-  users: ['employees'],
-  roles: ['roles_permissions'],
-  org: ['branches', 'stores', 'warehouses'],
-  leads: ['leads'],
-  customers: ['customers'],
-  customer_ledger: ['customer_ledger'],
-  calls: ['calls'],
-  calendar: ['calendar'],
-  tasks: ['tasks'],
-  attendance: ['attendance'],
-  visits: ['visits'],
-  leaves: ['leaves'],
-  catalog: ['product_catalogue', 'categories', 'qr_barcode'],
-  inventory: ['inventory', 'stock_movements', 'transfers'],
-  targets: ['sales_targets'],
-  sales: ['quotations', 'sales_orders', 'dispatch'],
-  billing: ['invoices', 'payments', 'returns_exchanges'],
-  pos: ['pos_billing', 'sales_history', 'daily_closing'],
-  reports: ['reports'],
-  analytics: ['analytics'],
-  audit: ['audit_logs'],
-  notifications: ['notifications'],
-};
-
-function mapScope(scopeType?: string): DataScope {
-  switch ((scopeType ?? 'OWN').toUpperCase()) {
-    case 'COMPANY':
-      return 'company';
-    case 'BRANCH':
-      return 'branch';
-    case 'WAREHOUSE':
-      return 'warehouse';
-    case 'STORE':
-      return 'store';
-    case 'DIRECT_REPORTS':
-      return 'direct_reports';
-    case 'ASSIGNED':
-      return 'assigned';
-    default:
-      return 'own';
-  }
-}
-
 export function mapBackendPlatformAdminToUser(admin: BackendPlatformAdminPayload): UserAccount {
   const platformModules: Record<PlatformModuleKey, ModulePermissionGrant> = {
     platform_dashboard: { actions: ['manage'], scope: 'company' },
@@ -271,92 +199,12 @@ export function mapBackendTenantPayload(payload: BackendTenantAuthPayload): {
     payload.user.fullName ||
     `${payload.user.firstName} ${payload.user.lastName}`.trim();
 
-  const scopeByBackendMod = new Map<string, DataScope>();
-  let wildcardScope: DataScope | null = null;
-  for (const s of payload.dataScopes) {
-    const mapped = mapScope(s.scopeType);
-    if (s.module === '*') wildcardScope = mapped;
-    else scopeByBackendMod.set(s.module, mapped);
-  }
-
-  const modules: PermissionProfile['modules'] = {
-    dashboard: {
-      actions: ['view'],
-      scope: wildcardScope ?? 'own',
-    },
-  };
-
-  for (const permCode of payload.permissions) {
-    const [backendMod, backendAction] = permCode.split(':');
-    // tenant:read and branding:read grant header/workspace metadata access only, not admin screens.
-    if ((backendMod === 'tenant' || backendMod === 'branding') && backendAction === 'read') {
-      continue;
-    }
-    const feAction = BACKEND_ACTION_TO_FRONTEND[backendAction];
-    const feMods = BACKEND_MODULE_TO_FRONTEND[backendMod];
-    if (!feAction || !feMods) continue;
-
-    const modScope = scopeByBackendMod.get(backendMod) ?? wildcardScope ?? 'own';
-    for (const feMod of feMods) {
-      const existing = modules[feMod];
-      if (!existing) {
-        modules[feMod] = { actions: [feAction], scope: modScope };
-      } else if (!existing.actions.includes(feAction)) {
-        existing.actions = [...existing.actions, feAction];
-      }
-    }
-  }
-
-  const isSuperAdmin = roleCategory === 'company_super_admin';
-  const sensitiveFields: Record<SensitiveField, boolean> = isSuperAdmin
-    ? { ...FULL_SENSITIVE_FIELDS }
-    : { ...EMPTY_SENSITIVE_FIELDS };
-
-  if (!isSuperAdmin) {
-    for (const fp of payload.fieldPermissions) {
-      if (!fp.canView) continue;
-      if (fp.fieldCode === 'costPrice' || fp.fieldCode === 'purchasePrice') {
-        sensitiveFields.costPrice = true;
-      } else if (fp.fieldCode === 'margins' || fp.fieldCode === 'margin') {
-        sensitiveFields.margins = true;
-      } else if (fp.fieldCode === 'profit') {
-        sensitiveFields.profit = true;
-      } else if (fp.fieldCode === 'revenue') {
-        sensitiveFields.revenue = true;
-      } else if (fp.fieldCode === 'paymentReports') {
-        sensitiveFields.paymentReports = true;
-      } else if (fp.fieldCode === 'financialExports') {
-        sensitiveFields.financialExports = true;
-      }
-    }
-    if (modules.reports || modules.sales_targets) {
-      sensitiveFields.revenue = true;
-    }
-    if (modules.invoices || modules.payments) {
-      sensitiveFields.paymentReports = true;
-    }
-  }
-
-  const permSet = new Set(payload.permissions);
-  const specialCapabilities: Record<SpecialCapability, boolean> = isSuperAdmin
-    ? { ...FULL_CAPABILITIES }
-    : {
-        createEmployees: permSet.has('users:create'),
-        deactivateEmployees: permSet.has('users:update'),
-        assignRoles: permSet.has('users:assign_role'),
-        delegatePermissions: permSet.has('roles:update') || permSet.has('users:assign_role'),
-        assignReportingManagers: permSet.has('users:update'),
-        createAssignTasks: permSet.has('tasks:create'),
-        monitorActivity: permSet.has('tasks:approve') || permSet.has('attendance:approve') || permSet.has('visits:approve'),
-        viewAttendanceVisits: permSet.has('attendance:read') || permSet.has('visits:read'),
-        approveTransactions:
-          permSet.has('sales:approve') ||
-          permSet.has('inventory:approve') ||
-          permSet.has('billing:approve'),
-        viewSalesReports: permSet.has('reports:read'),
-        viewFinancialInfo: permSet.has('customer_ledger:read') || permSet.has('billing:read'),
-        manageCompanySettings: permSet.has('tenant:update') || permSet.has('branding:update'),
-      };
+  const permissionsProfile: PermissionProfile = buildProfileFromBackendPermissions({
+    permissions: payload.permissions,
+    fieldPermissions: payload.fieldPermissions,
+    dataScopes: payload.dataScopes,
+    roleCode: primaryRoleCode,
+  });
 
   const rawPlan = payload.tenant.subscription?.planName ?? 'Growth';
   const normalizedPlan: TenantConfig['plan'] =
@@ -428,11 +276,7 @@ export function mapBackendTenantPayload(payload: BackendTenantAuthPayload): {
       .replace(/_/g, ' ')
       .replace(/\b\w/g, (c) => c.toUpperCase()),
     assignedRoles: payload.roles,
-    permissions: {
-      modules,
-      sensitiveFields,
-      specialCapabilities,
-    },
+    permissions: permissionsProfile,
     status: payload.user.status.toUpperCase() === 'ACTIVE' ? 'active' : 'inactive',
   };
 

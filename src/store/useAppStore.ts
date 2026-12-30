@@ -43,6 +43,8 @@ import {
   LabelHistoryRecord,
   QuotationRecord,
   QuotationStatus,
+  ReorderFulfillmentType,
+  ReorderRequestRecord,
   ReturnExchangeRecord,
   ReturnResolution,
   RoleCategory,
@@ -242,6 +244,7 @@ interface AppState {
   tenantStockBalances: Record<string, StockBalanceRecord[]>;
   tenantStockMovements: Record<string, StockMovementRecord[]>;
   tenantStockTransfers: Record<string, StockTransferRecord[]>;
+  tenantReorderRequests: Record<string, ReorderRequestRecord[]>;
 
   // Phase 6 Tenant-Keyed Sales & Billing State
   tenantQuotations: Record<string, QuotationRecord[]>;
@@ -394,12 +397,21 @@ interface AppState {
     locationDenied: boolean,
     simulatedTime?: string,
     coordinates?: { lat: number; lng: number },
-    gpsUnavailable?: boolean
+    gpsUnavailable?: boolean,
+    gpsMeta?: {
+      accuracyMeters?: number;
+      capturedAddress?: string;
+      captureStatus?: AttendanceRecord['locationStatus'];
+    }
   ) => void;
   checkOutAttendance: (
     attendanceId: string,
     simulatedTime?: string,
-    coordinates?: { lat: number; lng: number }
+    coordinates?: { lat: number; lng: number },
+    gpsMeta?: {
+      accuracyMeters?: number;
+      capturedAddress?: string;
+    }
   ) => void;
   requestAttendanceCorrection: (attendanceId: string, requestedCheckOut: string, reason: string) => void;
   reviewAttendanceCorrection: (attendanceId: string, decision: 'Approved' | 'Rejected') => void;
@@ -509,6 +521,19 @@ interface AppState {
     reason: string
   ) => { ok: boolean; error?: string };
   updateReorderLevel: (balanceId: string, reorderLevel: number) => void;
+  createReorderRequest: (params: {
+    balanceId: string;
+    fulfillmentType: ReorderFulfillmentType;
+    requestedQty: number;
+    sourceWarehouseId?: string;
+    supplierName?: string;
+    notes?: string;
+  }) => { ok: boolean; error?: string; record?: ReorderRequestRecord };
+  receiveReorderRequest: (
+    reorderId: string,
+    receivedQty?: number
+  ) => { ok: boolean; error?: string };
+  cancelReorderRequest: (reorderId: string) => void;
   createStockTransfer: (params: {
     sourceWarehouseId: string;
     destWarehouseId: string;
@@ -607,6 +632,7 @@ interface AppState {
     reason: string;
     resolution: ReturnResolution;
     exchangeVariantId?: string;
+    exchangeReason?: string;
   }) => ReturnExchangeRecord;
   inspectReturn: (params: {
     returnId: string;
@@ -808,6 +834,7 @@ export const useAppStore = create<AppState>()(
   tenantStockBalances: { ...INITIAL_STOCK_BALANCES },
   tenantStockMovements: { ...INITIAL_STOCK_MOVEMENTS },
   tenantStockTransfers: { ...INITIAL_STOCK_TRANSFERS },
+  tenantReorderRequests: {},
 
   tenantQuotations: { ...INITIAL_QUOTATIONS },
   tenantSalesOrders: { ...INITIAL_SALES_ORDERS },
@@ -1745,6 +1772,7 @@ export const useAppStore = create<AppState>()(
       tenantStockBalances: { ...s.tenantStockBalances, [tenantId]: defaultInv.balances },
       tenantStockMovements: { ...s.tenantStockMovements, [tenantId]: defaultInv.movements },
       tenantStockTransfers: { ...s.tenantStockTransfers, [tenantId]: defaultInv.transfers },
+      tenantReorderRequests: { ...s.tenantReorderRequests, [tenantId]: [] },
       tenantQuotations: { ...s.tenantQuotations, [tenantId]: defaultSB.quotations },
       tenantSalesOrders: { ...s.tenantSalesOrders, [tenantId]: defaultSB.orders },
       tenantDispatches: { ...s.tenantDispatches, [tenantId]: defaultSB.dispatches },
@@ -2972,7 +3000,7 @@ export const useAppStore = create<AppState>()(
     });
   },
 
-  checkInAttendance: (locationDenied, simulatedTime, coordinates, gpsUnavailable) => {
+  checkInAttendance: (locationDenied, simulatedTime, coordinates, gpsUnavailable, gpsMeta) => {
     const tid = get().activeTenantId;
     const user = get().currentUser;
     if (!user) return;
@@ -2983,13 +3011,15 @@ export const useAppStore = create<AppState>()(
         : `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const [hh, mm] = timeStr.split(':').map(Number);
     const isLate = hh > 9 || (hh === 9 && mm > 30);
-    const locationStatus: AttendanceRecord['locationStatus'] = locationDenied
-      ? 'Permission Denied'
-      : coordinates
-        ? 'Verified'
-        : gpsUnavailable
-          ? 'GPS Unavailable'
-          : 'Verified';
+    const locationStatus: AttendanceRecord['locationStatus'] =
+      gpsMeta?.captureStatus ??
+      (locationDenied
+        ? 'Permission Denied'
+        : coordinates
+          ? 'Verified'
+          : gpsUnavailable
+            ? 'GPS Unavailable'
+            : 'Verified');
 
     const record: AttendanceRecord = {
       id: `${tid}-att-${Date.now().toString(36)}`,
@@ -3002,6 +3032,8 @@ export const useAppStore = create<AppState>()(
       status: isLate ? 'Late Arrival' : 'Present',
       locationStatus,
       coordinates: !locationDenied ? coordinates : undefined,
+      accuracyMeters: !locationDenied ? gpsMeta?.accuracyMeters : undefined,
+      capturedAddress: !locationDenied ? gpsMeta?.capturedAddress : undefined,
     };
 
     set((s) => ({
@@ -3018,13 +3050,13 @@ export const useAppStore = create<AppState>()(
         : gpsUnavailable && !coordinates
           ? `Checked in without live GPS (${record.branchName}).`
           : coordinates
-            ? `GPS verified (${coordinates.lat.toFixed(4)}, ${coordinates.lng.toFixed(4)}) • ${record.branchName}`
+            ? `${gpsMeta?.capturedAddress ? `${gpsMeta.capturedAddress} • ` : ''}(${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}${gpsMeta?.accuracyMeters ? ` ±${gpsMeta.accuracyMeters}m` : ''})`
             : `Branch GPS verified (${record.branchName}).`,
       tone: locationDenied || gpsUnavailable || isLate ? 'warning' : 'success',
     });
   },
 
-  checkOutAttendance: (attendanceId, simulatedTime, coordinates) => {
+  checkOutAttendance: (attendanceId, simulatedTime, coordinates, gpsMeta) => {
     const tid = get().activeTenantId;
     const now = new Date();
     const timeStr =
@@ -3044,6 +3076,8 @@ export const useAppStore = create<AppState>()(
                 checkOutTime: timeStr,
                 status: isEarly ? 'Early Check-Out' : 'Checked Out',
                 checkOutCoordinates: coordinates ?? a.checkOutCoordinates,
+                checkOutAccuracyMeters: gpsMeta?.accuracyMeters ?? a.checkOutAccuracyMeters,
+                checkOutCapturedAddress: gpsMeta?.capturedAddress ?? a.checkOutCapturedAddress,
               }
             : a
         ),
@@ -3053,7 +3087,7 @@ export const useAppStore = create<AppState>()(
     get().addToast({
       title: `Checked out at ${timeStr} (${isEarly ? 'Early Check-Out' : 'Checked Out'})`,
       description: coordinates
-        ? `Check-out GPS (${coordinates.lat.toFixed(4)}, ${coordinates.lng.toFixed(4)})`
+        ? `${gpsMeta?.capturedAddress ? `${gpsMeta.capturedAddress} • ` : ''}(${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)})`
         : undefined,
       tone: isEarly ? 'warning' : 'success',
     });
@@ -3425,39 +3459,95 @@ export const useAppStore = create<AppState>()(
     set((s) => {
       const list = s.tenantVisits[tid] ?? [];
       const acts = s.activities[tid] ?? [];
-      const mappedCalStatus: CrmActivityRecord['status'] =
-        visit.status === 'Completed'
-          ? 'Completed'
-          : visit.status === 'Cancelled'
-            ? 'Cancelled'
-            : 'Scheduled';
-      const visitAct: CrmActivityRecord = {
-        id: `${tid}-act-vis-${visit.id}`,
-        type: 'visit',
-        eventCategory: 'Field visit',
-        targetType: visit.entityType === 'lead' ? 'lead' : 'customer',
-        leadId: visit.entityType === 'lead' ? visit.leadId : undefined,
-        leadName: visit.entityType === 'lead' ? visit.customerName : undefined,
-        customerId: visit.entityType === 'lead' ? '' : visit.customerId,
-        customerName: visit.customerName,
-        employeeId: visit.employeeId,
-        employeeName: visit.employeeName,
-        branchId: visit.branchId,
-        title: `Field Visit (${visit.status}): ${visit.purpose}`,
-        description: visit.outcome
-          ? `${visit.outcome} — ${visit.remarks}`
-          : visit.instructions || visit.remarks,
-        date: visit.plannedDate,
-        time: visit.actualTime ?? visit.startedAt ?? visit.plannedTime,
-        location: visit.customerAddress || visit.mapZone.label,
-        timestamp: `${visit.plannedDate} ${visit.actualTime ?? visit.plannedTime}`,
-        outcome: visit.outcome,
-        outcomeRemarks: visit.remarks,
-        cancelReason: visit.cancelReason,
-        status: mappedCalStatus,
-        linkedVisitId: visit.id,
+      const mapStopStatusToCal = (st: string): CrmActivityRecord['status'] => {
+        if (st === 'Meeting Completed' || st === 'Completed') return 'Completed';
+        if (st === 'Cancelled' || st === 'Skipped') return 'Cancelled';
+        if (st === 'Rescheduled') return 'Rescheduled';
+        return 'Scheduled';
       };
-      const hasAct = acts.some((a) => a.linkedVisitId === visit.id);
+
+      let nextActs: CrmActivityRecord[];
+      if (visit.stops && visit.stops.length > 0) {
+        const stopActivities: CrmActivityRecord[] = visit.stops.map((st) => {
+          const destName = st.destinationName || st.locationName || visit.customerName;
+          const stopPurpose = st.purpose || st.taskTitle || visit.purpose;
+          const calStatus: CrmActivityRecord['status'] =
+            visit.status === 'Cancelled'
+              ? 'Cancelled'
+              : visit.status === 'Completed'
+                ? 'Completed'
+                : mapStopStatusToCal(st.status);
+          return {
+            id: `${tid}-act-vis-${visit.id}-${st.id}`,
+            type: 'visit',
+            eventCategory: 'Field visit',
+            targetType: st.destinationType === 'Lead' ? 'lead' : 'customer',
+            leadId: st.destinationType === 'Lead' ? st.leadId : undefined,
+            leadName: st.destinationType === 'Lead' ? destName : undefined,
+            customerId: st.customerId ?? visit.customerId,
+            customerName: destName,
+            employeeId: visit.employeeId,
+            employeeName: visit.employeeName,
+            branchId: visit.branchId,
+            title: `Stop ${st.sequence}: ${destName} — ${stopPurpose}`,
+            description: st.outcome
+              ? `${st.outcome}${st.outcomeRemarks || st.remarks ? ` — ${st.outcomeRemarks || st.remarks}` : ''}`
+              : st.instructions || st.remarks || visit.remarks,
+            date: st.plannedDate || visit.plannedDate,
+            time: st.arrivedAt ?? st.plannedArrivalTime ?? visit.plannedTime,
+            location: st.address || st.locationName || visit.customerAddress || visit.mapZone.label,
+            timestamp: `${st.plannedDate || visit.plannedDate} ${st.plannedArrivalTime || visit.plannedTime}`,
+            outcome: st.outcome,
+            outcomeRemarks: st.outcomeRemarks || st.remarks,
+            cancelReason: visit.cancelReason || st.exceptionReason,
+            status: calStatus,
+            linkedVisitId: visit.id,
+            linkedStopId: st.id,
+          };
+        });
+        const remainingActs = acts.filter((a) => a.linkedVisitId !== visit.id);
+        nextActs = [...stopActivities, ...remainingActs];
+      } else {
+        const mappedCalStatus: CrmActivityRecord['status'] =
+          visit.status === 'Completed'
+            ? 'Completed'
+            : visit.status === 'Cancelled'
+              ? 'Cancelled'
+              : 'Scheduled';
+        const visitAct: CrmActivityRecord = {
+          id: `${tid}-act-vis-${visit.id}`,
+          type: 'visit',
+          eventCategory: 'Field visit',
+          targetType: visit.entityType === 'lead' ? 'lead' : 'customer',
+          leadId: visit.entityType === 'lead' ? visit.leadId : undefined,
+          leadName: visit.entityType === 'lead' ? visit.customerName : undefined,
+          customerId: visit.entityType === 'lead' ? '' : visit.customerId,
+          customerName: visit.customerName,
+          employeeId: visit.employeeId,
+          employeeName: visit.employeeName,
+          branchId: visit.branchId,
+          title: `Field Visit (${visit.status}): ${visit.purpose}`,
+          description: visit.outcome
+            ? `${visit.outcome} — ${visit.remarks}`
+            : visit.instructions || visit.remarks,
+          date: visit.plannedDate,
+          time: visit.actualTime ?? visit.startedAt ?? visit.plannedTime,
+          location: visit.customerAddress || visit.mapZone.label,
+          timestamp: `${visit.plannedDate} ${visit.actualTime ?? visit.plannedTime}`,
+          outcome: visit.outcome,
+          outcomeRemarks: visit.remarks,
+          cancelReason: visit.cancelReason,
+          status: mappedCalStatus,
+          linkedVisitId: visit.id,
+        };
+        const hasAct = acts.some((a) => a.linkedVisitId === visit.id && !a.linkedStopId);
+        nextActs = hasAct
+          ? acts.map((a) =>
+              a.linkedVisitId === visit.id && !a.linkedStopId ? { ...a, ...visitAct, id: a.id } : a
+            )
+          : [visitAct, ...acts.filter((a) => a.linkedVisitId !== visit.id)];
+      }
+
       return {
         tenantVisits: {
           ...s.tenantVisits,
@@ -3465,14 +3555,12 @@ export const useAppStore = create<AppState>()(
         },
         activities: {
           ...s.activities,
-          [tid]: hasAct
-            ? acts.map((a) => (a.linkedVisitId === visit.id ? { ...a, ...visitAct, id: a.id } : a))
-            : [visitAct, ...acts],
+          [tid]: nextActs,
         },
       };
     });
     get().addToast({
-      title: isNew ? `Field visit scheduled: ${visit.customerName}` : `Visit updated (${visit.status})`,
+      title: isNew ? `Field journey scheduled: ${visit.customerName}` : `Journey updated (${visit.status})`,
       tone: 'success',
     });
   },
@@ -5116,6 +5204,217 @@ export const useAppStore = create<AppState>()(
     return { ok: true };
   },
 
+  createReorderRequest: ({
+    balanceId,
+    fulfillmentType,
+    requestedQty,
+    sourceWarehouseId,
+    supplierName,
+    notes,
+  }) => {
+    const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    const balances = get().tenantStockBalances[tid] ?? [];
+    const existingList = get().tenantReorderRequests[tid] ?? [];
+    const warehouses = get().tenantWarehouses[tid] ?? [];
+    const stores = get().tenantStores[tid] ?? [];
+    const allLocations = [...warehouses, ...stores];
+
+    const bal = balances.find((b) => b.id === balanceId);
+    if (!bal) return { ok: false, error: 'Stock balance record not found.' };
+
+    const qty = Math.round(requestedQty);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return { ok: false, error: 'Reorder quantity must be greater than zero.' };
+    }
+
+    const hasOpen = existingList.some(
+      (r) =>
+        r.balanceId === balanceId &&
+        (r.status === 'Requested' || r.status === 'Ordered' || r.status === 'In Transit')
+    );
+    if (hasOpen) {
+      return {
+        ok: false,
+        error: `An open reorder already exists for ${bal.sku} at ${bal.warehouseName}.`,
+      };
+    }
+
+    const avail = computeAvailableStock(bal);
+    let linkedTransferId: string | undefined;
+    let sourceWarehouseName: string | undefined;
+
+    if (fulfillmentType === 'Warehouse Transfer') {
+      if (!sourceWarehouseId) {
+        return { ok: false, error: 'Select a source warehouse or store for transfer.' };
+      }
+      const trfRes = get().createStockTransfer({
+        sourceWarehouseId,
+        destWarehouseId: bal.warehouseId,
+        items: [
+          {
+            variantId: bal.variantId,
+            productId: bal.productId,
+            productName: bal.productName,
+            sku: bal.sku,
+            quantity: qty,
+          },
+        ],
+        requiresApproval: false,
+        reason: 'Low-Stock Replenishment Reorder',
+        notes: notes?.trim() || `Reorder for ${bal.sku} at ${bal.warehouseName}`,
+      });
+      if (!trfRes.ok) {
+        return { ok: false, error: trfRes.error || 'Could not create stock transfer.' };
+      }
+      linkedTransferId = trfRes.transfer?.id;
+      sourceWarehouseName = allLocations.find((l) => l.id === sourceWarehouseId)?.name;
+    }
+
+    const reorderNumber = `RO-${tid.toUpperCase().slice(0, 4)}-${1001 + existingList.length}`;
+    const record: ReorderRequestRecord = {
+      id: `${tid}-ro-${Date.now().toString(36)}`,
+      reorderNumber,
+      tenantId: tid,
+      balanceId: bal.id,
+      productId: bal.productId,
+      variantId: bal.variantId,
+      sku: bal.sku,
+      productName: bal.productName,
+      targetWarehouseId: bal.warehouseId,
+      targetWarehouseName: bal.warehouseName,
+      fulfillmentType,
+      sourceWarehouseId: fulfillmentType === 'Warehouse Transfer' ? sourceWarehouseId : undefined,
+      sourceWarehouseName,
+      supplierName:
+        fulfillmentType === 'Supplier Purchase'
+          ? supplierName?.trim() || 'Primary Garment Supplier'
+          : undefined,
+      currentAvailable: avail,
+      reorderLevel: bal.reorderLevel,
+      requestedQty: qty,
+      receivedQty: 0,
+      estimatedUnitCost: bal.costPrice,
+      status: fulfillmentType === 'Warehouse Transfer' ? 'Requested' : 'Ordered',
+      requestedBy: actor?.name ?? 'Inventory Manager',
+      requestedAt: nowLabel(),
+      linkedTransferId,
+      notes: notes?.trim() || undefined,
+    };
+
+    set((s) => ({
+      tenantReorderRequests: {
+        ...s.tenantReorderRequests,
+        [tid]: [record, ...(s.tenantReorderRequests[tid] ?? [])],
+      },
+      tenantNotifications:
+        fulfillmentType === 'Supplier Purchase'
+          ? {
+              ...s.tenantNotifications,
+              [tid]: [
+                {
+                  id: `${tid}-ro-notif-${Date.now().toString(36)}`,
+                  title: `Reorder ${reorderNumber} placed`,
+                  message: `${qty} units of ${bal.sku} ordered for ${bal.warehouseName} (${record.supplierName}).`,
+                  timestamp: 'Just now',
+                  read: false,
+                  category: 'inventory',
+                  targetRoute: '/inventory',
+                },
+                ...(s.tenantNotifications[tid] ?? []),
+              ],
+            }
+          : s.tenantNotifications,
+    }));
+
+    get().addToast({
+      title: `Reorder ${reorderNumber} created`,
+      description:
+        fulfillmentType === 'Warehouse Transfer'
+          ? `Linked transfer from ${sourceWarehouseName ?? 'Source'} to ${bal.warehouseName} (${qty} units).`
+          : `Supplier purchase order logged for ${qty} units of ${bal.sku}.`,
+      tone: 'success',
+    });
+
+    return { ok: true, record };
+  },
+
+  receiveReorderRequest: (reorderId, receivedQty) => {
+    const tid = get().activeTenantId;
+    const list = get().tenantReorderRequests[tid] ?? [];
+    const req = list.find((r) => r.id === reorderId);
+    if (!req) return { ok: false, error: 'Reorder request not found.' };
+    if (req.status === 'Received' || req.status === 'Cancelled') {
+      return { ok: false, error: `Reorder is already ${req.status}.` };
+    }
+
+    const qty = Math.round(receivedQty ?? req.requestedQty);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return { ok: false, error: 'Received quantity must be greater than zero.' };
+    }
+
+    const opRes = get().recordStockOperation({
+      variantId: req.variantId,
+      warehouseId: req.targetWarehouseId,
+      type: 'Receipt',
+      quantity: qty,
+      reason: 'Reorder Stock-In Receipt',
+      reference: req.reorderNumber,
+      supplier: req.supplierName,
+      remarks: req.supplierName
+        ? `Received from ${req.supplierName}${req.notes ? ` • ${req.notes}` : ''}`
+        : req.notes,
+    });
+    if (!opRes.ok) {
+      return { ok: false, error: opRes.error || 'Failed to post stock receipt.' };
+    }
+
+    set((s) => ({
+      tenantReorderRequests: {
+        ...s.tenantReorderRequests,
+        [tid]: (s.tenantReorderRequests[tid] ?? []).map((r) =>
+          r.id === reorderId
+            ? {
+                ...r,
+                status: 'Received',
+                receivedQty: qty,
+                receivedAt: nowLabel(),
+              }
+            : r
+        ),
+      },
+    }));
+
+    get().addToast({
+      title: `${req.reorderNumber} received (+${qty} ${req.sku})`,
+      description: `Stock posted to ${req.targetWarehouseName}.`,
+      tone: 'success',
+    });
+    return { ok: true };
+  },
+
+  cancelReorderRequest: (reorderId) => {
+    const tid = get().activeTenantId;
+    const list = get().tenantReorderRequests[tid] ?? [];
+    const req = list.find((r) => r.id === reorderId);
+    if (!req || req.status === 'Received' || req.status === 'Cancelled') return;
+    if (req.linkedTransferId) {
+      get().advanceStockTransfer({ transferId: req.linkedTransferId, action: 'cancel' });
+    }
+    set((s) => ({
+      tenantReorderRequests: {
+        ...s.tenantReorderRequests,
+        [tid]: (s.tenantReorderRequests[tid] ?? []).map((r) =>
+          r.id === reorderId ? { ...r, status: 'Cancelled' } : r
+        ),
+      },
+    }));
+    get().addToast({
+      title: `Reorder ${req.reorderNumber} cancelled`,
+      tone: 'info',
+    });
+  },
+
   createStockTransfer: ({
     sourceWarehouseId,
     destWarehouseId,
@@ -5749,6 +6048,7 @@ export const useAppStore = create<AppState>()(
     }
 
     const empOwner = (get().tenantEmployees[tid] ?? []).find((e) => e.id === quote.ownerId);
+    const cust = (get().tenantCustomers[tid] ?? []).find((c) => c.id === quote.customerId);
     const orderNum = `SO-${tid.toUpperCase().slice(0, 3)}-${4830 + orders.length + 1}`;
     const newOrder: SalesOrderRecord = {
       id: `${tid}-so-${Date.now().toString(36)}`,
@@ -5758,6 +6058,7 @@ export const useAppStore = create<AppState>()(
       quotationNumber: quote.quoteNumber,
       customerId: quote.customerId,
       customerName: quote.customerName,
+      customerAddress: cust?.address,
       ownerId: quote.ownerId,
       ownerName: quote.ownerName,
       reportingManagerId: empOwner?.reportingManagerId,
@@ -5771,7 +6072,7 @@ export const useAppStore = create<AppState>()(
       taxTotal: quote.taxTotal,
       grandTotal: quote.grandTotal,
       paymentTerms: quote.terms,
-      deliveryDate: '2026-12-15',
+      deliveryDate: quote.validUntil || '2026-12-31',
       status: 'Draft',
       stockReserved: false,
       createdAt: nowLabel(),
@@ -5785,7 +6086,14 @@ export const useAppStore = create<AppState>()(
       tenantQuotations: {
         ...s.tenantQuotations,
         [tid]: quotes.map((q) =>
-          q.id === quoteId ? { ...q, convertedOrderId: newOrder.id } : q
+          q.id === quoteId
+            ? {
+                ...q,
+                status: 'Accepted',
+                approvalStatus: q.approvalStatus === 'Pending' ? 'Approved' : q.approvalStatus,
+                convertedOrderId: newOrder.id,
+              }
+            : q
         ),
       },
     }));
@@ -6775,6 +7083,7 @@ export const useAppStore = create<AppState>()(
       exchangeVariantId: params.exchangeVariantId,
       exchangeSku: exSku,
       exchangeProductName: exProdName,
+      exchangeReason: params.resolution === 'Exchange' ? params.exchangeReason : undefined,
       stockRestored: false, // Returned items stay non-sellable until inspected & accepted
       status: 'Pending Inspection',
       createdAt: nowLabel(),
@@ -7519,6 +7828,9 @@ export const useAppStore = create<AppState>()(
           ...currentState,
           ...(persistedState as Partial<AppState>),
         };
+        if (!merged.tenantReorderRequests) {
+          merged.tenantReorderRequests = {};
+        }
         const hasLegacyAttrs = Object.values(merged.tenantAttributes ?? {}).some((arr) =>
           arr.some((a) => !a.categoryId)
         );
@@ -7534,19 +7846,24 @@ export const useAppStore = create<AppState>()(
           }
           merged.tenantCustomers = normalizedCustomers;
         }
-        // Sync updated Store Sales Executive template & explicit Leads grants for existing localStorage sessions
+        // Sync updated Store Sales Executive template, In-House Sales template & explicit Leads grants for existing localStorage sessions
         if (merged.tenantRoleTemplates) {
           const nextTemplates: Record<string, RoleTemplate[]> = {};
           for (const [tid, list] of Object.entries(merged.tenantRoleTemplates)) {
             const freshList = currentState.tenantRoleTemplates[tid] ?? [];
             const freshStoreExec = freshList.find((t) => t.id === 'tpl-store-sales-exec');
-            nextTemplates[tid] = (list ?? []).map((t) =>
+            const freshInHouse = freshList.find((t) => t.id === 'tpl-inhouse-sales');
+            const mapped = (list ?? []).map((t) =>
               t.id === 'tpl-store-sales-exec' &&
               freshStoreExec &&
               !t.profile.modules.pos_billing
                 ? freshStoreExec
                 : t
             );
+            if (freshInHouse && !mapped.some((t) => t.id === 'tpl-inhouse-sales')) {
+              mapped.push(freshInHouse);
+            }
+            nextTemplates[tid] = mapped;
           }
           merged.tenantRoleTemplates = nextTemplates;
         }
@@ -7554,22 +7871,43 @@ export const useAppStore = create<AppState>()(
           const nextEmployees: Record<string, EmployeeRecord[]> = {};
           for (const [tid, list] of Object.entries(merged.tenantEmployees)) {
             const freshUsers = currentState.tenantEmployees[tid] ?? [];
-            nextEmployees[tid] = (list ?? []).map((u) => {
+            const mapped = (list ?? []).map((u) => {
               const fresh = freshUsers.find((f) => f.id === u.id);
-              if (fresh?.permissions.modules.leads && !u.permissions.modules.leads) {
+              if (u.id === 'alpha-u-ihs' && fresh && u.email !== fresh.email) {
+                return { ...u, email: fresh.email, username: fresh.username };
+              }
+              if (
+                fresh &&
+                ((fresh.permissions.modules.leads && !u.permissions.modules.leads) ||
+                  (fresh.permissions.modules.branches && !u.permissions.modules.branches))
+              ) {
                 return {
                   ...u,
                   permissions: {
                     ...u.permissions,
                     modules: {
                       ...u.permissions.modules,
-                      leads: fresh.permissions.modules.leads,
+                      ...(fresh.permissions.modules.leads
+                        ? { leads: fresh.permissions.modules.leads }
+                        : {}),
+                      ...(fresh.permissions.modules.branches
+                        ? {
+                            branches: fresh.permissions.modules.branches,
+                            stores: fresh.permissions.modules.stores,
+                            warehouses: fresh.permissions.modules.warehouses,
+                          }
+                        : {}),
                     },
                   },
                 };
               }
               return u;
             });
+            const freshInHouseUser = freshUsers.find((f) => f.id === `${tid}-u-ihs`);
+            if (freshInHouseUser && !mapped.some((u) => u.id === freshInHouseUser.id)) {
+              mapped.push(freshInHouseUser);
+            }
+            nextEmployees[tid] = mapped;
           }
           merged.tenantEmployees = nextEmployees;
           if (merged.currentUser && merged.currentUser.environment === 'tenant') {
@@ -7581,6 +7919,36 @@ export const useAppStore = create<AppState>()(
         }
         if (!merged.tenantTeams) {
           merged.tenantTeams = { alpha: [], beta: [], gamma: [] };
+        }
+        if (merged.tenantVisits) {
+          const nextVisits: Record<string, FieldVisitRecord[]> = {};
+          for (const [tid, vList] of Object.entries(merged.tenantVisits)) {
+            nextVisits[tid] = (vList ?? []).map((v) => ({
+              ...v,
+              tenantId: v.tenantId ?? tid,
+              recordKind: v.recordKind ?? (v.stops && v.stops.length > 0 ? 'journey' : 'single_visit'),
+              stops: v.stops?.map((st) => ({
+                ...st,
+                journeyId: st.journeyId ?? v.id,
+                tenantId: st.tenantId ?? tid,
+                destinationType: st.destinationType ?? (v.entityType === 'lead' ? 'Lead' : 'Customer'),
+                destinationName: st.destinationName ?? st.customerName ?? st.locationName,
+                address: st.address ?? st.locationName,
+                purpose: st.purpose ?? st.taskTitle ?? v.purpose,
+                plannedDate: st.plannedDate ?? v.plannedDate,
+                plannedArrivalTime: st.plannedArrivalTime ?? v.plannedTime,
+                status:
+                  st.status === 'Pending'
+                    ? 'Planned'
+                    : st.status === 'In Transit'
+                      ? 'Travel Started'
+                      : st.status === 'Completed'
+                        ? 'Meeting Completed'
+                        : st.status,
+              })),
+            }));
+          }
+          merged.tenantVisits = nextVisits;
         }
         if (merged.tenantInvoices && merged.tenantNotifications) {
           const nextNotifs = { ...merged.tenantNotifications };

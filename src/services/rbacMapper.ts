@@ -230,12 +230,31 @@ const BACKEND_MODULE_TO_FRONTEND: Record<string, TenantModuleKey[]> = {
   inventory: ['inventory', 'stock_movements', 'transfers'],
   targets: ['sales_targets'],
   sales: ['quotations', 'sales_orders', 'dispatch'],
+  sales_orders: ['sales_orders', 'dispatch'],
+  invoices: ['invoices'],
   billing: ['invoices', 'payments', 'returns_exchanges'],
-  pos: ['pos_billing', 'sales_history', 'daily_closing'],
+  returns: ['returns_exchanges'],
   reports: ['reports'],
   analytics: ['analytics'],
   audit: ['audit_logs'],
   notifications: ['notifications'],
+};
+
+const GRANULAR_PERM_GRANTS: Record<
+  string,
+  Array<{ module: TenantModuleKey; actions: PermissionAction[] }>
+> = {
+  'sales_orders:read': [
+    { module: 'sales_orders', actions: ['view'] },
+    { module: 'dispatch', actions: ['view'] },
+  ],
+  'invoices:read': [{ module: 'invoices', actions: ['view'] }],
+  'returns:read': [{ module: 'returns_exchanges', actions: ['view'] }],
+  'returns:update': [{ module: 'returns_exchanges', actions: ['edit'] }],
+  'returns:approve': [{ module: 'returns_exchanges', actions: ['approve'] }],
+  'pos:create': [{ module: 'pos_billing', actions: ['view', 'create'] }],
+  'pos:read': [{ module: 'sales_history', actions: ['view'] }],
+  'pos:daily_closing': [{ module: 'daily_closing', actions: ['view', 'create'] }],
 };
 
 const FRONTEND_TO_BACKEND_MODULE: Record<TenantModuleKey, string[]> = {
@@ -363,11 +382,26 @@ export function buildProfileFromBackendPermissions(params: {
     if ((backendMod === 'tenant' || backendMod === 'branding') && backendAction === 'read') {
       continue;
     }
+
+    const modScope = scopeByBackendMod.get(backendMod) ?? defaultScope;
+    const granularGrants = GRANULAR_PERM_GRANTS[permCode];
+    if (granularGrants) {
+      for (const g of granularGrants) {
+        const existing = modules[g.module];
+        if (!existing) {
+          modules[g.module] = { actions: [...g.actions], scope: modScope };
+        } else {
+          const merged = new Set([...existing.actions, ...g.actions]);
+          existing.actions = Array.from(merged);
+        }
+      }
+      continue;
+    }
+
     const feAction = BACKEND_ACTION_TO_FRONTEND[backendAction];
     const feMods = BACKEND_MODULE_TO_FRONTEND[backendMod];
     if (!feAction || !feMods) continue;
 
-    const modScope = scopeByBackendMod.get(backendMod) ?? defaultScope;
     for (const feMod of feMods) {
       const existing = modules[feMod];
       if (!existing) {
@@ -421,7 +455,8 @@ export function buildProfileFromBackendPermissions(params: {
         approveTransactions:
           permSet.has('sales:approve') ||
           permSet.has('inventory:approve') ||
-          permSet.has('billing:approve'),
+          permSet.has('billing:approve') ||
+          permSet.has('returns:approve'),
         viewSalesReports: permSet.has('reports:read'),
         viewFinancialInfo: permSet.has('customer_ledger:read') || permSet.has('billing:read'),
         manageCompanySettings: permSet.has('tenant:update') || permSet.has('branding:update'),
@@ -443,6 +478,43 @@ export function profileToBackendPermissions(
     [TenantModuleKey, ModulePermissionGrant | undefined]
   >) {
     if (!grant || grant.actions.length === 0) continue;
+
+    if (feModKey === 'pos_billing') {
+      if (grant.actions.includes('view') || grant.actions.includes('create') || grant.actions.includes('manage')) {
+        if (!availablePermissionCodes || availablePermissionCodes.has('pos:create')) codes.add('pos:create');
+      }
+      continue;
+    }
+    if (feModKey === 'sales_history') {
+      if (!availablePermissionCodes || availablePermissionCodes.has('pos:read')) codes.add('pos:read');
+      continue;
+    }
+    if (feModKey === 'daily_closing') {
+      if (!availablePermissionCodes || availablePermissionCodes.has('pos:daily_closing')) codes.add('pos:daily_closing');
+      continue;
+    }
+    if (feModKey === 'sales_orders' && grant.actions.length === 1 && grant.actions[0] === 'view') {
+      if (!availablePermissionCodes || availablePermissionCodes.has('sales_orders:read')) {
+        codes.add('sales_orders:read');
+        continue;
+      }
+    }
+    if (feModKey === 'invoices' && grant.actions.length === 1 && grant.actions[0] === 'view') {
+      if (!availablePermissionCodes || availablePermissionCodes.has('invoices:read')) {
+        codes.add('invoices:read');
+        continue;
+      }
+    }
+    if (feModKey === 'returns_exchanges') {
+      const wantReadOnly = !grant.actions.includes('create') && !grant.actions.includes('manage');
+      if (wantReadOnly && (!availablePermissionCodes || availablePermissionCodes.has('returns:read'))) {
+        if (grant.actions.includes('view')) codes.add('returns:read');
+        if (grant.actions.includes('edit')) codes.add('returns:update');
+        if (grant.actions.includes('approve')) codes.add('returns:approve');
+        continue;
+      }
+    }
+
     const backendMods = FRONTEND_TO_BACKEND_MODULE[feModKey] ?? [];
     for (const backendMod of backendMods) {
       for (const action of grant.actions) {

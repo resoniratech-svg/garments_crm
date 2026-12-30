@@ -234,6 +234,9 @@ export function buildSalesManagerProfile(): PermissionProfile {
     modules: {
       dashboard: { actions: ['view'], scope: 'direct_reports' },
       employees: { actions: ['view'], scope: 'direct_reports' },
+      branches: { actions: ['view'], scope: 'company' },
+      stores: { actions: ['view'], scope: 'company' },
+      warehouses: { actions: ['view'], scope: 'company' },
       leads: { actions: ['view', 'create', 'edit', 'export'], scope: 'direct_reports' },
       customers: { actions: ['view', 'create', 'edit', 'export'], scope: 'direct_reports' },
       calls: { actions: ['view', 'create', 'edit'], scope: 'direct_reports' },
@@ -273,12 +276,41 @@ export function buildSalesExecutiveProfile(): PermissionProfile {
   return {
     modules: {
       dashboard: { actions: ['view'], scope: 'own' },
+      branches: { actions: ['view'], scope: 'company' },
+      stores: { actions: ['view'], scope: 'company' },
+      warehouses: { actions: ['view'], scope: 'company' },
       leads: { actions: ['view', 'create', 'edit'], scope: 'assigned' },
       customers: { actions: ['view', 'create', 'edit'], scope: 'assigned' },
       calls: { actions: ['view', 'create', 'edit'], scope: 'own' },
       attendance: { actions: ['view', 'create'], scope: 'own' },
       leaves: { actions: ['view', 'create'], scope: 'own' },
       visits: { actions: ['view', 'create', 'edit'], scope: 'own' },
+      tasks: { actions: ['view', 'edit'], scope: 'own' },
+      calendar: { actions: ['view', 'create', 'edit'], scope: 'own' },
+      sales_targets: { actions: ['view'], scope: 'own' },
+      product_catalogue: { actions: ['view'], scope: 'company' },
+      inventory: { actions: ['view'], scope: 'branch' },
+      quotations: { actions: ['view', 'create', 'edit'], scope: 'own' },
+      sales_orders: { actions: ['view', 'create'], scope: 'own' },
+      notifications: { actions: ['view', 'edit'], scope: 'own' },
+    },
+    sensitiveFields: { ...EMPTY_SENSITIVE_FIELDS },
+    specialCapabilities: { ...EMPTY_CAPABILITIES },
+  };
+}
+
+export function buildInHouseSalesProfile(): PermissionProfile {
+  return {
+    modules: {
+      dashboard: { actions: ['view'], scope: 'own' },
+      branches: { actions: ['view'], scope: 'company' },
+      stores: { actions: ['view'], scope: 'company' },
+      warehouses: { actions: ['view'], scope: 'company' },
+      leads: { actions: ['view', 'create', 'edit'], scope: 'assigned' },
+      customers: { actions: ['view', 'create', 'edit'], scope: 'assigned' },
+      calls: { actions: ['view', 'create', 'edit'], scope: 'own' },
+      attendance: { actions: ['view', 'create'], scope: 'own' },
+      leaves: { actions: ['view', 'create'], scope: 'own' },
       tasks: { actions: ['view', 'edit'], scope: 'own' },
       calendar: { actions: ['view', 'create', 'edit'], scope: 'own' },
       sales_targets: { actions: ['view'], scope: 'own' },
@@ -424,6 +456,7 @@ function makeTenantUsers(
     opsAdmin: [string, string, string];
     salesManager: [string, string, string];
     salesExec: [string, string, string];
+    inHouseSales: [string, string, string];
     inventoryMgr: [string, string, string];
     billingStaff: [string, string, string];
     accountant: [string, string, string];
@@ -589,6 +622,26 @@ function makeTenantUsers(
       permissions: buildAccountsManagerProfile(),
       status: 'active',
     },
+    {
+      id: `${tenantId}-u-ihs`,
+      tenantId,
+      environment: 'tenant',
+      employeeCode: `${prefix}-052`,
+      name: names.inHouseSales[0],
+      email: names.inHouseSales[1].includes('@')
+        ? names.inHouseSales[1]
+        : `${names.inHouseSales[1]}@${domain}`,
+      username: names.inHouseSales[1].split('@')[0],
+      avatarInitials: buildInitials(names.inHouseSales[0]),
+      designation: names.inHouseSales[2],
+      branchId: `${tenantId}-b1`,
+      branchName,
+      roleCategory: 'store_sales_executive',
+      roleLabel: 'In-House Sales',
+      assignedRoles: ['In-House Sales'],
+      permissions: buildInHouseSalesProfile(),
+      status: 'active',
+    },
   ];
 }
 
@@ -601,6 +654,7 @@ export const TENANT_USERS: Record<TenantId, UserAccount[]> = {
       opsAdmin: ['Kavita Rao', 'kavita.r', 'People & Task Operations Admin'],
       salesManager: ['Vikram Deshmukh', 'vikram.d', 'Regional Sales Manager'],
       salesExec: ['Siddharth Nair', 'siddharth.n', 'Field Sales Executive'],
+      inHouseSales: ['Arjun Malhotra', 'inhouse@alpha.com', 'In-House Sales Executive'],
       inventoryMgr: ['Prakash Joshi', 'prakash.j', 'Central Inventory Manager'],
       billingStaff: ['Divya Sharma', 'divya.s', 'Counter Billing Specialist'],
       accountant: ['Meera Krishnan', 'meera.k', 'Chief Accountant'],
@@ -617,6 +671,7 @@ export const TENANT_USERS: Record<TenantId, UserAccount[]> = {
       opsAdmin: ['Rachel Green', 'rachel.g', 'Workforce & Store Ops Admin'],
       salesManager: ['Claire Sterling', 'claire.s', 'Commercial Sales Director'],
       salesExec: ['Jordan Brooks', 'jordan.b', 'Account Sales Executive'],
+      inHouseSales: ['Lucas Wright', 'lucas.w', 'In-House Sales Executive'],
       inventoryMgr: ['Samuel Ortiz', 'samuel.o', 'Fulfillment & Stock Lead'],
       billingStaff: ['Maya Lin', 'maya.l', 'POS Billing Associate'],
       accountant: ['Nina Patel', 'nina.p', 'Senior Accountant'],
@@ -633,6 +688,7 @@ export const TENANT_USERS: Record<TenantId, UserAccount[]> = {
       opsAdmin: ['Stefan Braun', 'stefan.b', 'HR & Field Ops Administrator'],
       salesManager: ['Felix Bauer', 'felix.b', 'DACH Sales Manager'],
       salesExec: ['Tobias Becker', 'tobias.b', 'Field Account Representative'],
+      inHouseSales: ['Lukas Meyer', 'lukas.m', 'In-House Sales Executive'],
       inventoryMgr: ['Hannah Richter', 'hannah.r', 'Warehouse & Parts Manager'],
       billingStaff: ['Sophie Klein', 'sophie.k', 'Service Desk & Billing'],
       accountant: ['Sabine Fischer', 'sabine.f', 'Lead Accountant'],

@@ -288,10 +288,6 @@ export const TenantOnboardingPage: React.FC = () => {
                 <p className="font-mono font-bold text-slate-900">{form.code.toUpperCase()}</p>
               </div>
               <div>
-                <p className="text-slate-500">Plan & Seats</p>
-                <p className="font-semibold text-slate-900">{form.plan} ({form.seatsLimit} seats)</p>
-              </div>
-              <div>
                 <p className="text-slate-500">Super Admin Email</p>
                 <p className="font-mono font-semibold text-slate-900 truncate">{form.superAdminEmail}</p>
               </div>
@@ -860,24 +856,14 @@ export const TenantOnboardingPage: React.FC = () => {
                       </p>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                    <div className="p-3 rounded-xl border border-slate-200">
-                      <p className="text-slate-500">Plan Tier</p>
-                      <p className="font-bold text-slate-900 mt-0.5">{form.plan}</p>
-                    </div>
-                    <div className="p-3 rounded-xl border border-slate-200">
-                      <p className="text-slate-500">Seat / Storage</p>
-                      <p className="font-bold text-slate-900 mt-0.5">
-                        {form.seatsLimit} seats • {form.storageLimitGb} GB
-                      </p>
-                    </div>
+                  <div className="grid grid-cols-1 gap-3">
                     <div className="p-3 rounded-xl border border-slate-200">
                       <p className="text-slate-500">Currency & HQ</p>
                       <p className="font-bold text-slate-900 mt-0.5">
                         {form.currency} • {form.hqBranchName}
                       </p>
                     </div>
-                    <div className="p-3 rounded-xl border border-slate-200 col-span-2 sm:col-span-3">
+                    <div className="p-3 rounded-xl border border-slate-200">
                       <p className="text-slate-500">Initial Company Super Admin</p>
                       <p className="font-bold text-slate-900 mt-0.5">
                         {form.superAdminName} ({form.superAdminUsername} • {form.superAdminEmail})
