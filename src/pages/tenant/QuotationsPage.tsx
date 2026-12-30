@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -13,8 +13,32 @@ import {
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
-import { computeDocumentTotals } from '@/data/salesBillingData';
-import { CommercialLineItem, QuotationRecord, QuotationStatus } from '@/types/erp';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendQuotationPayload,
+  backendQuotationToFrontend,
+} from '@/services/salesBillingMapper';
+import { BackendCustomerPayload, backendCustomerToFrontend } from '@/services/crmMapper';
+import {
+  BackendProductPayload,
+  backendProductToFrontend,
+  resolveLocationIds,
+} from '@/services/catalogInventoryMapper';
+import {
+  BackendStorePayload,
+  backendStoreToOrgStore,
+  BackendWarehousePayload,
+  backendWarehouseToOrgWarehouse,
+} from '@/services/rbacMapper';
+import {
+  CommercialLineItem,
+  CustomerRecord,
+  OrgStore,
+  OrgWarehouse,
+  ProductRecord,
+  QuotationRecord,
+  QuotationStatus,
+} from '@/types/erp';
 import { LineItemsEditor } from '@/components/sales/LineItemsEditor';
 import { TenantLogoMark } from '@/components/branding/Logos';
 import { getTenantTodayDate } from '@/utils/date';
@@ -32,12 +56,18 @@ import {
 
 export const QuotationsPage: React.FC = () => {
   const navigate = useNavigate();
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const quotations = useAppStore((s) => s.tenantQuotations[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
+  const addToast = useAppStore((s) => s.addToast);
+
+  const { user, tenant, can, hasCapability } = usePermissions();
+  const canViewQuotations = can('quotations', 'view');
+
+  const [quotations, setQuotations] = useState<QuotationRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+
   const allLocations = useMemo(
     () => [
       ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
@@ -45,12 +75,6 @@ export const QuotationsPage: React.FC = () => {
     ],
     [warehouses, stores]
   );
-  const upsertQuotation = useAppStore((s) => s.upsertQuotation);
-  const updateQuotationStatus = useAppStore((s) => s.updateQuotationStatus);
-  const convertQuotationToOrder = useAppStore((s) => s.convertQuotationToOrder);
-  const addToast = useAppStore((s) => s.addToast);
-
-  const { user, tenant, can } = usePermissions();
 
   const [statusFilter, setStatusFilter] = useState<'all' | QuotationStatus>('all');
   const [warehouseFilter, setWarehouseFilter] = useState<string>('all');
@@ -68,6 +92,44 @@ export const QuotationsPage: React.FC = () => {
   const [notes, setNotes] = useState('');
   const [lines, setLines] = useState<CommercialLineItem[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    if (!canViewQuotations) return;
+    try {
+      const [qRes, cRes, pRes, wRes, sRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendQuotationPayload[] }>('/quotations?pageSize=100'),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
+        apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100'),
+        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+      ]);
+      if (qRes.status === 'fulfilled') {
+        setQuotations((qRes.value.items ?? []).map(backendQuotationToFrontend));
+      }
+      if (cRes.status === 'fulfilled') {
+        setCustomers((cRes.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));
+      }
+      if (pRes.status === 'fulfilled') {
+        setProducts((pRes.value.items ?? []).map((p: BackendProductPayload) => backendProductToFrontend(p)));
+      }
+      if (wRes.status === 'fulfilled') {
+        setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+      }
+      if (sRes.status === 'fulfilled') {
+        setStores((sRes.value.items ?? []).map(backendStoreToOrgStore));
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load quotations',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewQuotations, addToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -134,43 +196,118 @@ export const QuotationsPage: React.FC = () => {
     setEditorOpen(true);
   };
 
-  const handleSaveDraft = (e: React.FormEvent) => {
+  const handleSaveDraft = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!custId) {
+      setFormError('Select a customer before saving the quotation.');
+      return;
+    }
     if (lines.length === 0) {
       setFormError('Add at least one product line item before saving the quotation.');
       return;
     }
     setFormError(null);
-    const cust = customers.find((c) => c.id === custId);
-    const wh = allLocations.find((w) => w.id === whId) ?? allLocations[0];
-    const totals = computeDocumentTotals(lines);
-    const maxDisc = Math.max(...lines.map((l) => l.discountPct || 0));
-    const approvalRequired = maxDisc > 5;
+    setSubmitting(true);
+    try {
+      const loc = resolveLocationIds(whId, warehouses, stores);
+      const maxDisc = Math.max(...lines.map((l) => l.discountPct || 0));
+      await apiRequest<BackendQuotationPayload>('/quotations', {
+        method: 'POST',
+        body: {
+          customerId: custId,
+          warehouseId: loc.warehouseId,
+          storeId: loc.storeId,
+          quotationDate: quoteDate || undefined,
+          validUntil,
+          deliveryTimeline: deliveryTimeline.trim() || undefined,
+          termsAndConditions: terms.trim() || undefined,
+          notes: notes.trim() || undefined,
+          submitForApproval: maxDisc > 5,
+          lines: lines.map((l) => ({
+            productId: l.productId,
+            productVariantId: l.variantId,
+            description: l.productName,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            discountPercentage: l.discountPct || 0,
+            taxRate: l.taxPct || 0,
+          })),
+        },
+      });
+      addToast({
+        title: 'Quotation saved',
+        description:
+          maxDisc > 5
+            ? 'Discount exceeds threshold; submitted for approval.'
+            : 'Draft quotation created successfully.',
+        tone: 'success',
+      });
+      setEditorOpen(false);
+      await loadData();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save quotation.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
-    const quote: QuotationRecord = {
-      id: `${activeTenantId}-qt-${Date.now().toString(36)}`,
-      quoteNumber: `QT-${tenant.code.slice(0, 3)}-${1190 + quotations.length + 1}`,
-      customerId: cust?.id ?? custId,
-      customerName: cust?.businessName ?? 'Customer',
-      ownerId: user.id,
-      ownerName: user.name,
-      branchId: user.branchId ?? tenant.branches[0]?.id ?? '',
-      warehouseId: wh?.id ?? whId,
-      warehouseName: wh?.name ?? 'Main Warehouse',
-      lines,
-      ...totals,
-      quoteDate,
-      validUntil,
-      deliveryTimeline: deliveryTimeline.trim() || undefined,
-      terms,
-      notes,
-      status: 'Draft',
-      approvalRequired,
-      approvalStatus: approvalRequired ? 'Pending' : 'Not Required',
-      createdAt: 'Just now',
-    };
-    upsertQuotation(quote, true);
-    setEditorOpen(false);
+  const handleStatusChange = async (
+    quotationId: string,
+    targetStatus: 'SENT' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED'
+  ) => {
+    try {
+      await apiRequest<BackendQuotationPayload>(`/quotations/${quotationId}/status`, {
+        method: 'PATCH',
+        body: { status: targetStatus },
+      });
+      addToast({ title: `Quotation marked ${targetStatus}`, tone: 'success' });
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Quotation update failed',
+        description: err instanceof Error ? err.message : 'Action rejected',
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleApprovePending = async (quotationId: string) => {
+    try {
+      await apiRequest<BackendQuotationPayload>(`/quotations/${quotationId}/review`, {
+        method: 'POST',
+        body: { decision: 'SENT', remarks: 'Discount approved' },
+      });
+      addToast({ title: 'Quotation approved and sent', tone: 'success' });
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Approval failed',
+        description: err instanceof Error ? err.message : 'Unable to approve quotation',
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleConvert = async (q: QuotationRecord) => {
+    try {
+      await apiRequest(`/quotations/${q.id}/convert-to-order`, {
+        method: 'POST',
+        body: {
+          warehouseId: q.warehouseId || undefined,
+          paymentTerms: q.terms || undefined,
+          confirmImmediately: false,
+        },
+      });
+      addToast({ title: `${q.quoteNumber} converted to Sales Order`, tone: 'success' });
+      setViewingQuote(null);
+      navigate('/sales-orders');
+    } catch (err) {
+      addToast({
+        title: 'Conversion failed',
+        description: err instanceof Error ? err.message : 'Unable to convert quotation',
+        tone: 'error',
+      });
+    }
   };
 
   const toneForStatus = (st: QuotationStatus) => {
@@ -387,7 +524,9 @@ export const QuotationsPage: React.FC = () => {
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">Save Draft Quotation</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Draft Quotation'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>
@@ -410,6 +549,39 @@ export const QuotationsPage: React.FC = () => {
                 <Printer className="w-3.5 h-3.5" /> Preview PDF
               </Button>
               <div className="flex items-center gap-2 flex-wrap">
+                {activeViewingQuote.status === 'Draft' &&
+                  activeViewingQuote.approvalStatus === 'Pending' &&
+                  (can('quotations', 'approve') || hasCapability('approveTransactions')) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleApprovePending(activeViewingQuote.id)}
+                    >
+                      Approve
+                    </Button>
+                  )}
+
+                {activeViewingQuote.status === 'Draft' &&
+                  activeViewingQuote.approvalStatus !== 'Pending' && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleStatusChange(activeViewingQuote.id, 'SENT')}
+                    >
+                      Send
+                    </Button>
+                  )}
+
+                {activeViewingQuote.status === 'Sent' && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void handleStatusChange(activeViewingQuote.id, 'ACCEPTED')}
+                  >
+                    Accept
+                  </Button>
+                )}
+
                 {!activeViewingQuote.convertedOrderId &&
                   activeViewingQuote.status !== 'Rejected' &&
                   activeViewingQuote.status !== 'Expired' && (
@@ -417,22 +589,18 @@ export const QuotationsPage: React.FC = () => {
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => updateQuotationStatus(activeViewingQuote.id, 'Rejected')}
+                        onClick={() => void handleStatusChange(activeViewingQuote.id, 'REJECTED')}
                       >
                         <X className="w-3.5 h-3.5" /> Reject
                       </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          const res = convertQuotationToOrder(activeViewingQuote.id);
-                          if (res.ok) {
-                            setViewingQuote(null);
-                            navigate('/sales-orders');
-                          }
-                        }}
-                      >
-                        Convert to Order <ArrowRight className="w-3.5 h-3.5" />
-                      </Button>
+                      {activeViewingQuote.status === 'Accepted' && (
+                        <Button
+                          size="sm"
+                          onClick={() => void handleConvert(activeViewingQuote)}
+                        >
+                          Convert to Order <ArrowRight className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
                     </>
                   )}
 

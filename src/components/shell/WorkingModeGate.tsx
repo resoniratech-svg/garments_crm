@@ -57,7 +57,7 @@ export const WorkingModeGate: React.FC = () => {
             </p>
           </div>
         </div>
-        <Button size="sm" variant="outline" onClick={signOut}>
+        <Button size="sm" variant="outline" onClick={() => void signOut()}>
           <LogOut className="w-3.5 h-3.5" /> Sign Out
         </Button>
       </header>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Edit3,
@@ -11,13 +11,23 @@ import {
   Tag,
   X,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import {
   ProductAttributeDef,
   ProductAttributeType,
   ProductCategory,
+  ProductRecord,
 } from '@/types/erp';
+import {
+  type BackendAttributePayload,
+  type BackendCategoryPayload,
+  type BackendProductPayload,
+  backendAttributeToFrontend,
+  backendCategoryToFrontend,
+  backendProductToFrontend,
+} from '@/services/catalogInventoryMapper';
 import {
   Button,
   Card,
@@ -36,18 +46,50 @@ import {
 export const CategoriesPage: React.FC = () => {
   const navigate = useNavigate();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const categories = useAppStore((s) => s.tenantCategories[s.activeTenantId] ?? []);
-  const attributes = useAppStore((s) => s.tenantAttributes[s.activeTenantId] ?? []);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const upsertCategory = useAppStore((s) => s.upsertCategory);
-  const upsertAttributeDef = useAppStore((s) => s.upsertAttributeDef);
   const addToast = useAppStore((s) => s.addToast);
   const { tenant, can } = usePermissions();
+  const canViewCategories = can('categories', 'view');
+
+  const [categories, setCategories] = useState<ProductCategory[]>([]);
+  const [attributes, setAttributes] = useState<ProductAttributeDef[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const loadCatalogData = useCallback(async () => {
+    if (!canViewCategories) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [catRes, attrRes, prodRes] = await Promise.all([
+        apiRequest<BackendCategoryPayload[]>('/catalog/categories?status=ALL'),
+        apiRequest<BackendAttributePayload[]>('/catalog/attributes?status=ALL'),
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100').catch(
+          () => ({ items: [] })
+        ),
+      ]);
+      setCategories((catRes ?? []).map(backendCategoryToFrontend));
+      setAttributes((attrRes ?? []).map(backendAttributeToFrontend));
+      setProducts((prodRes.items ?? []).map((p) => backendProductToFrontend(p)));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load categories',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewCategories, addToast]);
+
+  useEffect(() => {
+    loadCatalogData();
+  }, [loadCatalogData, activeTenantId]);
 
   // Selected category drives the right-hand Category-Specific Attributes panel
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(
-    categories[0]?.id ?? ''
-  );
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
   const [catSearch, setCatSearch] = useState('');
   const [catStatusFilter, setCatStatusFilter] = useState<'all' | 'Active' | 'Inactive'>('all');
 
@@ -119,7 +161,7 @@ export const CategoriesPage: React.FC = () => {
 
   if (!tenant) return null;
 
-  if (!can('categories', 'view')) {
+  if (!canViewCategories) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -180,7 +222,7 @@ export const CategoriesPage: React.FC = () => {
     setCatDrawerOpen(true);
   };
 
-  const handleSaveCat = (e: React.FormEvent) => {
+  const handleSaveCat = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedName = catDraft.name.trim();
     const trimmedCode = catDraft.code.trim().toUpperCase();
@@ -194,39 +236,58 @@ export const CategoriesPage: React.FC = () => {
       return;
     }
 
-    const dupCode = categories.some(
-      (c) => c.id !== catDraft.id && c.code.trim().toUpperCase() === trimmedCode
-    );
-    if (dupCode) {
-      setCatError(`Category Code "${trimmedCode}" already exists in ${tenant.name}.`);
-      return;
-    }
-
-    const dupName = categories.some(
-      (c) =>
-        c.id !== catDraft.id &&
-        c.name.trim().toLowerCase() === trimmedName.toLowerCase()
-    );
-    if (dupName) {
-      setCatError(`Category Name "${trimmedName}" already exists in ${tenant.name}.`);
-      return;
-    }
-
     setCatError(null);
-    const saved: ProductCategory = {
-      ...catDraft,
-      name: trimmedName,
-      code: trimmedCode,
-      description: catDraft.description.trim(),
-    };
-    upsertCategory(saved, isNewCat);
-    setSelectedCategoryId(saved.id);
-    setCatDrawerOpen(false);
+    setSaving(true);
+    try {
+      const body = {
+        name: trimmedName,
+        code: trimmedCode,
+        parentCategoryId: catDraft.parentId || null,
+        description: catDraft.description.trim() || null,
+        status: catDraft.status === 'Active' ? 'ACTIVE' : 'INACTIVE',
+      };
+      const saved = isNewCat
+        ? await apiRequest<BackendCategoryPayload>('/catalog/categories', {
+            method: 'POST',
+            body,
+          })
+        : await apiRequest<BackendCategoryPayload>(`/catalog/categories/${catDraft.id}`, {
+            method: 'PATCH',
+            body,
+          });
+      addToast({
+        title: isNewCat ? `Category "${saved.name}" created` : `Category "${saved.name}" updated`,
+        tone: 'success',
+      });
+      setSelectedCategoryId(saved.id);
+      setCatDrawerOpen(false);
+      await loadCatalogData();
+    } catch (err) {
+      setCatError(err instanceof ApiError ? err.message : 'Failed to save category.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleToggleCatStatus = (cat: ProductCategory) => {
-    const nextStatus = cat.status === 'Active' ? 'Inactive' : 'Active';
-    upsertCategory({ ...cat, status: nextStatus }, false);
+  const handleToggleCatStatus = async (cat: ProductCategory) => {
+    try {
+      const nextStatus = cat.status === 'Active' ? 'INACTIVE' : 'ACTIVE';
+      await apiRequest(`/catalog/categories/${cat.id}`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+      addToast({
+        title: `${cat.name} ${nextStatus === 'ACTIVE' ? 'activated' : 'deactivated'}`,
+        tone: nextStatus === 'ACTIVE' ? 'success' : 'warning',
+      });
+      await loadCatalogData();
+    } catch (err) {
+      addToast({
+        title: 'Status update failed',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
   };
 
   const openCreateAttr = () => {
@@ -254,7 +315,7 @@ export const CategoriesPage: React.FC = () => {
     setAttrDrawerOpen(true);
   };
 
-  const handleSaveAttr = (e: React.FormEvent) => {
+  const handleSaveAttr = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCategory) return;
     const trimmedName = attrName.trim();
@@ -263,7 +324,6 @@ export const CategoriesPage: React.FC = () => {
       return;
     }
 
-    // Prevent duplicating Colour / Size (managed in Product Variants)
     const lower = trimmedName.toLowerCase();
     if (lower === 'colour' || lower === 'color' || lower === 'size') {
       setAttrError(
@@ -299,7 +359,6 @@ export const CategoriesPage: React.FC = () => {
         return;
       }
 
-      // Safety check: prevent silently removing dropdown options already used by products
       if (!isNewAttr && editingAttrId) {
         const prevAttr = categoryAttributes.find((a) => a.id === editingAttrId);
         if (prevAttr) {
@@ -319,31 +378,85 @@ export const CategoriesPage: React.FC = () => {
     }
 
     setAttrError(null);
-    const attr: ProductAttributeDef = {
-      id: editingAttrId ?? `${activeTenantId}-attr-${Date.now().toString(36)}`,
-      categoryId: selectedCategory.id,
-      name: trimmedName,
-      type: attrType,
-      options: attrType === 'dropdown' ? parsedOptions : [],
-      required: attrRequired,
-      active: attrActive,
-    };
-    upsertAttributeDef(attr, isNewAttr);
-    setAttrDrawerOpen(false);
+    setSaving(true);
+    try {
+      const backendType =
+        attrType === 'number' ? 'NUMBER' : attrType === 'text' ? 'TEXT' : 'SELECT';
+      if (isNewAttr) {
+        await apiRequest('/catalog/attributes', {
+          method: 'POST',
+          body: {
+            name: trimmedName,
+            categoryId: selectedCategory.id,
+            attributeType: backendType,
+            isRequired: attrRequired,
+            values: attrType === 'dropdown' ? parsedOptions : [],
+          },
+        });
+        addToast({ title: `Attribute "${trimmedName}" added`, tone: 'success' });
+      } else if (editingAttrId) {
+        await apiRequest(`/catalog/attributes/${editingAttrId}`, {
+          method: 'PATCH',
+          body: {
+            name: trimmedName,
+            attributeType: backendType,
+            isRequired: attrRequired,
+            status: attrActive ? 'ACTIVE' : 'INACTIVE',
+            values: attrType === 'dropdown' ? parsedOptions : [],
+          },
+        });
+        addToast({ title: `Attribute "${trimmedName}" updated`, tone: 'success' });
+      }
+      setAttrDrawerOpen(false);
+      await loadCatalogData();
+    } catch (err) {
+      setAttrError(err instanceof ApiError ? err.message : 'Failed to save attribute.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleAddInlineOption = (attr: ProductAttributeDef) => {
+  const handleToggleAttrActive = async (attr: ProductAttributeDef) => {
+    try {
+      const nextStatus = attr.active ? 'INACTIVE' : 'ACTIVE';
+      await apiRequest(`/catalog/attributes/${attr.id}`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+      await loadCatalogData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to update attribute',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  };
+
+  const handleAddInlineOption = async (attr: ProductAttributeDef) => {
     const val = (inlineOptionInputs[attr.id] ?? '').trim();
     if (!val) return;
     if (attr.options.some((o) => o.toLowerCase() === val.toLowerCase())) {
       addToast({ title: `"${val}" already exists in ${attr.name}`, tone: 'warning' });
       return;
     }
-    upsertAttributeDef({ ...attr, options: [...attr.options, val] }, false);
-    setInlineOptionInputs((prev) => ({ ...prev, [attr.id]: '' }));
+    try {
+      await apiRequest(`/catalog/attributes/${attr.id}/values`, {
+        method: 'POST',
+        body: { value: val },
+      });
+      setInlineOptionInputs((prev) => ({ ...prev, [attr.id]: '' }));
+      await loadCatalogData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to add option',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
   };
 
-  const handleRemoveInlineOption = (attr: ProductAttributeDef, opt: string) => {
+  const handleRemoveInlineOption = async (attr: ProductAttributeDef, opt: string) => {
     if (attr.options.length <= 1) {
       addToast({
         title: 'Dropdown attribute requires at least one value',
@@ -359,10 +472,19 @@ export const CategoriesPage: React.FC = () => {
       });
       return;
     }
-    upsertAttributeDef(
-      { ...attr, options: attr.options.filter((o) => o !== opt) },
-      false
-    );
+    try {
+      await apiRequest(`/catalog/attributes/${attr.id}`, {
+        method: 'PATCH',
+        body: { values: attr.options.filter((o) => o !== opt) },
+      });
+      await loadCatalogData();
+    } catch (err) {
+      addToast({
+        title: 'Failed to remove option',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
   };
 
   const viewProductsCategory = categories.find((c) => c.id === viewProductsCatId) ?? null;
@@ -423,7 +545,11 @@ export const CategoriesPage: React.FC = () => {
           </Card>
 
           <Card className="overflow-hidden">
-            {filteredCategories.length === 0 ? (
+            {loading ? (
+              <CardContent className="p-8 text-center text-sm text-slate-500">
+                Loading categories & attributes...
+              </CardContent>
+            ) : filteredCategories.length === 0 ? (
               <CardContent className="p-6">
                 <EmptyState
                   icon={<FolderTree className="w-6 h-6" />}
@@ -655,9 +781,7 @@ export const CategoriesPage: React.FC = () => {
                           <>
                             <button
                               type="button"
-                              onClick={() =>
-                                upsertAttributeDef({ ...attr, active: !attr.active }, false)
-                              }
+                              onClick={() => handleToggleAttrActive(attr)}
                               className={`px-2 py-0.5 rounded text-[11px] font-semibold border transition-colors ${
                                 attr.active
                                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -843,7 +967,9 @@ export const CategoriesPage: React.FC = () => {
           </div>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">{isNewCat ? 'Create Category' : 'Save Changes'}</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Saving...' : isNewCat ? 'Create Category' : 'Save Changes'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>
@@ -934,7 +1060,9 @@ export const CategoriesPage: React.FC = () => {
           </div>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">{isNewAttr ? 'Add Attribute' : 'Save Attribute'}</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Saving...' : isNewAttr ? 'Add Attribute' : 'Save Attribute'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>

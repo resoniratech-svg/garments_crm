@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -21,14 +21,20 @@ import {
   UserCheck,
   Wallet,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { filterByDataScope } from '@/services/permissions';
-import { CRM_TODAY_DATE, deriveFollowUpStatus } from '@/data/crmOpsData';
+import {
+  type BackendCustomerPayload,
+  backendCustomerToFrontend,
+} from '@/services/crmMapper';
+import { type BackendUserPayload, to10DigitPhone } from '@/services/rbacMapper';
+import { getTodayIsoDate } from '@/utils/gps';
 import {
   CrmActivityRecord,
   CrmActivityType,
   CustomerContactPerson,
+  CustomerRecord,
   ScheduleEventType,
 } from '@/types/erp';
 import { CallLoggerDrawer } from '@/components/crm/CallLoggerDrawer';
@@ -71,6 +77,96 @@ interface CustomerProfilePageProps {
   inModal?: boolean;
 }
 
+interface BackendCustomerFullDetail extends BackendCustomerPayload {
+  noteEntries?: Array<{
+    id: string;
+    title: string;
+    description: string;
+    createdByName: string;
+    createdAt: string;
+  }>;
+  sourceLead?: {
+    id: string;
+    leadCode: string;
+    leadName: string;
+    phone: string;
+    leadSource: string;
+    notes?: string | null;
+  } | null;
+  meetings?: Array<{
+    id: string;
+    title: string;
+    meetingType: string;
+    startAt: string;
+    endAt: string;
+    status: string;
+    outcome: string | null;
+    ownerName: string;
+  }>;
+  callLogs?: Array<{
+    id: string;
+    contactPerson: string;
+    phone: string;
+    outcome: string;
+    durationLabel: string;
+    remarks: string | null;
+    callDate: string;
+    employeeName: string;
+  }>;
+  followUps?: Array<{
+    id: string;
+    title: string;
+    description: string | null;
+    dueDate: string;
+    dueTime: string | null;
+    status: string;
+    completionNotes: string | null;
+    assignedEmployeeName: string;
+  }>;
+  fieldVisits?: Array<{
+    id: string;
+    visitCode: string;
+    purpose: string;
+    plannedDate: string;
+    plannedTime: string;
+    status: string;
+    outcome: string | null;
+    employeeName: string;
+  }>;
+  salesHistory?: {
+    quotations: Array<{
+      id: string;
+      quotationNumber: string;
+      validUntil: string | null;
+      totalAmount: number;
+      status: string;
+    }>;
+    salesOrders: Array<{
+      id: string;
+      orderNumber: string;
+      orderDate: string;
+      totalAmount: number;
+      status: string;
+    }>;
+    invoices: Array<{
+      id: string;
+      invoiceNumber: string;
+      dueDate: string;
+      totalAmount: number;
+      balanceAmount: number;
+      status: string;
+    }>;
+    payments: Array<{
+      id: string;
+      paymentNumber: string;
+      paymentDate: string;
+      amount: number;
+      paymentMethod: string;
+      paymentStatus: string;
+    }>;
+  };
+}
+
 export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
   customerId: propCustomerId,
   inModal = false,
@@ -78,22 +174,32 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
   const { customerId: routeCustomerId } = useParams<{ customerId: string }>();
   const customerId = propCustomerId ?? routeCustomerId;
   const navigate = useNavigate();
+  const addToast = useAppStore((s) => s.addToast);
 
-  const allCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const allLeads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const activities = useAppStore((s) => s.activities[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const quotations = useAppStore((s) => s.tenantQuotations[s.activeTenantId] ?? []);
-  const salesOrders = useAppStore((s) => s.tenantSalesOrders[s.activeTenantId] ?? []);
-  const invoices = useAppStore((s) => s.tenantInvoices[s.activeTenantId] ?? []);
-  const payments = useAppStore((s) => s.tenantPayments[s.activeTenantId] ?? []);
+  const { user, tenant, can, canSeeSensitive, hasCapability } = usePermissions();
+  const canViewCustomers = can('customers', 'view');
 
-  const addCustomerNote = useAppStore((s) => s.addCustomerNote);
-  const reassignCustomerOwner = useAppStore((s) => s.reassignCustomerOwner);
-  const upsertCustomer = useAppStore((s) => s.upsertCustomer);
-
-  const { user, tenant, can, canSeeSensitive, hasCapability, scopeOf, directReportIds } =
-    usePermissions();
+  const [customer, setCustomer] = useState<CustomerRecord | null>(null);
+  const [sourceLead, setSourceLead] = useState<{
+    id: string;
+    code: string;
+    leadName: string;
+    mobileNumber: string;
+    leadSource: string;
+    notes?: string | null;
+  } | null>(null);
+  const [authorizedActivities, setAuthorizedActivities] = useState<CrmActivityRecord[]>([]);
+  const [employees, setEmployees] = useState<
+    Array<{ id: string; name: string; roleLabel: string }>
+  >([]);
+  const [customerSales, setCustomerSales] = useState<{
+    quotes: Array<{ id: string; quoteNumber: string; validUntil: string; grandTotal: number; status: string }>;
+    orders: Array<{ id: string; orderNumber: string; deliveryDate: string; grandTotal: number; status: string }>;
+    invs: Array<{ id: string; invoiceNumber: string; dueDate: string; grandTotal: number; outstandingAmount: number; status: string }>;
+    pays: Array<{ id: string; paymentNumber: string; date: string; method: string; reference: string; amount: number }>;
+  }>({ quotes: [], orders: [], invs: [], pays: [] });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ProfileTabKey>('timeline');
   const [timelineTypeFilter, setTimelineTypeFilter] = useState<'all' | CrmActivityType>('all');
@@ -126,22 +232,6 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
     isPrimary: false,
   });
 
-  const custScope = scopeOf('customers');
-  const scopedCustomers = useMemo(
-    () => filterByDataScope(allCustomers, user, custScope, directReportIds),
-    [allCustomers, user, custScope, directReportIds]
-  );
-
-  const customer = useMemo(
-    () => scopedCustomers.find((c) => c.id === customerId) ?? null,
-    [scopedCustomers, customerId]
-  );
-
-  const sourceLead = useMemo(() => {
-    if (!customer?.convertedFromLeadId) return null;
-    return allLeads.find((l) => l.id === customer.convertedFromLeadId) ?? null;
-  }, [allLeads, customer]);
-
   const canSeeFinancialHistory =
     hasCapability('viewFinancialInfo') ||
     canSeeSensitive('revenue') ||
@@ -154,16 +244,161 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
     canSeeSensitive('revenue') ||
     canSeeSensitive('paymentReports');
 
-  const authorizedActivities = useMemo(() => {
-    if (!customer) return [];
-    return activities.filter((a) => {
-      if (a.customerId !== customer.id) return false;
-      if (a.type === 'call' && !can('calls', 'view')) return false;
-      if (a.type === 'visit' && !can('visits', 'view')) return false;
-      if (a.type === 'meeting' && !can('calendar', 'view')) return false;
-      return true;
-    });
-  }, [activities, customer, can]);
+  const loadCustomerProfile = useCallback(async () => {
+    if (!canViewCustomers || !customerId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [detail, userRes] = await Promise.all([
+        apiRequest<BackendCustomerFullDetail>(`/customers/${customerId}`),
+        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+          items: [],
+        })),
+      ]);
+
+      const mapped = backendCustomerToFrontend(detail);
+      setCustomer(mapped);
+      setSourceLead(
+        detail.sourceLead
+          ? {
+              id: detail.sourceLead.id,
+              code: detail.sourceLead.leadCode,
+              leadName: detail.sourceLead.leadName,
+              mobileNumber: detail.sourceLead.phone,
+              leadSource: detail.sourceLead.leadSource,
+              notes: detail.sourceLead.notes ?? null,
+            }
+          : null
+      );
+
+      const emps = (userRes.items ?? [])
+        .filter((u) => u.status === 'ACTIVE')
+        .map((u) => ({
+          id: u.id,
+          name: `${u.firstName} ${u.lastName}`.trim(),
+          roleLabel: u.roleLabel || u.designation || 'Staff',
+        }));
+      if (emps.length === 0 && user) {
+        emps.push({ id: user.id, name: user.name, roleLabel: user.roleLabel || 'Staff' });
+      }
+      setEmployees(emps);
+
+      const acts: CrmActivityRecord[] = [
+        ...(detail.callLogs ?? []).map((c) => ({
+          id: c.id,
+          type: 'call' as const,
+          customerId: mapped.id,
+          customerName: mapped.businessName,
+          employeeId: '',
+          employeeName: c.employeeName,
+          title: `Call (${c.outcome}) — ${c.contactPerson}`,
+          description: c.remarks ?? '',
+          date: c.callDate,
+          timestamp: c.callDate,
+        })),
+        ...(detail.followUps ?? []).map((f) => ({
+          id: f.id,
+          type: 'follow_up' as const,
+          customerId: mapped.id,
+          customerName: mapped.businessName,
+          employeeId: '',
+          employeeName: f.assignedEmployeeName,
+          title: f.title,
+          description: f.description ?? '',
+          date: f.dueDate,
+          time: f.dueTime ?? undefined,
+          timestamp: f.dueDate,
+          status: (f.status === 'COMPLETED' ? 'Completed' : 'Pending') as CrmActivityRecord['status'],
+          completionNotes: f.completionNotes ?? undefined,
+          linkedFollowUpId: f.id,
+        })),
+        ...(detail.meetings ?? []).map((m) => ({
+          id: m.id,
+          type: 'meeting' as const,
+          customerId: mapped.id,
+          customerName: mapped.businessName,
+          employeeId: '',
+          employeeName: m.ownerName,
+          title: m.title,
+          description: m.outcome ?? m.meetingType,
+          date: m.startAt.slice(0, 10),
+          time: m.startAt.slice(11, 16),
+          timestamp: m.startAt.slice(0, 10),
+        })),
+        ...(detail.fieldVisits ?? []).map((v) => ({
+          id: v.id,
+          type: 'visit' as const,
+          customerId: mapped.id,
+          customerName: mapped.businessName,
+          employeeId: '',
+          employeeName: v.employeeName,
+          title: v.purpose,
+          description: v.outcome ?? v.status,
+          date: v.plannedDate,
+          time: v.plannedTime,
+          timestamp: v.plannedDate,
+          linkedVisitId: v.id,
+        })),
+        ...(detail.noteEntries ?? []).map((n) => ({
+          id: n.id,
+          type: 'note' as const,
+          customerId: mapped.id,
+          customerName: mapped.businessName,
+          employeeId: '',
+          employeeName: n.createdByName,
+          title: n.title,
+          description: n.description,
+          date: n.createdAt.slice(0, 10),
+          timestamp: n.createdAt.slice(0, 10),
+        })),
+      ].sort((a, b) => (a.date < b.date ? 1 : -1));
+      setAuthorizedActivities(acts);
+
+      const sh = detail.salesHistory;
+      setCustomerSales({
+        quotes: (sh?.quotations ?? []).map((q) => ({
+          id: q.id,
+          quoteNumber: q.quotationNumber,
+          validUntil: q.validUntil ? q.validUntil.slice(0, 10) : '—',
+          grandTotal: Number(q.totalAmount ?? 0),
+          status: q.status,
+        })),
+        orders: (sh?.salesOrders ?? []).map((o) => ({
+          id: o.id,
+          orderNumber: o.orderNumber,
+          deliveryDate: o.orderDate.slice(0, 10),
+          grandTotal: Number(o.totalAmount ?? 0),
+          status: o.status,
+        })),
+        invs: (sh?.invoices ?? []).map((inv) => ({
+          id: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          dueDate: inv.dueDate.slice(0, 10),
+          grandTotal: Number(inv.totalAmount ?? 0),
+          outstandingAmount: Number(inv.balanceAmount ?? 0),
+          status: inv.status,
+        })),
+        pays: (sh?.payments ?? []).map((p) => ({
+          id: p.id,
+          paymentNumber: p.paymentNumber,
+          date: p.paymentDate.slice(0, 10),
+          method: p.paymentMethod,
+          reference: p.paymentStatus,
+          amount: Number(p.amount ?? 0),
+        })),
+      });
+    } catch {
+      setCustomer(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewCustomers, customerId, user]);
+
+  useEffect(() => {
+    loadCustomerProfile();
+  }, [loadCustomerProfile]);
 
   const timelineActivities = useMemo(() => {
     if (timelineTypeFilter === 'all') return authorizedActivities;
@@ -175,16 +410,20 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
     [authorizedActivities]
   );
 
-  const customerFollowUps = useMemo(
-    () =>
-      authorizedActivities
-        .filter((a) => a.type === 'follow_up')
-        .map((a) => ({
-          ...a,
-          derivedStatus: deriveFollowUpStatus(a, CRM_TODAY_DATE),
-        })),
-    [authorizedActivities]
-  );
+  const customerFollowUps = useMemo(() => {
+    const todayIso = getTodayIsoDate();
+    return authorizedActivities
+      .filter((a) => a.type === 'follow_up')
+      .map((a) => ({
+        ...a,
+        derivedStatus:
+          a.status === 'Completed'
+            ? ('Completed' as const)
+            : a.date < todayIso
+            ? ('Overdue' as const)
+            : ('Pending' as const),
+      }));
+  }, [authorizedActivities]);
 
   const filteredFollowUps = useMemo(() => {
     if (followUpStatusFilter === 'all') return customerFollowUps;
@@ -199,18 +438,6 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
     }),
     [customerFollowUps]
   );
-
-  const customerSales = useMemo(() => {
-    if (!customer || !canSeeFinancialHistory) {
-      return { quotes: [], orders: [], invs: [], pays: [] };
-    }
-    return {
-      quotes: can('quotations', 'view') ? quotations.filter((q) => q.customerId === customer.id) : [],
-      orders: can('sales_orders', 'view') ? salesOrders.filter((o) => o.customerId === customer.id) : [],
-      invs: can('invoices', 'view') ? invoices.filter((i) => i.customerId === customer.id) : [],
-      pays: can('payments', 'view') ? payments.filter((p) => p.customerId === customer.id) : [],
-    };
-  }, [customer, canSeeFinancialHistory, can, quotations, salesOrders, invoices, payments]);
 
   if (!tenant || !user) return null;
 
@@ -245,16 +472,20 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
     return (
       <div className="space-y-6">
         <PageHeader
-          breadcrumbs={[{ label: tenant.name }, { label: 'Customers', to: '/customers' }, { label: 'Not Found' }]}
-          title="Customer Not Available"
+          breadcrumbs={[{ label: tenant.name }, { label: 'Customers', to: '/customers' }, { label: loading ? 'Loading' : 'Not Found' }]}
+          title={loading ? 'Loading Customer...' : 'Customer Not Available'}
           onNavigate={(to) => navigate(to)}
         />
         <Card>
           <CardContent className="p-6">
             <EmptyState
               icon={<Building2 className="w-6 h-6" />}
-              title="Account not found in your scope"
-              description="This customer does not exist in the current tenant or falls outside your data scope."
+              title={loading ? 'Loading customer profile...' : 'Account not found in your scope'}
+              description={
+                loading
+                  ? 'Fetching customer profile and history from server.'
+                  : 'This customer does not exist in the current tenant or falls outside your data scope.'
+              }
               action={
                 <Button size="sm" onClick={() => navigate('/customers')}>
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -287,17 +518,32 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
           },
         ];
 
-  const handleCreateNote = (e: React.FormEvent) => {
+  const handleCreateNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!noteBody.trim()) return;
-    addCustomerNote({
-      customerId: customer.id,
-      title: noteTitle || 'Account Note',
-      description: noteBody,
-    });
-    setNoteTitle('');
-    setNoteBody('');
-    setNoteDrawerOpen(false);
+    setSaving(true);
+    try {
+      await apiRequest(`/customers/${customer.id}/notes`, {
+        method: 'POST',
+        body: {
+          title: noteTitle.trim() || 'Account Note',
+          description: noteBody.trim(),
+        },
+      });
+      setNoteTitle('');
+      setNoteBody('');
+      setNoteDrawerOpen(false);
+      await loadCustomerProfile();
+      addToast({ title: 'Customer note added', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to save note',
+        description: err instanceof ApiError ? err.message : 'Unable to save note.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const openScheduleForm = (type: ScheduleEventType) => {
@@ -305,11 +551,27 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
     setScheduleDrawerOpen(true);
   };
 
-  const handleReassignSubmit = (e: React.FormEvent) => {
+  const handleReassignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!nextOwnerId) return;
-    reassignCustomerOwner(customer.id, nextOwnerId);
-    setReassignOpen(false);
+    setSaving(true);
+    try {
+      await apiRequest(`/customers/${customer.id}/reassign`, {
+        method: 'PATCH',
+        body: { assignedEmployeeId: nextOwnerId },
+      });
+      setReassignOpen(false);
+      await loadCustomerProfile();
+      addToast({ title: 'Customer owner reassigned', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Reassignment failed',
+        description: err instanceof ApiError ? err.message : 'Unable to reassign owner.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const openAddContact = () => {
@@ -329,67 +591,78 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
     setContactForm({
       name: ct.name,
       designation: ct.designation,
-      phone: ct.phone,
+      phone: to10DigitPhone(ct.phone),
       email: ct.email,
       isPrimary: Boolean(ct.isPrimary),
     });
     setContactDrawerOpen(true);
   };
 
-  const handleSaveContact = (e: React.FormEvent) => {
+  const handleSaveContact = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!contactForm.name.trim() || !contactForm.phone.trim()) return;
-
-    const baseList: CustomerContactPerson[] = [...contactsList];
-    const newId = editingContactId ?? `${customer.id}-ct-${Date.now().toString(36)}`;
-    const nextItem: CustomerContactPerson = {
-      id: newId,
-      name: contactForm.name.trim(),
-      designation: contactForm.designation.trim() || 'Contact',
-      phone: contactForm.phone.trim(),
-      email: contactForm.email.trim(),
-      isPrimary: contactForm.isPrimary,
-    };
-
-    let updated = editingContactId
-      ? baseList.map((c) => (c.id === editingContactId ? nextItem : c))
-      : [...baseList, nextItem];
-
-    if (nextItem.isPrimary) {
-      updated = updated.map((c) => ({ ...c, isPrimary: c.id === newId }));
+    const cleanPhone = to10DigitPhone(contactForm.phone);
+    if (!contactForm.name.trim() || !/^[0-9]{10}$/.test(cleanPhone)) {
+      addToast({
+        title: 'Invalid contact details',
+        description: 'Contact name and a valid 10-digit phone number are required.',
+        tone: 'error',
+      });
+      return;
     }
 
-    const primary = updated.find((c) => c.isPrimary) ?? updated[0];
-    upsertCustomer(
-      {
-        ...customer,
-        contactPerson: primary?.name ?? customer.contactPerson,
-        phone: primary?.phone ?? customer.phone,
-        email: primary?.email ?? customer.email,
-        additionalContacts: updated,
-      },
-      false
-    );
-    setContactDrawerOpen(false);
+    setSaving(true);
+    try {
+      const payload = {
+        name: contactForm.name.trim(),
+        designation: contactForm.designation.trim() || undefined,
+        phone: cleanPhone,
+        email: contactForm.email.trim() || null,
+        isPrimary: contactForm.isPrimary,
+      };
+      if (editingContactId && !editingContactId.endsWith('-primary')) {
+        await apiRequest(`/customers/${customer.id}/contacts/${editingContactId}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        addToast({ title: 'Contact updated', tone: 'success' });
+      } else {
+        await apiRequest(`/customers/${customer.id}/contacts`, {
+          method: 'POST',
+          body: payload,
+        });
+        addToast({ title: 'Contact added', tone: 'success' });
+      }
+      setContactDrawerOpen(false);
+      await loadCustomerProfile();
+    } catch (err) {
+      addToast({
+        title: 'Failed to save contact',
+        description: err instanceof ApiError ? err.message : 'Unable to save contact.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleRemoveContact = (contactId: string) => {
-    const updated = contactsList.filter((c) => c.id !== contactId);
-    if (updated.length === 0) return;
-    const primary = updated.find((c) => c.isPrimary) ?? { ...updated[0], isPrimary: true };
-    const normalized = updated.map((c) =>
-      c.id === primary.id ? { ...c, isPrimary: true } : c
-    );
-    upsertCustomer(
-      {
-        ...customer,
-        contactPerson: primary.name,
-        phone: primary.phone,
-        email: primary.email,
-        additionalContacts: normalized,
-      },
-      false
-    );
+  const handleRemoveContact = async (contactId: string) => {
+    if (contactId.endsWith('-primary')) return;
+    setSaving(true);
+    try {
+      await apiRequest(`/customers/${customer.id}/contacts/${contactId}`, {
+        method: 'DELETE',
+      });
+      await loadCustomerProfile();
+      addToast({ title: 'Contact removed', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to remove contact',
+        description: err instanceof ApiError ? err.message : 'Unable to remove contact.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const tabItems: Array<{ key: ProfileTabKey; label: string; count?: number }> = [
@@ -637,7 +910,13 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
               {timelineActivities.map((act) => {
                 const meta = ACTIVITY_TYPE_META[act.type];
                 const fuStatus =
-                  act.type === 'follow_up' ? deriveFollowUpStatus(act, CRM_TODAY_DATE) : null;
+                  act.type === 'follow_up'
+                    ? act.status === 'Completed'
+                      ? 'Completed'
+                      : act.date < getTodayIsoDate()
+                      ? 'Overdue'
+                      : 'Pending'
+                    : null;
                 return (
                   <Card key={act.id}>
                     <CardContent className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -945,7 +1224,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
             <StatCard
               label="Overdue Follow-ups"
               value={followUpCounts.overdue}
-              subtitle={`Derived from due date < ${CRM_TODAY_DATE}`}
+              subtitle={`Derived from due date < ${getTodayIsoDate()}`}
               delta={followUpCounts.overdue > 0 ? 'Action needed' : 'Clear'}
               deltaTone={followUpCounts.overdue > 0 ? 'negative' : 'positive'}
               icon={<Bell className="w-4 h-4" />}
@@ -1217,6 +1496,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
       <CallLoggerDrawer
         open={callDrawerOpen}
         onClose={() => setCallDrawerOpen(false)}
+        onSaved={loadCustomerProfile}
         initialCustomerId={customer.id}
         lockCustomer
       />
@@ -1224,6 +1504,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
       <CustomerEditorDrawer
         open={editDrawerOpen}
         onClose={() => setEditDrawerOpen(false)}
+        onSaved={loadCustomerProfile}
         editingCustomer={customer}
       />
 
@@ -1257,7 +1538,9 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
           </div>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">Save Note</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Saving...' : 'Save Note'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>
@@ -1265,6 +1548,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
       <ScheduleEventDrawer
         open={scheduleDrawerOpen}
         onClose={() => setScheduleDrawerOpen(false)}
+        onSaved={loadCustomerProfile}
         defaultEventType={scheduleDefaultType}
         defaultCustomerId={customer.id}
         lockCustomer
@@ -1274,6 +1558,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
       <CompleteFollowUpDrawer
         activity={completingTarget}
         onClose={() => setCompletingTarget(null)}
+        onSaved={loadCustomerProfile}
         onScheduleNext={() => openScheduleForm('Follow-up')}
       />
 
@@ -1300,7 +1585,9 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
           </div>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">Save Owner</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Saving...' : 'Save Owner'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>
@@ -1366,7 +1653,9 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
           </label>
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">{editingContactId ? 'Save Contact' : 'Add Contact'}</Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? 'Saving...' : editingContactId ? 'Save Contact' : 'Add Contact'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>

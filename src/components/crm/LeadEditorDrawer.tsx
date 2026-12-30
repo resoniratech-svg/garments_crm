@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
+import { FRONTEND_TO_BACKEND_LEAD_STATUS } from '@/services/crmMapper';
+import { type BackendUserPayload } from '@/services/rbacMapper';
 import { LeadRecord, LeadStatus } from '@/types/erp';
-import { CRM_TODAY_DATE } from '@/data/crmOpsData';
 import { Button, Drawer, ModalActions, ModalCancelButton } from '@/components/ui/primitives';
 
 export const LEAD_SOURCES = [
@@ -26,25 +28,22 @@ export const LEAD_STATUSES: LeadStatus[] = [
 interface LeadEditorDrawerProps {
   open: boolean;
   onClose: () => void;
+  onSaved?: () => void;
   lead?: LeadRecord | null;
 }
 
 export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
   open,
   onClose,
+  onSaved,
   lead,
 }) => {
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const leads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const upsertLead = useAppStore((s) => s.upsertLead);
+  const addToast = useAppStore((s) => s.addToast);
   const { user, tenant } = usePermissions();
 
   const isEdit = Boolean(lead);
-  const activeEmployees = useMemo(
-    () => employees.filter((e) => e.status === 'active'),
-    [employees]
-  );
+  const [activeEmployees, setActiveEmployees] = useState<Array<{ id: string; name: string }>>([]);
+  const [saving, setSaving] = useState(false);
 
   const [leadName, setLeadName] = useState('');
   const [companyName, setCompanyName] = useState('');
@@ -69,6 +68,7 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    let active = true;
     setMobileError('');
     setLeadSourceError('');
     if (lead) {
@@ -95,14 +95,40 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
       setEmail('');
       setLeadSource('Walk-in');
       setCustomLeadSource('');
-      setAssignedEmployeeId(user?.id || activeEmployees[0]?.id || '');
-      setBranchId(user?.branchId || tenant?.branches[0]?.id || `${activeTenantId}-b1`);
+      setAssignedEmployeeId(user?.id || '');
+      setBranchId(user?.branchId || tenant?.branches[0]?.id || '');
       setStatus('New');
       setNotes('');
     }
-  }, [open, lead, user, activeEmployees, tenant, activeTenantId]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+    apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100')
+      .then((res) => {
+        if (!active) return;
+        const emps = (res.items ?? [])
+          .filter((u) => u.status === 'ACTIVE')
+          .map((u) => ({
+            id: u.id,
+            name: `${u.firstName} ${u.lastName}`.trim(),
+          }));
+        if (emps.length === 0 && user) {
+          emps.push({ id: user.id, name: user.name });
+        }
+        setActiveEmployees(emps);
+        if (!lead) {
+          setAssignedEmployeeId((prev) => prev || user?.id || emps[0]?.id || '');
+        }
+      })
+      .catch(() => {
+        if (!active || !user) return;
+        setActiveEmployees([{ id: user.id, name: user.name }]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [open, lead, user, tenant]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadName.trim()) return;
 
@@ -118,37 +144,46 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
       return;
     }
 
-    const assignedEmp =
-      activeEmployees.find((emp) => emp.id === assignedEmployeeId) ??
-      (user?.id === assignedEmployeeId ? user : undefined);
+    setSaving(true);
+    try {
+      const payload = {
+        leadName: leadName.trim(),
+        companyName: companyName.trim() || null,
+        mobileNumber,
+        email: email.trim() || null,
+        leadSource: leadSource === 'Other' ? 'OTHER' : leadSource,
+        customLeadSource: leadSource === 'Other' ? customLeadSource.trim() : null,
+        assignedEmployeeId: assignedEmployeeId || undefined,
+        branchId: branchId || null,
+        status: FRONTEND_TO_BACKEND_LEAD_STATUS[status],
+        notes: notes.trim() || null,
+      };
 
-    const nextCode =
-      lead?.code ??
-      `LD-${(tenant?.code ?? activeTenantId).slice(0, 3).toUpperCase()}-${101 + leads.length}`;
+      if (isEdit && lead) {
+        await apiRequest(`/leads/${lead.id}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        addToast({ title: 'Lead updated', tone: 'success' });
+      } else {
+        await apiRequest('/leads', {
+          method: 'POST',
+          body: payload,
+        });
+        addToast({ title: 'Lead created', tone: 'success' });
+      }
 
-    const formattedMobile = `+91 ${mobileNumber.slice(0, 5)} ${mobileNumber.slice(5)}`;
-
-    const record: LeadRecord = {
-      id: lead?.id ?? `${activeTenantId}-ld-${Date.now().toString(36)}`,
-      code: nextCode,
-      leadName: leadName.trim(),
-      companyName: companyName.trim() || undefined,
-      mobileNumber: formattedMobile,
-      email: email.trim() || undefined,
-      leadSource: resolvedLeadSource,
-      assignedEmployeeId: assignedEmp?.id ?? user?.id ?? '',
-      assignedEmployeeName: assignedEmp?.name ?? user?.name ?? 'Assigned Rep',
-      branchId: branchId || `${activeTenantId}-b1`,
-      status,
-      notes: notes.trim(),
-      createdAt: lead?.createdAt ?? CRM_TODAY_DATE,
-      convertedCustomerId: lead?.convertedCustomerId,
-      convertedAt: lead?.convertedAt,
-      lostReason: lead?.lostReason,
-    };
-
-    upsertLead(record, !isEdit);
-    onClose();
+      onSaved?.();
+      onClose();
+    } catch (err) {
+      addToast({
+        title: isEdit ? 'Failed to update lead' : 'Failed to create lead',
+        description: err instanceof ApiError ? err.message : 'Unable to save lead.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -327,7 +362,9 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
 
         <ModalActions>
           <ModalCancelButton />
-          <Button type="submit">{isEdit ? 'Save Changes' : 'Create Lead'}</Button>
+          <Button type="submit" disabled={saving}>
+            {saving ? 'Saving...' : isEdit ? 'Save Changes' : 'Create Lead'}
+          </Button>
         </ModalActions>
       </form>
     </Drawer>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Check,
@@ -12,10 +12,16 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { AttendanceRecord } from '@/types/erp';
-import { filterByDataScope } from '@/services/permissions';
+import {
+  type BackendAttendancePayload,
+  type BackendLeavePayload,
+  backendAttendanceToFrontend,
+  backendLeaveToFrontend,
+} from '@/services/crmMapper';
+import { AttendanceRecord, LeaveRecord } from '@/types/erp';
 import {
   captureBrowserGps,
   getGoogleMapsPointUrl,
@@ -37,15 +43,13 @@ import {
 
 export const AttendancePage: React.FC = () => {
   const navigate = useNavigate();
-  const allAttendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
-  const allLeaves = useAppStore((s) => s.tenantLeaves[s.activeTenantId] ?? []);
-  const checkInAttendance = useAppStore((s) => s.checkInAttendance);
-  const checkOutAttendance = useAppStore((s) => s.checkOutAttendance);
-  const requestAttendanceCorrection = useAppStore((s) => s.requestAttendanceCorrection);
-  const reviewAttendanceCorrection = useAppStore((s) => s.reviewAttendanceCorrection);
-  const { user, tenant, can, scopeOf, hasCapability, directReportIds } = usePermissions();
+  const addToast = useAppStore((s) => s.addToast);
+  const { user, tenant, can, scopeOf, hasCapability } = usePermissions();
 
+  const [scopedRecords, setScopedRecords] = useState<AttendanceRecord[]>([]);
+  const [allLeaves, setAllLeaves] = useState<LeaveRecord[]>([]);
   const [checkingGps, setCheckingGps] = useState(false);
+  const [savingAction, setSavingAction] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [ownershipFilter, setOwnershipFilter] = useState<'all' | 'mine' | 'team'>('all');
   const [dateFilter, setDateFilter] = useState('');
@@ -59,11 +63,32 @@ export const AttendancePage: React.FC = () => {
     !hasCapability('monitorActivity') &&
     !hasCapability('viewAttendanceVisits');
 
+  const canViewAttendance = can('attendance', 'view') && !isUnpermittedAdmin;
   const attScope = scopeOf('attendance');
-  const scopedRecords = useMemo(
-    () => (isUnpermittedAdmin ? [] : filterByDataScope(allAttendance, user, attScope, directReportIds)),
-    [allAttendance, user, attScope, directReportIds, isUnpermittedAdmin]
-  );
+
+  const loadAttendanceData = useCallback(async () => {
+    if (!canViewAttendance) return;
+    try {
+      const [attRes, leaveRes] = await Promise.all([
+        apiRequest<{ items: BackendAttendancePayload[] }>('/attendance?pageSize=100'),
+        apiRequest<{ items: BackendLeavePayload[] }>('/leaves?pageSize=100').catch(() => ({
+          items: [],
+        })),
+      ]);
+      setScopedRecords((attRes.items ?? []).map(backendAttendanceToFrontend));
+      setAllLeaves((leaveRes.items ?? []).map(backendLeaveToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load attendance',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  }, [canViewAttendance, addToast]);
+
+  useEffect(() => {
+    loadAttendanceData();
+  }, [loadAttendanceData]);
 
   const ownershipFilteredRecords = useMemo(() => {
     if (attScope === 'own' || ownershipFilter === 'all') return scopedRecords;
@@ -99,7 +124,7 @@ export const AttendancePage: React.FC = () => {
   }
 
   const todayDate = getTodayIsoDate();
-  const todayMyRecord = allAttendance.find(
+  const todayMyRecord = scopedRecords.find(
     (a) => a.employeeId === user.id && a.date === todayDate
   );
   const todayApprovedLeave = allLeaves.find(
@@ -128,10 +153,29 @@ export const AttendancePage: React.FC = () => {
     setCheckingGps(true);
     try {
       const gps = await captureBrowserGps();
-      checkInAttendance(gps.permissionDenied, undefined, gps.coordinates, gps.unavailable, {
-        accuracyMeters: gps.accuracyMeters,
-        capturedAddress: gps.capturedAddress,
-        captureStatus: gps.captureStatus,
+      const locationStatus = gps.permissionDenied
+        ? 'PERMISSION_DENIED'
+        : gps.unavailable
+        ? 'GPS_UNAVAILABLE'
+        : 'VERIFIED';
+      await apiRequest('/attendance/check-in', {
+        method: 'POST',
+        body: {
+          date: getTodayIsoDate(),
+          locationStatus,
+          lat: gps.coordinates?.lat ?? null,
+          lng: gps.coordinates?.lng ?? null,
+          accuracyMeters: gps.accuracyMeters ?? null,
+          capturedAddress: gps.capturedAddress ?? null,
+        },
+      });
+      await loadAttendanceData();
+      addToast({ title: 'Checked in successfully', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Check-in failed',
+        description: err instanceof ApiError ? err.message : 'Unable to record check-in.',
+        tone: 'error',
       });
     } finally {
       setCheckingGps(false);
@@ -143,9 +187,23 @@ export const AttendancePage: React.FC = () => {
     setCheckingGps(true);
     try {
       const gps = await captureBrowserGps();
-      checkOutAttendance(todayMyRecord.id, undefined, gps.coordinates, {
-        accuracyMeters: gps.accuracyMeters,
-        capturedAddress: gps.capturedAddress,
+      await apiRequest('/attendance/check-out', {
+        method: 'POST',
+        body: {
+          date: todayMyRecord.date,
+          lat: gps.coordinates?.lat ?? null,
+          lng: gps.coordinates?.lng ?? null,
+          accuracyMeters: gps.accuracyMeters ?? null,
+          capturedAddress: gps.capturedAddress ?? null,
+        },
+      });
+      await loadAttendanceData();
+      addToast({ title: 'Checked out successfully', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Check-out failed',
+        description: err instanceof ApiError ? err.message : 'Unable to record check-out.',
+        tone: 'error',
       });
     } finally {
       setCheckingGps(false);
@@ -196,12 +254,59 @@ export const AttendancePage: React.FC = () => {
     [scopedRecords, viewingRecordId]
   );
 
-  const handleSubmitCorrection = (e: React.FormEvent) => {
+  const handleSubmitCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!viewingRecord || !reqReason.trim()) return;
-    requestAttendanceCorrection(viewingRecord.id, reqTime, reqReason.trim());
-    setViewingRecordId(null);
-    setReqReason('');
+    setSavingAction(true);
+    try {
+      const requestedIso = new Date(`${viewingRecord.date}T${reqTime}:00`).toISOString();
+      await apiRequest(`/attendance/${viewingRecord.id}/correction`, {
+        method: 'POST',
+        body: {
+          requestedCheckOutAt: requestedIso,
+          reason: reqReason.trim(),
+        },
+      });
+      await loadAttendanceData();
+      setViewingRecordId(null);
+      setReqReason('');
+      addToast({ title: 'Correction request submitted', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Correction failed',
+        description: err instanceof ApiError ? err.message : 'Unable to request correction.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handleReviewCorrection = async (
+    recordId: string,
+    decision: 'APPROVED' | 'REJECTED'
+  ) => {
+    setSavingAction(true);
+    try {
+      await apiRequest(`/attendance/${recordId}/correction/review`, {
+        method: 'POST',
+        body: { decision },
+      });
+      await loadAttendanceData();
+      setViewingRecordId(null);
+      addToast({
+        title: `Correction ${decision === 'APPROVED' ? 'approved' : 'rejected'}`,
+        tone: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Review failed',
+        description: err instanceof ApiError ? err.message : 'Unable to review correction.',
+        tone: 'error',
+      });
+    } finally {
+      setSavingAction(false);
+    }
   };
 
   return (
@@ -620,7 +725,9 @@ export const AttendancePage: React.FC = () => {
                     <Button type="button" variant="outline" onClick={() => setViewingRecordId(null)}>
                       Close
                     </Button>
-                    <Button type="submit">Submit Request</Button>
+                    <Button type="submit" disabled={savingAction}>
+                      {savingAction ? 'Submitting...' : 'Submit Request'}
+                    </Button>
                   </div>
                 </form>
               )}
@@ -632,19 +739,15 @@ export const AttendancePage: React.FC = () => {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => {
-                      reviewAttendanceCorrection(viewingRecord.id, 'Rejected');
-                      setViewingRecordId(null);
-                    }}
+                    disabled={savingAction}
+                    onClick={() => handleReviewCorrection(viewingRecord.id, 'REJECTED')}
                   >
                     <X className="w-3.5 h-3.5" /> Reject
                   </Button>
                   <Button
                     type="button"
-                    onClick={() => {
-                      reviewAttendanceCorrection(viewingRecord.id, 'Approved');
-                      setViewingRecordId(null);
-                    }}
+                    disabled={savingAction}
+                    onClick={() => handleReviewCorrection(viewingRecord.id, 'APPROVED')}
                   >
                     <Check className="w-3.5 h-3.5" /> Approve
                   </Button>

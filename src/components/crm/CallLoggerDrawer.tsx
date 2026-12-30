@@ -10,12 +10,37 @@ import {
   Search,
   Volume2,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { CallOutcome } from '@/types/erp';
-import { CRM_TODAY_DATE, shiftIsoDate } from '@/data/crmOpsData';
+import { CallOutcome, CustomerRecord, LeadRecord } from '@/types/erp';
+import { getTodayIsoDate } from '@/utils/gps';
+import {
+  type BackendCustomerPayload,
+  type BackendLeadPayload,
+  backendCustomerToFrontend,
+  backendLeadToFrontend,
+} from '@/services/crmMapper';
+import {
+  type BackendUserPayload,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
 import { Button, Drawer, ModalActions, ModalCancelButton, StatusPill } from '@/components/ui/primitives';
 import { cn } from '@/components/branding/Logos';
+
+function todayPlusDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+const OUTCOME_BACKEND_MAP: Record<CallOutcome, string> = {
+  Connected: 'CONNECTED',
+  'Not Connected': 'NOT_CONNECTED',
+  Busy: 'BUSY',
+  'Not Reachable': 'NOT_REACHABLE',
+  'Call Back Required': 'CALL_BACK_REQUIRED',
+};
 
 export const CALL_OUTCOMES: CallOutcome[] = [
   'Connected',
@@ -28,6 +53,7 @@ export const CALL_OUTCOMES: CallOutcome[] = [
 interface CallLoggerDrawerProps {
   open: boolean;
   onClose: () => void;
+  onSaved?: () => void;
   initialTargetType?: 'lead' | 'customer';
   initialLeadId?: string;
   initialCustomerId?: string;
@@ -38,20 +64,24 @@ interface CallLoggerDrawerProps {
 export const CallLoggerDrawer: React.FC<CallLoggerDrawerProps> = ({
   open,
   onClose,
+  onSaved,
   initialTargetType,
   initialLeadId,
   initialCustomerId,
   lockCustomer = false,
   lockTarget = false,
 }) => {
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const leads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const addCallLog = useAppStore((s) => s.addCallLog);
+  const addToast = useAppStore((s) => s.addToast);
   const { user } = usePermissions();
 
   const isLocked = lockCustomer || lockTarget;
+
+  const [leads, setLeads] = useState<LeadRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [activeEmployees, setActiveEmployees] = useState<
+    Array<{ id: string; name: string; designation: string }>
+  >([]);
+  const [saving, setSaving] = useState(false);
 
   const [stage, setStage] = useState<'dialing' | 'log'>('dialing');
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -66,19 +96,15 @@ export const CallLoggerDrawer: React.FC<CallLoggerDrawerProps> = ({
   const [durationLabel, setDurationLabel] = useState('02m 45s');
   const [remarks, setRemarks] = useState('');
   const [followUpRequired, setFollowUpRequired] = useState(false);
-  const [followUpDate, setFollowUpDate] = useState(shiftIsoDate(CRM_TODAY_DATE, 1));
+  const [followUpDate, setFollowUpDate] = useState(() => todayPlusDaysIso(1));
   const [followUpTime, setFollowUpTime] = useState('11:00');
   const [followUpEmployeeId, setFollowUpEmployeeId] = useState('');
   const [followUpNotes, setFollowUpNotes] = useState('');
   const [reminderSet, setReminderSet] = useState(true);
 
-  const activeEmployees = useMemo(
-    () => employees.filter((e) => e.status === 'active'),
-    [employees]
-  );
-
   useEffect(() => {
     if (!open) return;
+    let active = true;
     const resolvedType: 'lead' | 'customer' =
       initialTargetType ?? (initialLeadId ? 'lead' : 'customer');
     setStage('dialing');
@@ -86,19 +112,61 @@ export const CallLoggerDrawer: React.FC<CallLoggerDrawerProps> = ({
     setMuted(false);
     setTargetType(resolvedType);
     setTargetSearch('');
-    const activeLeads = leads.filter((l) => l.status !== 'Converted');
-    setLeadId(initialLeadId || activeLeads[0]?.id || leads[0]?.id || '');
-    setCustomerId(initialCustomerId || customers[0]?.id || '');
     setOutcome('Connected');
     setDurationLabel('02m 45s');
     setRemarks('');
     setFollowUpRequired(false);
-    setFollowUpDate(shiftIsoDate(CRM_TODAY_DATE, 1));
+    setFollowUpDate(todayPlusDaysIso(1));
     setFollowUpTime('11:00');
-    setFollowUpEmployeeId(user?.id || activeEmployees[0]?.id || '');
+    setFollowUpEmployeeId(user?.id || '');
     setFollowUpNotes('');
     setReminderSet(true);
-  }, [open, initialTargetType, initialLeadId, initialCustomerId, leads, customers, user, activeEmployees]);
+
+    (async () => {
+      const [leadRes, custRes, empRes] = await Promise.all([
+        apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
+          items: [],
+        })),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
+          items: [],
+        })),
+        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+          items: [],
+        })),
+      ]);
+      if (!active) return;
+
+      const mappedLeads = (leadRes.items ?? []).map(backendLeadToFrontend);
+      const mappedCusts = (custRes.items ?? []).map(backendCustomerToFrontend);
+      const mappedEmps = (empRes.items ?? [])
+        .filter((u) => u.status === 'ACTIVE')
+        .map((u) => ({
+          id: u.id,
+          name: `${u.firstName} ${u.lastName}`.trim(),
+          designation: u.designation || u.roleLabel || 'Staff',
+        }));
+      if (mappedEmps.length === 0 && user) {
+        mappedEmps.push({
+          id: user.id,
+          name: user.name,
+          designation: user.roleLabel || 'Staff',
+        });
+      }
+
+      setLeads(mappedLeads);
+      setCustomers(mappedCusts);
+      setActiveEmployees(mappedEmps);
+
+      const openLeads = mappedLeads.filter((l) => l.status !== 'Converted');
+      setLeadId(initialLeadId || openLeads[0]?.id || mappedLeads[0]?.id || '');
+      setCustomerId(initialCustomerId || mappedCusts[0]?.id || '');
+      setFollowUpEmployeeId(user?.id || mappedEmps[0]?.id || '');
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [open, initialTargetType, initialLeadId, initialCustomerId, user]);
 
   useEffect(() => {
     if (!open || stage !== 'dialing') return;
@@ -181,52 +249,57 @@ export const CallLoggerDrawer: React.FC<CallLoggerDrawerProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
     if (targetType === 'lead' && !selectedLead) return;
     if (targetType === 'customer' && !selectedCustomer) return;
 
-    const assignedFuEmp =
-      activeEmployees.find((emp) => emp.id === followUpEmployeeId) ??
-      (user.id === followUpEmployeeId ? user : undefined);
-
-    addCallLog(
-      {
-        id: `${activeTenantId}-call-${Date.now().toString(36)}`,
-        targetType,
-        leadId: targetType === 'lead' ? selectedLead?.id : undefined,
-        leadName: targetType === 'lead' ? displayEntityName : undefined,
-        customerId: targetType === 'customer' ? selectedCustomer!.id : '',
-        customerName:
-          targetType === 'customer'
-            ? selectedCustomer!.businessName
-            : selectedLead?.companyName || selectedLead?.leadName || displayEntityName,
-        contactPerson: displayContact,
-        phone: displayPhone,
-        employeeId: user.id,
-        employeeName: user.name,
-        outcome,
-        durationLabel: durationLabel.trim() || '01m 00s',
-        remarks: remarks.trim(),
-        callDate: CRM_TODAY_DATE,
-        followUpDate: followUpRequired ? followUpDate : undefined,
-        followUpTime: followUpRequired ? followUpTime : undefined,
-        followUpAssignedEmployeeId: followUpRequired
-          ? assignedFuEmp?.id ?? user.id
-          : undefined,
-        followUpAssignedEmployeeName: followUpRequired
-          ? assignedFuEmp?.name ?? user.name
-          : undefined,
-        followUpNotes: followUpRequired ? followUpNotes.trim() : undefined,
-        reminderSet: followUpRequired ? reminderSet : false,
-        followUpCompleted: false,
-        timestamp: 'Just now',
-        userEntered: true,
-      },
-      followUpRequired
-    );
-    onClose();
+    const cleanPhone = to10DigitPhone(displayPhone);
+    setSaving(true);
+    try {
+      await apiRequest('/calls', {
+        method: 'POST',
+        body: {
+          targetType: targetType === 'lead' ? 'LEAD' : 'CUSTOMER',
+          leadId: targetType === 'lead' ? selectedLead!.id : null,
+          customerId: targetType === 'customer' ? selectedCustomer!.id : null,
+          contactPerson: displayContact,
+          ...(cleanPhone.length === 10 ? { phone: cleanPhone } : {}),
+          employeeId: user.id,
+          outcome: OUTCOME_BACKEND_MAP[outcome] ?? 'CONNECTED',
+          durationSeconds: elapsedSec > 0 ? elapsedSec : undefined,
+          durationLabel: durationLabel.trim() || '01m 00s',
+          remarks: remarks.trim() || null,
+          callDate: getTodayIsoDate(),
+          followUpRequired,
+          ...(followUpRequired
+            ? {
+                followUpDate,
+                followUpTime: followUpTime || undefined,
+                followUpEmployeeId: followUpEmployeeId || user.id,
+                followUpNotes: followUpNotes.trim() || null,
+                reminderSet,
+              }
+            : {}),
+        },
+      });
+      addToast({
+        title: 'Call logged',
+        description: `Recorded call with ${displayEntityName}.`,
+        tone: 'success',
+      });
+      onSaved?.();
+      onClose();
+    } catch (err) {
+      addToast({
+        title: 'Failed to log call',
+        description: err instanceof ApiError ? err.message : 'Unable to save call log.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const targetSelectorBlock = (
@@ -555,7 +628,9 @@ export const CallLoggerDrawer: React.FC<CallLoggerDrawerProps> = ({
             </Button>
             <div className="flex items-center gap-2">
               <ModalCancelButton />
-              <Button type="submit">Save Call Log</Button>
+              <Button type="submit" disabled={saving}>
+                {saving ? 'Saving...' : 'Save Call Log'}
+              </Button>
             </div>
           </ModalActions>
         </form>

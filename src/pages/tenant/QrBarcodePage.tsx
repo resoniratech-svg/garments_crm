@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import QRCode from 'qrcode';
 import {
@@ -18,11 +18,26 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { computeAvailableStock } from '@/data/inventoryData';
-import { ProductRecord, ProductVariant } from '@/types/erp';
+import {
+  LabelHistoryRecord,
+  ProductRecord,
+  ProductVariant,
+  StockBalanceRecord,
+} from '@/types/erp';
+import {
+  type BackendLabelLogPayload,
+  type BackendProductPayload,
+  type BackendProductVariantPayload,
+  type BackendStockBalancePayload,
+  backendBalanceToFrontend,
+  backendLabelLogToFrontend,
+  backendProductToFrontend,
+} from '@/services/catalogInventoryMapper';
 import {
   Button,
   Card,
@@ -280,15 +295,73 @@ export const QrBarcodePage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const allTenantProducts = useAppStore((s) => s.tenantProducts);
-  const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const labelHistory = useAppStore((s) => s.tenantLabelHistory[s.activeTenantId] ?? []);
-  const upsertProduct = useAppStore((s) => s.upsertProduct);
-  const addLabelHistory = useAppStore((s) => s.addLabelHistory);
   const addToast = useAppStore((s) => s.addToast);
   const { tenant, can, canSeeSensitive } = usePermissions();
+  const canViewQr = can('qr_barcode', 'view');
 
-  const products = allTenantProducts[activeTenantId] ?? [];
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [balances, setBalances] = useState<StockBalanceRecord[]>([]);
+  const [labelHistory, setLabelHistory] = useState<LabelHistoryRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const loadQrData = useCallback(async () => {
+    if (!canViewQr) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [prodRes, balRes, histRes] = await Promise.all([
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
+        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100').catch(
+          () => ({ items: [] })
+        ),
+        apiRequest<{ items: BackendLabelLogPayload[] }>('/catalog/labels/history?pageSize=100').catch(
+          () => ({ items: [] })
+        ),
+      ]);
+      setProducts((prodRes.items ?? []).map((p) => backendProductToFrontend(p)));
+      setBalances((balRes.items ?? []).map(backendBalanceToFrontend));
+      setLabelHistory((histRes.items ?? []).map(backendLabelLogToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load QR & barcode data',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewQr, addToast]);
+
+  useEffect(() => {
+    loadQrData();
+  }, [loadQrData, activeTenantId]);
+
+  const recordLabelLog = useCallback(
+    async (
+      items: Array<{
+        productVariantId: string;
+        action: 'Generated' | 'PNG' | 'SVG' | 'PDF Sheet' | 'Print' | 'Regenerated';
+        template: string;
+        copies: number;
+      }>
+    ) => {
+      try {
+        await apiRequest('/catalog/labels/history', {
+          method: 'POST',
+          body: { items },
+        });
+        const histRes = await apiRequest<{ items: BackendLabelLogPayload[] }>(
+          '/catalog/labels/history?pageSize=100'
+        );
+        setLabelHistory((histRes.items ?? []).map(backendLabelLogToFrontend));
+      } catch {
+        // Non-blocking audit logging
+      }
+    },
+    []
+  );
 
   const flatVariants = useMemo(
     () =>
@@ -376,7 +449,7 @@ export const QrBarcodePage: React.FC = () => {
     );
   }, [products, productSearch]);
 
-  const runScan = (rawCode: string) => {
+  const runScan = async (rawCode: string) => {
     const code = extractScanCode(rawCode);
     setScanInput(code);
     if (!code) {
@@ -392,33 +465,51 @@ export const QrBarcodePage: React.FC = () => {
     );
     if (matched) {
       setScanResult({ kind: 'valid', product: matched.product, variant: matched.variant });
-      return;
     }
 
-    const otherTenantPrefixes = Object.keys(allTenantProducts)
-      .filter((tid) => tid !== activeTenantId)
-      .map((tid) => `QR-${tid.toUpperCase()}-`);
+    try {
+      const res = await apiRequest<{
+        product: { id: string; code: string; name: string; brand: string | null; status: string; categoryName: string };
+        variant: BackendProductVariantPayload;
+      }>(`/catalog/qr/lookup?code=${encodeURIComponent(code)}`);
 
-    const existsInOtherTenant =
-      otherTenantPrefixes.some((prefix) => code.toUpperCase().startsWith(prefix)) ||
-      Object.entries(allTenantProducts).some(
-        ([tid, list]) =>
-          tid !== activeTenantId &&
-          list.some((p) =>
-            p.variants.some(
-              (v) =>
-                v.qrCodeValue.toLowerCase() === code.toLowerCase() ||
-                v.barcodeValue === code
-            )
-          )
-      );
+      const localProd =
+        products.find((p) => p.id === res.product.id) ??
+        ({
+          id: res.product.id,
+          code: res.product.code,
+          name: res.product.name,
+          description: '',
+          categoryId: '',
+          categoryName: res.product.categoryName,
+          brand: res.product.brand ?? '',
+          supplier: '',
+          unit: 'Pcs',
+          taxPercent: 5,
+          status: 'Active',
+          variants: [],
+        } as ProductRecord);
 
-    if (existsInOtherTenant) {
-      setScanResult({ kind: 'foreign', code });
-      return;
+      const localVar: ProductVariant = {
+        id: res.variant.id,
+        sku: res.variant.sku,
+        barcodeValue: res.variant.barcode ?? res.variant.sku,
+        qrCodeValue: res.variant.qrToken ?? res.variant.sku,
+        colour: res.variant.colour ?? undefined,
+        size: res.variant.size ?? undefined,
+        mrp: res.variant.mrp ?? undefined,
+        attributes: {},
+        sellingPrice: res.variant.sellingPrice,
+        costPrice: res.variant.costPrice ?? res.variant.purchasePrice ?? 0,
+        stockOnHand: res.variant.onHandStock ?? res.variant.availableStock ?? 0,
+        status: res.variant.status === 'ACTIVE' ? 'Active' : 'Inactive',
+      };
+      setScanResult({ kind: 'valid', product: localProd, variant: localVar });
+    } catch {
+      if (!matched) {
+        setScanResult({ kind: 'invalid', code });
+      }
     }
-
-    setScanResult({ kind: 'invalid', code });
   };
 
   // Auto-run lookup when arriving via ?sku= or ?code= (Variants modal or mobile QR scan)
@@ -479,7 +570,7 @@ export const QrBarcodePage: React.FC = () => {
 
   if (!tenant) return null;
 
-  if (!can('qr_barcode', 'view')) {
+  if (!canViewQr) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -540,13 +631,14 @@ export const QrBarcodePage: React.FC = () => {
   const handleGenerateLabel = () => {
     if (!activeProduct || !activeVariant) return;
     const copies = Math.max(1, Math.min(500, Number(labelCopies) || 1));
-    addLabelHistory({
-      sku: activeVariant.sku,
-      productName: activeProduct.name,
-      action: 'Generated',
-      template: labelTemplate,
-      copies,
-    });
+    void recordLabelLog([
+      {
+        productVariantId: activeVariant.id,
+        action: 'Generated',
+        template: labelTemplate,
+        copies,
+      },
+    ]);
     setIsLabelGenerated(true);
     addToast({
       title: `Generated label for ${activeVariant.sku}`,
@@ -587,13 +679,14 @@ export const QrBarcodePage: React.FC = () => {
     a.download = `${activeVariant.sku}-label.svg`;
     a.click();
     URL.revokeObjectURL(url);
-    addLabelHistory({
-      sku: activeVariant.sku,
-      productName: activeProduct.name,
-      action: 'SVG',
-      template: labelTemplate,
-      copies: 1,
-    });
+    void recordLabelLog([
+      {
+        productVariantId: activeVariant.id,
+        action: 'SVG',
+        template: labelTemplate,
+        copies: 1,
+      },
+    ]);
     addToast({
       title: `Downloaded Label SVG (${activeVariant.sku})`,
       description: `Saved ${activeVariant.sku}-label.svg`,
@@ -632,13 +725,14 @@ export const QrBarcodePage: React.FC = () => {
       URL.revokeObjectURL(url);
     };
     img.src = url;
-    addLabelHistory({
-      sku: activeVariant.sku,
-      productName: activeProduct.name,
-      action: 'PNG',
-      template: labelTemplate,
-      copies: 1,
-    });
+    void recordLabelLog([
+      {
+        productVariantId: activeVariant.id,
+        action: 'PNG',
+        template: labelTemplate,
+        copies: 1,
+      },
+    ]);
     addToast({
       title: `Downloaded Label PNG (${activeVariant.sku})`,
       description: `Saved ${activeVariant.sku}-label.png`,
@@ -673,15 +767,14 @@ export const QrBarcodePage: React.FC = () => {
       })
       .join('');
 
-    effectivePrintItems.forEach((item) => {
-      addLabelHistory({
-        sku: item.variant.sku,
-        productName: item.product.name,
+    void recordLabelLog(
+      effectivePrintItems.map((item) => ({
+        productVariantId: item.variant.id,
         action: 'Print',
         template: labelTemplate,
         copies: item.copies,
-      });
-    });
+      }))
+    );
 
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
@@ -755,37 +848,46 @@ export const QrBarcodePage: React.FC = () => {
     });
   };
 
-  const handleRegenerateCode = () => {
+  const handleRegenerateCode = async () => {
     if (!activeProduct || !activeVariant) return;
-    const suffix = Date.now().toString(36).toUpperCase().slice(-4);
-    const nextQr = `QR-${tenant.id.toUpperCase()}-${activeVariant.sku}-${suffix}`;
-    const duplicate = products.some((p) =>
-      p.variants.some((v) => v.id !== activeVariant.id && v.qrCodeValue === nextQr)
-    );
-    if (duplicate) {
-      addToast({ title: 'Generated code collided; please retry.', tone: 'warning' });
-      return;
+    try {
+      const regenerated = await apiRequest<{ qrToken: string }>(
+        `/catalog/variants/${activeVariant.id}/qr/regenerate`,
+        { method: 'POST' }
+      );
+      await recordLabelLog([
+        {
+          productVariantId: activeVariant.id,
+          action: 'Regenerated',
+          template: labelTemplate,
+          copies: 1,
+        },
+      ]);
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id !== activeProduct.id
+            ? p
+            : {
+                ...p,
+                variants: p.variants.map((v) =>
+                  v.id === activeVariant.id ? { ...v, qrCodeValue: regenerated.qrToken } : v
+                ),
+              }
+        )
+      );
+      setRegenConfirmOpen(false);
+      addToast({
+        title: `Regenerated QR reference for ${activeVariant.sku}`,
+        description: 'Previously printed labels for this SKU are now superseded.',
+        tone: 'info',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Failed to regenerate QR code',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
     }
-    const updatedProduct: ProductRecord = {
-      ...activeProduct,
-      variants: activeProduct.variants.map((v) =>
-        v.id === activeVariant.id ? { ...v, qrCodeValue: nextQr } : v
-      ),
-    };
-    upsertProduct(updatedProduct, false);
-    addLabelHistory({
-      sku: activeVariant.sku,
-      productName: activeProduct.name,
-      action: 'Regenerated',
-      template: labelTemplate,
-      copies: 1,
-    });
-    setRegenConfirmOpen(false);
-    addToast({
-      title: `Regenerated QR reference for ${activeVariant.sku}`,
-      description: 'Previously printed labels for this SKU are now superseded.',
-      tone: 'info',
-    });
   };
 
   const scannedLocations =
@@ -859,7 +961,11 @@ export const QrBarcodePage: React.FC = () => {
             </div>
           </CardHeader>
           <CardContent className="space-y-4 text-sm">
-            {!activeProduct || !activeVariant ? (
+            {loading ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                Loading products & variant labels...
+              </div>
+            ) : !activeProduct || !activeVariant ? (
               <EmptyState
                 icon={<QrCode className="w-6 h-6" />}
                 title="No variants available"

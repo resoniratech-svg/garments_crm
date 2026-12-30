@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Download, FileSpreadsheet, Lock, ShieldCheck } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
@@ -13,7 +13,48 @@ import {
   isTargetCurrentlyEffective,
 } from '@/data/catalogueTargetsData';
 import { getTenantTodayDate } from '@/utils/date';
-import { TargetBasis } from '@/types/erp';
+import { apiRequest, getStoredTokens } from '@/services/apiClient';
+import {
+  BackendInvoicePayload,
+  backendInvoiceToFrontend,
+  BackendPaymentPayload,
+  backendPaymentToFrontend,
+  BackendSalesOrderPayload,
+  backendSalesOrderToFrontend,
+  BackendTargetPayload,
+  BackendTargetSettingsPayload,
+  backendTargetSettingsToFrontend,
+  backendTargetToFrontend,
+} from '@/services/salesBillingMapper';
+import {
+  BackendStockBalancePayload,
+  backendBalanceToFrontend,
+} from '@/services/catalogInventoryMapper';
+import { BackendUserPayload, backendUserToEmployeeRecord } from '@/services/rbacMapper';
+import {
+  BackendAttendancePayload,
+  backendAttendanceToFrontend,
+  BackendCallLogPayload,
+  backendCallToFrontend,
+  BackendFieldVisitPayload,
+  backendVisitToFrontend,
+  BackendTaskPayload,
+  backendTaskToFrontend,
+} from '@/services/crmMapper';
+import {
+  AttendanceRecord,
+  CallLogRecord,
+  EmployeeRecord,
+  FieldVisitRecord,
+  InvoiceRecord,
+  PaymentRecord,
+  SalesOrderRecord,
+  SalesTargetRecord,
+  StockBalanceRecord,
+  TargetBasis,
+  TaskRecord,
+  TenantTargetSettings,
+} from '@/types/erp';
 import {
   Button,
   Card,
@@ -29,28 +70,89 @@ type ReportCategory = 'sales' | 'employee' | 'targets' | 'inventory' | 'financia
 
 export const ReportsPage: React.FC = () => {
   const navigate = useNavigate();
-  const orders = useAppStore((s) => s.tenantSalesOrders[s.activeTenantId] ?? []);
-  const invoices = useAppStore((s) => s.tenantInvoices[s.activeTenantId] ?? []);
-  const payments = useAppStore((s) => s.tenantPayments[s.activeTenantId] ?? []);
-  const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const targets = useAppStore((s) => s.tenantTargets[s.activeTenantId] ?? []);
-  const targetSettings = useAppStore((s) => s.tenantTargetSettings[s.activeTenantId] ?? DEFAULT_TARGET_SETTINGS);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const tasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
-  const calls = useAppStore((s) => s.tenantCalls[s.activeTenantId] ?? []);
-  const visits = useAppStore((s) => s.tenantVisits[s.activeTenantId] ?? []);
-  const attendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
-
-  const logTenantAudit = useAppStore((s) => s.logTenantAudit);
   const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, canSeeSensitive, hasCapability, scopeOf, directReportIds } = usePermissions();
+  const canViewReports = can('reports', 'view');
+
+  const [orders, setOrders] = useState<SalesOrderRecord[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [balances, setBalances] = useState<StockBalanceRecord[]>([]);
+  const [targets, setTargets] = useState<SalesTargetRecord[]>([]);
+  const [targetSettings, setTargetSettings] = useState<TenantTargetSettings>(DEFAULT_TARGET_SETTINGS);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [calls, setCalls] = useState<CallLogRecord[]>([]);
+  const [visits, setVisits] = useState<FieldVisitRecord[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
 
   const [dateRange, setDateRange] = useState<'7d' | 'month' | 'qtd'>('month');
   const [branchFilter, setBranchFilter] = useState('all');
   const [targetPeriodFilter, setTargetPeriodFilter] = useState<'Monthly' | 'Daily'>('Monthly');
   const [targetScopeFilter, setTargetScopeFilter] = useState<'all' | 'employee' | 'direct_reports' | 'store'>('all');
-  const [targetBasisFilter, setTargetBasisFilter] = useState<TargetBasis>(targetSettings.basis);
+  const [targetBasisFilter, setTargetBasisFilter] = useState<TargetBasis>(DEFAULT_TARGET_SETTINGS.basis);
+
+  const loadReportsData = useCallback(async () => {
+    if (!canViewReports) return;
+    const [oR, iR, pR, bR, tR, tsR, uR, tkR, cR, vR, atR] = await Promise.allSettled([
+      can('sales_orders', 'view')
+        ? apiRequest<{ items: BackendSalesOrderPayload[] }>('/sales-orders?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('invoices', 'view')
+        ? apiRequest<{ items: BackendInvoicePayload[] }>('/invoices?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('payments', 'view')
+        ? apiRequest<{ items: BackendPaymentPayload[] }>('/payments?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('inventory', 'view')
+        ? apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('sales_targets', 'view')
+        ? apiRequest<{ items: BackendTargetPayload[] }>('/targets?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('sales_targets', 'view')
+        ? apiRequest<BackendTargetSettingsPayload>('/targets/settings')
+        : Promise.resolve(null),
+      can('employees', 'view')
+        ? apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('tasks', 'view')
+        ? apiRequest<{ items: BackendTaskPayload[] }>('/tasks?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('calls', 'view')
+        ? apiRequest<{ items: BackendCallLogPayload[] }>('/calls?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('visits', 'view')
+        ? apiRequest<{ items: BackendFieldVisitPayload[] }>('/visits?pageSize=100')
+        : Promise.resolve({ items: [] }),
+      can('attendance', 'view')
+        ? apiRequest<{ items: BackendAttendancePayload[] }>('/attendance?pageSize=100')
+        : Promise.resolve({ items: [] }),
+    ]);
+
+    if (oR.status === 'fulfilled') setOrders((oR.value.items ?? []).map(backendSalesOrderToFrontend));
+    if (iR.status === 'fulfilled') setInvoices((iR.value.items ?? []).map(backendInvoiceToFrontend));
+    if (pR.status === 'fulfilled') setPayments((pR.value.items ?? []).map(backendPaymentToFrontend));
+    if (bR.status === 'fulfilled') setBalances((bR.value.items ?? []).map(backendBalanceToFrontend));
+    if (tR.status === 'fulfilled') setTargets((tR.value.items ?? []).map(backendTargetToFrontend));
+    if (tsR.status === 'fulfilled' && tsR.value) {
+      const mapped = backendTargetSettingsToFrontend(tsR.value);
+      setTargetSettings(mapped);
+      setTargetBasisFilter(mapped.basis);
+    }
+    if (uR.status === 'fulfilled') {
+      setEmployees((uR.value.items ?? []).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
+    }
+    if (tkR.status === 'fulfilled') setTasks((tkR.value.items ?? []).map(backendTaskToFrontend));
+    if (cR.status === 'fulfilled') setCalls((cR.value.items ?? []).map(backendCallToFrontend));
+    if (vR.status === 'fulfilled') setVisits((vR.value.items ?? []).map(backendVisitToFrontend));
+    if (atR.status === 'fulfilled') setAttendance((atR.value.items ?? []).map(backendAttendanceToFrontend));
+  }, [canViewReports, can]);
+
+  useEffect(() => {
+    void loadReportsData();
+  }, [loadReportsData]);
 
   const role = user?.roleCategory;
   const canSalesReport =
@@ -190,9 +292,34 @@ export const ReportsPage: React.FC = () => {
       ? canExportGeneral && canSeeSensitive('financialExports')
       : canExportGeneral;
 
-  const handleAuditedExport = (format: 'CSV' | 'PDF') => {
+  const handleAuditedExport = async (format: 'CSV' | 'PDF') => {
     const label = availableTabs.find((t) => t.id === activeTab)?.label ?? 'Report';
-    if (format === 'CSV' && activeTab === 'targets') {
+    if (format === 'CSV' && activeTab === 'sales') {
+      try {
+        const stored = getStoredTokens();
+        const apiBase =
+          (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') || '/api/v1';
+        const qs = new URLSearchParams({ dataset: 'sales_orders' });
+        if (branchFilter !== 'all') qs.set('branchId', branchFilter);
+        const res = await fetch(`${apiBase}/reports/export?${qs.toString()}`, {
+          headers: stored?.accessToken ? { Authorization: `Bearer ${stored.accessToken}` } : {},
+        });
+        if (res.ok) {
+          const csvText = await res.text();
+          const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `sales-orders-report-${tenantToday}.csv`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          URL.revokeObjectURL(url);
+        }
+      } catch {
+        // Fallback silently handled by toast below
+      }
+    } else if (format === 'CSV' && activeTab === 'targets') {
       const basisLabel =
         targetBasisFilter === 'confirmed_orders'
           ? 'Confirmed Order Value'
@@ -249,16 +376,9 @@ export const ReportsPage: React.FC = () => {
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
     }
-    logTenantAudit({
-      action: `Exported ${label} (${format})`,
-      module: 'Reports',
-      recordRef: `${activeTab.toUpperCase()}-${dateRange.toUpperCase()}`,
-      outcome: 'Exported',
-      changeSummary: `Exported ${label} for branch=${branchFilter} (${scopeOf('reports') ?? 'own'} scope)`,
-    });
     addToast({
       title: `${label} ${format} exported`,
-      description: 'Export event recorded in the tenant Audit Log.',
+      description: 'Export completed from live tenant data.',
       tone: 'success',
     });
   };

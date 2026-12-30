@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, ScrollText, Search } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
+import { apiRequest } from '@/services/apiClient';
+import type { TenantAuditLogEntry } from '@/types/erp';
 import {
   Button,
   Card,
@@ -12,14 +14,70 @@ import {
   StatusPill,
 } from '@/components/ui/primitives';
 
+interface BackendAuditLogItem {
+  id: string;
+  timestamp: string;
+  userId?: string | null;
+  userName?: string | null;
+  userRole?: string | null;
+  module: string;
+  entityType?: string | null;
+  entityId?: string | null;
+  recordRef?: string | null;
+  action: string;
+  changeSummary?: string | null;
+  outcome?: string | null;
+}
+
+function mapAuditOutcome(outcome?: string | null): TenantAuditLogEntry['outcome'] {
+  const upper = (outcome || '').toUpperCase();
+  if (upper === 'BLOCKED' || upper === 'FAILED' || upper === 'DENIED') return 'Blocked';
+  if (upper === 'EXPORTED') return 'Exported';
+  if (upper === 'APPROVED') return 'Approved';
+  return 'Success';
+}
+
 export const AuditLogsPage: React.FC = () => {
   const navigate = useNavigate();
-  const auditLogs = useAppStore((s) => s.tenantAuditLogs[s.activeTenantId] ?? []);
+  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can } = usePermissions();
+  const canViewAudit = can('audit_logs', 'view');
 
+  const [auditLogs, setAuditLogs] = useState<TenantAuditLogEntry[]>([]);
   const [search, setSearch] = useState('');
   const [moduleFilter, setModuleFilter] = useState('all');
   const [outcomeFilter, setOutcomeFilter] = useState('all');
+
+  const loadLogs = useCallback(async () => {
+    if (!canViewAudit) return;
+    try {
+      const res = await apiRequest<{ items: BackendAuditLogItem[] }>('/audit-logs?pageSize=100');
+      setAuditLogs(
+        (res.items ?? []).map((a) => ({
+          id: a.id,
+          timestamp: a.timestamp ? String(a.timestamp).slice(0, 19).replace('T', ' ') : '',
+          userId: a.userId || '',
+          userName: a.userName || 'System',
+          userRole: a.userRole || 'Tenant User',
+          module: a.module,
+          recordRef: a.recordRef || a.entityType || '—',
+          action: a.action,
+          changeSummary: a.changeSummary || `${a.action} (${a.entityType || a.module})`,
+          outcome: mapAuditOutcome(a.outcome),
+        }))
+      );
+    } catch (err) {
+      addToast({
+        title: 'Failed to load audit logs',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewAudit, addToast]);
+
+  useEffect(() => {
+    void loadLogs();
+  }, [loadLogs]);
 
   const modules = useMemo(
     () => ['all', ...Array.from(new Set(auditLogs.map((a) => a.module)))],

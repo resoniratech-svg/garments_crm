@@ -1,10 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Lock, Plus, Printer, Wallet } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
-import { PaymentAllocation, PaymentRecord } from '@/types/erp';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendInvoicePayload,
+  backendInvoiceToFrontend,
+  BackendPaymentPayload,
+  backendPaymentToFrontend,
+  frontendPaymentMethodToBackend,
+} from '@/services/salesBillingMapper';
+import { BackendCustomerPayload, backendCustomerToFrontend } from '@/services/crmMapper';
+import {
+  CustomerRecord,
+  InvoiceRecord,
+  PaymentAllocation,
+  PaymentRecord,
+} from '@/types/erp';
 import {
   Button,
   Card,
@@ -20,20 +34,55 @@ import {
 export const PaymentsPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const payments = useAppStore((s) => s.tenantPayments[s.activeTenantId] ?? []);
-  const invoices = useAppStore((s) => s.tenantInvoices[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const recordPayment = useAppStore((s) => s.recordPayment);
+  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can } = usePermissions();
+  const canViewPayments = can('payments', 'view');
+
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [submitting, setSubmitting] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [custId, setCustId] = useState(searchParams.get('customerId') ?? customers[0]?.id ?? '');
+  const [custId, setCustId] = useState(searchParams.get('customerId') ?? '');
   const [method, setMethod] = useState<PaymentRecord['method']>('Bank Transfer');
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
   const [allocMap, setAllocMap] = useState<Record<string, number>>({});
   const [paymentAmount, setPaymentAmount] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    if (!canViewPayments) return;
+    try {
+      const [pRes, iRes, cRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendPaymentPayload[] }>('/payments?pageSize=100'),
+        apiRequest<{ items: BackendInvoicePayload[] }>('/invoices?pageSize=100'),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
+      ]);
+      if (pRes.status === 'fulfilled') {
+        setPayments((pRes.value.items ?? []).map(backendPaymentToFrontend));
+      }
+      if (iRes.status === 'fulfilled') {
+        setInvoices((iRes.value.items ?? []).map(backendInvoiceToFrontend));
+      }
+      if (cRes.status === 'fulfilled') {
+        const custList = (cRes.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c));
+        setCustomers(custList);
+        setCustId((prev) => prev || searchParams.get('customerId') || custList[0]?.id || '');
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load payments',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewPayments, addToast, searchParams]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const openInvoicesForCustomer = useMemo(
     () => invoices.filter((i) => i.customerId === custId && i.outstandingAmount > 0),
@@ -78,9 +127,17 @@ export const PaymentsPage: React.FC = () => {
     setDrawerOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!custId) {
+      setErrorMsg('Select a customer before recording payment.');
+      return;
+    }
+    if (Number(paymentAmount) <= 0) {
+      setErrorMsg('Payment amount must be greater than zero.');
+      return;
+    }
     const allocations: PaymentAllocation[] = openInvoicesForCustomer
       .filter((inv) => (allocMap[inv.id] ?? 0) > 0)
       .map((inv) => ({
@@ -89,19 +146,30 @@ export const PaymentsPage: React.FC = () => {
         allocatedAmount: Number(allocMap[inv.id] ?? 0),
       }));
 
-    const res = recordPayment({
-      customerId: custId,
-      amount: Number(paymentAmount),
-      method,
-      reference,
-      notes,
-      allocations,
-    });
-    if (!res.ok) {
-      setErrorMsg(res.error ?? 'Failed to record payment.');
-      return;
+    setSubmitting(true);
+    try {
+      await apiRequest<BackendPaymentPayload>('/payments', {
+        method: 'POST',
+        body: {
+          customerId: custId,
+          amount: Number(paymentAmount),
+          paymentMethod: frontendPaymentMethodToBackend(method),
+          transactionReference: reference.trim() || undefined,
+          remarks: notes.trim() || undefined,
+          allocations: allocations.map((a) => ({
+            invoiceId: a.invoiceId,
+            allocatedAmount: a.allocatedAmount,
+          })),
+        },
+      });
+      addToast({ title: 'Payment posted & ledger updated', tone: 'success' });
+      setDrawerOpen(false);
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to record payment.');
+    } finally {
+      setSubmitting(false);
     }
-    setDrawerOpen(false);
   };
 
   return (
@@ -377,7 +445,9 @@ export const PaymentsPage: React.FC = () => {
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">Post Payment & Update Ledger</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Posting...' : 'Post Payment & Update Ledger'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>

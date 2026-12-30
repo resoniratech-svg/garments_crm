@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { getDefaultTenantRoute } from '@/config/navigation';
 import {
@@ -45,6 +45,70 @@ import {
   isTargetCurrentlyEffective,
 } from '@/data/catalogueTargetsData';
 import { getTenantTodayDate } from '@/utils/date';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendCustomerPayload,
+  backendCustomerToFrontend,
+  BackendTaskPayload,
+  backendTaskToFrontend,
+} from '@/services/crmMapper';
+import {
+  BackendStockBalancePayload,
+  backendBalanceToFrontend,
+  BackendStockMovementPayload,
+  backendMovementToFrontend,
+} from '@/services/catalogInventoryMapper';
+import {
+  BackendUserPayload,
+  backendUserToEmployeeRecord,
+  BackendWarehousePayload,
+  backendWarehouseToOrgWarehouse,
+} from '@/services/rbacMapper';
+import {
+  BackendDispatchPayload,
+  backendDispatchToFrontend,
+  BackendInvoicePayload,
+  backendInvoiceToFrontend,
+  BackendPaymentPayload,
+  backendPaymentToFrontend,
+  BackendQuotationPayload,
+  backendQuotationToFrontend,
+  BackendSalesOrderPayload,
+  backendSalesOrderToFrontend,
+  BackendTargetPayload,
+  BackendTargetSettingsPayload,
+  backendTargetSettingsToFrontend,
+  backendTargetToFrontend,
+} from '@/services/salesBillingMapper';
+import {
+  BackendDailyClosingPayload,
+  backendClosingToFrontend,
+  BackendReturnPayload,
+  backendReturnToFrontend,
+  BackendStoreSalePayload,
+  backendStoreSaleToFrontend,
+} from '@/services/storeOpsMapper';
+import type {
+  ActivityFeedItem,
+  ApprovalQueueItem,
+  CustomerRecord,
+  DailyClosingRecord,
+  DispatchRecord,
+  EmployeeRecord,
+  InvoiceRecord,
+  OrgWarehouse,
+  PaymentRecord,
+  PosSaleRecord,
+  QuotationRecord,
+  ReturnExchangeRecord,
+  SalesOrderRecord,
+  SalesTargetRecord,
+  StockBalanceRecord,
+  StockMovementRecord,
+  TaskRecord,
+  TenantDashboardData,
+  TenantTargetSettings,
+} from '@/types/erp';
 import {
   Button,
   Card,
@@ -58,39 +122,387 @@ import {
   StatusPill,
 } from '@/components/ui/primitives';
 
+interface BackendDashboardOverview {
+  sections: {
+    organization?: {
+      activeEmployeesCount?: number | null;
+    } | null;
+    salesAndBilling?: {
+      quotationsCount?: number | null;
+      salesOrdersCount?: number | null;
+      unpaidInvoicesCount?: number | null;
+      receivablesOutstanding?: string | null;
+      todayPosSalesTotal?: string | null;
+      todayPosTransactionsCount?: number | null;
+    } | null;
+    recentAuditLogs?: Array<{
+      id: string;
+      action: string;
+      module: string;
+      entityType: string;
+      entityId: string | null;
+      createdAt: string;
+      user?: { id: string; firstName: string; lastName: string; email: string } | null;
+    }> | null;
+  };
+}
+
 export const TenantDashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const tenantDatasets = useAppStore((s) => s.tenantDatasets);
-  const tenantTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const stockBalances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const targets = useAppStore((s) => s.tenantTargets[s.activeTenantId] ?? []);
-  const targetSettings = useAppStore((s) => s.tenantTargetSettings[s.activeTenantId] ?? DEFAULT_TARGET_SETTINGS);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const posSales = useAppStore((s) => s.tenantPosSales[s.activeTenantId] ?? []);
-  const storeReturns = useAppStore((s) => s.tenantReturns[s.activeTenantId] ?? []);
-  const tenantCustomers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const tenantQuotations = useAppStore((s) => s.tenantQuotations[s.activeTenantId] ?? []);
-  const tenantOrders = useAppStore((s) => s.tenantSalesOrders[s.activeTenantId] ?? []);
-  const tenantInvoices = useAppStore((s) => s.tenantInvoices[s.activeTenantId] ?? []);
-  const tenantPayments = useAppStore((s) => s.tenantPayments[s.activeTenantId] ?? []);
-  const tenantDailyClosings = useAppStore((s) => s.tenantDailyClosings[s.activeTenantId] ?? []);
-  const resolvedApprovalIds = useAppStore((s) => s.resolvedApprovalIds[s.activeTenantId] ?? []);
-  const resolveApprovalItem = useAppStore((s) => s.resolveApprovalItem);
   const activeWorkingMode = useAppStore((s) => s.activeWorkingMode);
   const activeStoreId = useAppStore((s) => s.activeStoreId);
   const tenantStores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
+  const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can, canSeeSensitive, hasCapability, scopeOf, directReportIds } = usePermissions();
 
   const [selectedLocationId, setSelectedLocationId] = useState<string>('all');
+  const [backendOverview, setBackendOverview] = useState<BackendDashboardOverview | null>(null);
+  const [tenantTasks, setTenantTasks] = useState<TaskRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [stockBalances, setStockBalances] = useState<StockBalanceRecord[]>([]);
+  const [movements, setMovements] = useState<StockMovementRecord[]>([]);
+  const [targets, setTargets] = useState<SalesTargetRecord[]>([]);
+  const [targetSettings, setTargetSettings] = useState<TenantTargetSettings>(DEFAULT_TARGET_SETTINGS);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [posSales, setPosSales] = useState<PosSaleRecord[]>([]);
+  const [storeReturns, setStoreReturns] = useState<ReturnExchangeRecord[]>([]);
+  const [tenantCustomers, setTenantCustomers] = useState<CustomerRecord[]>([]);
+  const [tenantQuotations, setTenantQuotations] = useState<QuotationRecord[]>([]);
+  const [tenantOrders, setTenantOrders] = useState<SalesOrderRecord[]>([]);
+  const [tenantDispatches, setTenantDispatches] = useState<DispatchRecord[]>([]);
+  const [tenantInvoices, setTenantInvoices] = useState<InvoiceRecord[]>([]);
+  const [tenantPayments, setTenantPayments] = useState<PaymentRecord[]>([]);
+  const [tenantDailyClosings, setTenantDailyClosings] = useState<DailyClosingRecord[]>([]);
+  const [checkedInTodayCount, setCheckedInTodayCount] = useState(0);
+  const [pendingAdjustmentRows, setPendingAdjustmentRows] = useState<ApprovalQueueItem[]>([]);
+  const [resolvedApprovalIds, setResolvedApprovalIds] = useState<string[]>([]);
 
   useEffect(() => {
     setSelectedLocationId('all');
   }, [activeTenantId, user?.id]);
 
-  const data = tenantDatasets[activeTenantId];
+  const loadDashboardData = useCallback(async () => {
+    if (!user || !tenant) return;
+    const branchParam =
+      selectedLocationId !== 'all' ? `?branchId=${encodeURIComponent(selectedLocationId)}` : '';
+    const [
+      dashR,
+      tasksR,
+      whR,
+      balR,
+      movR,
+      tgtR,
+      tgtSetR,
+      empR,
+      posR,
+      retR,
+      custR,
+      qtR,
+      soR,
+      dispR,
+      invR,
+      payR,
+      clsR,
+      attR,
+      adjR,
+    ] = await Promise.allSettled([
+      apiRequest<BackendDashboardOverview>(`/dashboard${branchParam}`),
+      can('tasks', 'view') ? apiRequest<{ items: BackendTaskPayload[] }>('/tasks?pageSize=100') : Promise.resolve({ items: [] }),
+      can('inventory', 'view') || can('warehouses', 'view') ? apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100') : Promise.resolve({ items: [] }),
+      can('inventory', 'view') ? apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100') : Promise.resolve({ items: [] }),
+      can('inventory', 'view') ? apiRequest<{ items: BackendStockMovementPayload[] }>('/inventory/movements?pageSize=100') : Promise.resolve({ items: [] }),
+      can('sales_targets', 'view') ? apiRequest<{ items: BackendTargetPayload[] }>('/targets?pageSize=100') : Promise.resolve({ items: [] }),
+      can('sales_targets', 'view') ? apiRequest<BackendTargetSettingsPayload>('/targets/settings') : Promise.resolve(null),
+      can('employees', 'view') ? apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100') : Promise.resolve({ items: [] }),
+      can('pos_billing', 'view') || can('sales_history', 'view') ? apiRequest<{ items: BackendStoreSalePayload[] }>('/pos/sales?pageSize=100') : Promise.resolve({ items: [] }),
+      can('returns_exchanges', 'view') ? apiRequest<{ items: BackendReturnPayload[] }>('/returns?pageSize=100') : Promise.resolve({ items: [] }),
+      can('customers', 'view') ? apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100') : Promise.resolve({ items: [] }),
+      can('quotations', 'view') ? apiRequest<{ items: BackendQuotationPayload[] }>('/quotations?pageSize=100') : Promise.resolve({ items: [] }),
+      can('sales_orders', 'view') ? apiRequest<{ items: BackendSalesOrderPayload[] }>('/sales-orders?pageSize=100') : Promise.resolve({ items: [] }),
+      can('dispatch', 'view') ? apiRequest<{ items: BackendDispatchPayload[] }>('/dispatches?pageSize=100') : Promise.resolve({ items: [] }),
+      can('invoices', 'view') ? apiRequest<{ items: BackendInvoicePayload[] }>('/invoices?pageSize=100') : Promise.resolve({ items: [] }),
+      can('payments', 'view') ? apiRequest<{ items: BackendPaymentPayload[] }>('/payments?pageSize=100') : Promise.resolve({ items: [] }),
+      can('daily_closing', 'view') ? apiRequest<{ items: BackendDailyClosingPayload[] }>('/closings?pageSize=100') : Promise.resolve({ items: [] }),
+      can('attendance', 'view') ? apiRequest<{ items: Array<{ date?: string; attendanceDate?: string; checkInAt?: string | null }> }>('/attendance?pageSize=100') : Promise.resolve({ items: [] }),
+      can('inventory', 'approve') ? apiRequest<{ items: Array<{ id: string; adjustmentNumber: string; adjustmentReason: string; requestedByUser?: { firstName: string; lastName: string }; createdAt: string }> }>('/inventory/adjustments/pending') : Promise.resolve({ items: [] }),
+    ]);
+
+    if (dashR.status === 'fulfilled') setBackendOverview(dashR.value);
+    if (tasksR.status === 'fulfilled') setTenantTasks((tasksR.value.items ?? []).map(backendTaskToFrontend));
+    if (whR.status === 'fulfilled') setWarehouses((whR.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+    if (balR.status === 'fulfilled') setStockBalances((balR.value.items ?? []).map(backendBalanceToFrontend));
+    if (movR.status === 'fulfilled') setMovements((movR.value.items ?? []).map(backendMovementToFrontend));
+    if (tgtR.status === 'fulfilled') setTargets((tgtR.value.items ?? []).map(backendTargetToFrontend));
+    if (tgtSetR.status === 'fulfilled' && tgtSetR.value) setTargetSettings(backendTargetSettingsToFrontend(tgtSetR.value));
+    if (empR.status === 'fulfilled') setEmployees((empR.value.items ?? []).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
+    if (posR.status === 'fulfilled') setPosSales((posR.value.items ?? []).map(backendStoreSaleToFrontend));
+    if (retR.status === 'fulfilled') setStoreReturns((retR.value.items ?? []).map(backendReturnToFrontend));
+    if (custR.status === 'fulfilled') setTenantCustomers((custR.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));
+    if (qtR.status === 'fulfilled') setTenantQuotations((qtR.value.items ?? []).map(backendQuotationToFrontend));
+    if (soR.status === 'fulfilled') setTenantOrders((soR.value.items ?? []).map(backendSalesOrderToFrontend));
+    if (dispR.status === 'fulfilled') setTenantDispatches((dispR.value.items ?? []).map(backendDispatchToFrontend));
+    if (invR.status === 'fulfilled') setTenantInvoices((invR.value.items ?? []).map(backendInvoiceToFrontend));
+    if (payR.status === 'fulfilled') setTenantPayments((payR.value.items ?? []).map(backendPaymentToFrontend));
+    if (clsR.status === 'fulfilled') setTenantDailyClosings((clsR.value.items ?? []).map(backendClosingToFrontend));
+    if (attR.status === 'fulfilled') {
+      const todayIso = getTenantTodayDate(tenant.timezone);
+      const checked = (attR.value.items ?? []).filter(
+        (a) => (a.date || a.attendanceDate || '').slice(0, 10) === todayIso && Boolean(a.checkInAt)
+      ).length;
+      setCheckedInTodayCount(checked);
+    }
+    if (adjR.status === 'fulfilled') {
+      setPendingAdjustmentRows(
+        (adjR.value.items ?? []).map((a) => ({
+          id: `adj:${a.id}`,
+          type: 'Stock Adjustment' as const,
+          module: 'inventory' as const,
+          reference: a.adjustmentNumber,
+          subject: a.adjustmentReason,
+          requestedBy: a.requestedByUser
+            ? `${a.requestedByUser.firstName} ${a.requestedByUser.lastName}`.trim()
+            : 'Inventory Team',
+          submittedAt: String(a.createdAt).slice(0, 10),
+          priority: 'medium' as const,
+        }))
+      );
+    }
+  }, [user, tenant, selectedLocationId, can]);
+
+  useEffect(() => {
+    void loadDashboardData();
+  }, [loadDashboardData]);
+
+  const resolveApprovalItem = useCallback(
+    async (id: string, decision: 'approved' | 'rejected', reference: string) => {
+      try {
+        const [kind, entityId] = id.split(':');
+        if (kind === 'qt') {
+          await apiRequest(`/quotations/${entityId}/review`, {
+            method: 'POST',
+            body: { decision: decision === 'approved' ? 'SENT' : 'REJECTED' },
+          });
+        } else if (kind === 'so') {
+          await apiRequest(`/sales-orders/${entityId}/review`, {
+            method: 'POST',
+            body: { decision: decision === 'approved' ? 'APPROVED' : 'REJECTED' },
+          });
+        } else if (kind === 'adj') {
+          await apiRequest(`/inventory/adjustments/${entityId}/review`, {
+            method: 'POST',
+            body: { decision: decision === 'approved' ? 'APPROVE' : 'REJECT' },
+          });
+        }
+        setResolvedApprovalIds((prev) => [...prev, id]);
+        addToast({
+          title: `${reference} ${decision === 'approved' ? 'approved' : 'declined'}`,
+          tone: decision === 'approved' ? 'success' : 'info',
+        });
+        await loadDashboardData();
+      } catch (err) {
+        addToast({
+          title: 'Approval action failed',
+          description: err instanceof Error ? err.message : 'Unable to review request',
+          tone: 'error',
+        });
+      }
+    },
+    [addToast, loadDashboardData]
+  );
+
+  const data: TenantDashboardData = useMemo(() => {
+    const todayIso = getTenantTodayDate(tenant?.timezone);
+    const totalInvoiced = tenantInvoices.reduce((s, inv) => s + inv.grandTotal, 0);
+    const totalCollected = tenantPayments.reduce((s, p) => s + p.amount, 0);
+    const openReceivables = tenantInvoices.reduce((s, inv) => s + inv.outstandingAmount, 0);
+    const overdueCount = tenantInvoices.filter((inv) => inv.status === 'Overdue').length;
+    const activeOrdersCount = tenantOrders.filter(
+      (o) => o.status !== 'Cancelled' && o.status !== 'Draft'
+    ).length;
+    const pendingApprovalOrdersCount = tenantOrders.filter(
+      (o) => o.status === 'Pending Approval'
+    ).length;
+    const pendingDispatchCount = tenantOrders.filter(
+      (o) => o.status === 'Confirmed' || o.status === 'Processing' || o.status === 'Ready for Dispatch'
+    ).length;
+    const lowStockList = stockBalances
+      .filter((b) => computeAvailableStock(b) < b.reorderLevel)
+      .slice(0, 6)
+      .map((b) => ({
+        sku: b.sku,
+        productName: b.productName,
+        category: '',
+        warehouse: b.warehouseName,
+        available: computeAvailableStock(b),
+        reorderLevel: b.reorderLevel,
+        status: (computeAvailableStock(b) <= Math.floor(b.reorderLevel * 0.4)
+          ? 'Critical'
+          : 'Low') as 'Low' | 'Critical',
+      }));
+
+    const approvalQueue: ApprovalQueueItem[] = [
+      ...tenantQuotations
+        .filter((q) => q.status === 'Draft' && q.approvalStatus === 'Pending')
+        .map((q) => ({
+          id: `qt:${q.id}`,
+          type: 'Quotation' as const,
+          module: 'quotations' as const,
+          reference: q.quoteNumber,
+          subject: `${q.customerName} — Discount approval`,
+          amount: q.grandTotal,
+          requestedBy: q.ownerName,
+          submittedAt: q.createdAt,
+          priority: 'high' as const,
+        })),
+      ...tenantOrders
+        .filter((o) => o.status === 'Pending Approval')
+        .map((o) => ({
+          id: `so:${o.id}`,
+          type: 'Sales Order' as const,
+          module: 'sales_orders' as const,
+          reference: o.orderNumber,
+          subject: `${o.customerName} — Sales order approval`,
+          amount: o.grandTotal,
+          requestedBy: o.ownerName,
+          submittedAt: o.createdAt,
+          priority: 'high' as const,
+        })),
+      ...pendingAdjustmentRows,
+    ];
+
+    const recentActivities: ActivityFeedItem[] = (backendOverview?.sections.recentAuditLogs ?? []).map(
+      (a) => ({
+        id: a.id,
+        module: (a.module as ActivityFeedItem['module']) || 'dashboard',
+        title: a.action,
+        detail: `${a.entityType}${a.entityId ? ` (${a.entityId})` : ''}`,
+        actor: a.user ? `${a.user.firstName} ${a.user.lastName}`.trim() : 'System',
+        status: 'info' as const,
+        timestamp: String(a.createdAt).slice(0, 16).replace('T', ' '),
+      })
+    );
+
+    const salesTrendMap = new Map<string, { revenue: number; collections: number; orders: number; quotations: number }>();
+    for (const inv of tenantInvoices) {
+      const m = inv.issueDate.slice(0, 7);
+      const prev = salesTrendMap.get(m) ?? { revenue: 0, collections: 0, orders: 0, quotations: 0 };
+      salesTrendMap.set(m, { ...prev, revenue: prev.revenue + inv.grandTotal });
+    }
+    for (const pay of tenantPayments) {
+      const m = pay.date.slice(0, 7);
+      const prev = salesTrendMap.get(m) ?? { revenue: 0, collections: 0, orders: 0, quotations: 0 };
+      salesTrendMap.set(m, { ...prev, collections: prev.collections + pay.amount });
+    }
+    const salesTrend =
+      salesTrendMap.size > 0
+        ? Array.from(salesTrendMap.entries())
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([period, v]) => ({ period, ...v }))
+        : [{ period: todayIso.slice(0, 7), revenue: totalInvoiced, collections: totalCollected, orders: activeOrdersCount, quotations: tenantQuotations.length }];
+
+    const inboundUnits = movements
+      .filter((m) => m.quantityDelta > 0)
+      .reduce((s, m) => s + m.quantityDelta, 0);
+    const outboundUnits = movements
+      .filter((m) => m.quantityDelta < 0)
+      .reduce((s, m) => s + Math.abs(m.quantityDelta), 0);
+
+    const todayPos = posSales.filter((ps) => ps.date === todayIso);
+    const quoteWinPct =
+      tenantQuotations.length > 0
+        ? `${Math.round(
+            (tenantQuotations.filter((q) => q.status === 'Accepted').length /
+              tenantQuotations.length) *
+              100
+          )}%`
+        : '0%';
+
+    return {
+      kpis: {
+        monthlyRevenue:
+          totalInvoiced > 0
+            ? totalInvoiced
+            : tenantOrders
+                .filter((o) => o.status !== 'Cancelled' && o.status !== 'Draft')
+                .reduce((s, o) => s + o.grandTotal, 0),
+        revenueDelta: 'Live',
+        activeOrders: backendOverview?.sections.salesAndBilling?.salesOrdersCount ?? activeOrdersCount,
+        ordersPendingApproval: pendingApprovalOrdersCount,
+        receivablesOutstanding: Number(
+          backendOverview?.sections.salesAndBilling?.receivablesOutstanding ?? openReceivables
+        ),
+        overdueInvoicesCount: overdueCount,
+        activeCustomers: tenantCustomers.filter((c) => c.status === 'Active').length,
+        newCustomersThisMonth: tenantCustomers.filter((c) =>
+          (c.createdAt || '').startsWith(todayIso.slice(0, 7))
+        ).length,
+        stockUnitsOnHand: stockBalances.reduce((s, b) => s + b.onHand, 0),
+        stockValuation: stockBalances.reduce((s, b) => s + b.onHand * b.costPrice, 0),
+        lowStockSkus: lowStockList.length,
+        pendingDispatches: pendingDispatchCount || tenantDispatches.filter((d) => d.deliveryStatus !== 'Delivered').length,
+        openQuotations:
+          backendOverview?.sections.salesAndBilling?.quotationsCount ??
+          tenantQuotations.filter((q) => q.status === 'Draft' || q.status === 'Sent').length,
+        quotationConversionRate: quoteWinPct,
+        pendingTasksCount: tenantTasks.filter((t) => t.status !== 'Completed').length,
+        overdueTasksCount: tenantTasks.filter((t) => t.status === 'Overdue').length,
+        myTargetAmount: 0,
+        myAchievedAmount: 0,
+        directReportsTargetAmount: 0,
+        directReportsAchievedAmount: 0,
+        posTodaySales: Number(
+          backendOverview?.sections.salesAndBilling?.todayPosSalesTotal ??
+            todayPos.reduce((s, p) => s + p.grandTotal, 0)
+        ),
+        posTransactionsToday:
+          backendOverview?.sections.salesAndBilling?.todayPosTransactionsCount ?? todayPos.length,
+        checkedInToday: checkedInTodayCount,
+        activeEmployees:
+          backendOverview?.sections.organization?.activeEmployeesCount ??
+          employees.filter((e) => e.status === 'active').length,
+      },
+      salesTrend,
+      stockTrend: [{ period: todayIso.slice(0, 7), inbound: inboundUnits, outbound: outboundUnits, adjustments: 0 }],
+      recentActivities,
+      approvalQueue,
+      tasksPreview: [],
+      lowStockItems: lowStockList,
+      notifications: [],
+      topPerformers: [],
+      storeTransactions: posSales.slice(0, 5).map((ps) => ({
+        invoiceNo: ps.billNumber,
+        customer: ps.customerName,
+        cashier: ps.cashierName,
+        itemsCount: ps.lines.reduce((a, l) => a + l.quantity, 0),
+        method: (ps.paymentMethod === 'Store Credit' ? 'Cash' : ps.paymentMethod) as
+          | 'Card'
+          | 'UPI'
+          | 'Cash'
+          | 'Bank Transfer',
+        time: ps.timestamp,
+        amount: ps.grandTotal,
+        status: (ps.status === 'Completed' ? 'Paid' : 'Partially Paid') as 'Paid' | 'Partially Paid',
+      })),
+    };
+  }, [
+    tenant?.timezone,
+    backendOverview,
+    tenantInvoices,
+    tenantPayments,
+    tenantOrders,
+    tenantQuotations,
+    tenantDispatches,
+    tenantCustomers,
+    tenantTasks,
+    stockBalances,
+    movements,
+    posSales,
+    employees,
+    checkedInTodayCount,
+    pendingAdjustmentRows,
+  ]);
   const dashScope = scopeOf('dashboard');
 
   const accessibleBranches = useMemo(() => {

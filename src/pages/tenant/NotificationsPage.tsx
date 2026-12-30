@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, ChevronRight, Lock } from 'lucide-react';
+import { Bell, CheckCheck, ChevronRight, Lock } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
+import { apiRequest } from '@/services/apiClient';
+import type { NotificationItem } from '@/types/erp';
 import {
   Button,
   Card,
@@ -13,14 +15,91 @@ import {
 } from '@/components/ui/primitives';
 import { cn } from '@/components/branding/Logos';
 
+interface BackendNotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  category: 'TASK' | 'APPROVAL' | 'INVENTORY' | 'SYSTEM' | 'SALES';
+  targetRoute?: string | null;
+  requiredModule?: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+function mapCategory(
+  cat: BackendNotificationItem['category']
+): NotificationItem['category'] {
+  const lower = cat.toLowerCase();
+  if (lower === 'task') return 'task';
+  if (lower === 'approval') return 'approval';
+  if (lower === 'inventory') return 'inventory';
+  return 'system';
+}
+
 export const NotificationsPage: React.FC = () => {
   const navigate = useNavigate();
-  const notifications = useAppStore((s) => s.tenantNotifications[s.activeTenantId] ?? []);
-  const markRead = useAppStore((s) => s.markNotificationRead);
-  const toggleNotificationRead = useAppStore((s) => s.toggleNotificationRead);
+  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can } = usePermissions();
+  const canViewNotifications = can('notifications', 'view');
 
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [filter, setFilter] = useState<'all' | 'unread' | 'task' | 'approval' | 'inventory' | 'system'>('all');
+
+  const loadNotifications = useCallback(async () => {
+    if (!canViewNotifications) return;
+    try {
+      const res = await apiRequest<{ items: BackendNotificationItem[] }>(
+        '/notifications?pageSize=100'
+      );
+      setNotifications(
+        (res.items ?? []).map((n) => ({
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          category: mapCategory(n.category),
+          targetRoute: n.targetRoute || '/dashboard',
+          requiredModule: (n.requiredModule as NotificationItem['requiredModule']) || undefined,
+          read: n.isRead,
+          timestamp: n.createdAt ? String(n.createdAt).slice(0, 16).replace('T', ' ') : '',
+        }))
+      );
+    } catch (err) {
+      addToast({
+        title: 'Failed to load notifications',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewNotifications, addToast]);
+
+  useEffect(() => {
+    void loadNotifications();
+  }, [loadNotifications]);
+
+  const markRead = async (notificationId: string) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === notificationId ? { ...n, read: true } : n))
+    );
+    try {
+      await apiRequest(`/notifications/${notificationId}/read`, { method: 'PATCH' });
+    } catch {
+      // Optimistic read already applied
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await apiRequest('/notifications/read-all', { method: 'POST' });
+      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+      addToast({ title: 'All notifications marked read', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Action failed',
+        description: err instanceof Error ? err.message : 'Unable to mark notifications read',
+        tone: 'error',
+      });
+    }
+  };
 
   const authorized = useMemo(
     () => notifications.filter((n) => !n.requiredModule || can(n.requiredModule, 'view')),
@@ -52,6 +131,13 @@ export const NotificationsPage: React.FC = () => {
         description={`Real-time task, approval, meeting, and threshold alerts inside ${tenant.name}.`}
         badge={<StatusPill tone="accent">{authorized.filter((n) => !n.read).length} Unread</StatusPill>}
         onNavigate={(to) => navigate(to)}
+        actions={
+          authorized.some((n) => !n.read) && (
+            <Button size="sm" variant="outline" onClick={() => void handleMarkAllRead()}>
+              <CheckCheck className="w-3.5 h-3.5" /> Mark all read
+            </Button>
+          )
+        }
       />
 
       <div className="space-y-4">
@@ -107,18 +193,20 @@ export const NotificationsPage: React.FC = () => {
                     <p className="text-[13px] text-slate-600 mt-1">{n.timestamp}</p>
                   </button>
                   <div className="flex items-center gap-1 shrink-0">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => toggleNotificationRead(n.id)}
-                    >
-                      {n.read ? 'Mark unread' : 'Read'}
-                    </Button>
+                    {!n.read && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void markRead(n.id)}
+                      >
+                        Mark read
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="sm"
                       onClick={() => {
-                        markRead(n.id);
+                        void markRead(n.id);
                         navigate(n.targetRoute);
                       }}
                     >

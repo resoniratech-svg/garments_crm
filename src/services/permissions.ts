@@ -52,6 +52,16 @@ export function canAccessModule(
     return true;
   }
 
+  // Modules marked superAdminReserved (Company Settings, Subscription, Admin Management)
+  // are strictly restricted to Company Super Admin.
+  if (
+    module === 'company_settings' ||
+    module === 'subscription' ||
+    module === 'admin_management'
+  ) {
+    return false;
+  }
+
   // Platform Super Admin has full access to platform modules
   if (user.roleCategory === 'platform_super_admin' && isPlatformModule) {
     return true;

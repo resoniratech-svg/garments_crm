@@ -1,4 +1,6 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { apiRequest } from '@/services/apiClient';
+import type { NotificationItem } from '@/types/erp';
 import { useNavigate } from 'react-router-dom';
 import {
   Bell,
@@ -81,15 +83,68 @@ export const NotificationsDrawer: React.FC<NotificationsPopoverProps> = ({ ancho
   const open = useAppStore((s) => s.notificationsDrawerOpen);
   const setOpen = useAppStore((s) => s.setNotificationsDrawerOpen);
   const environment = useAppStore((s) => s.environment);
-  const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const tenantNotifications = useAppStore((s) => s.tenantNotifications);
-  const markRead = useAppStore((s) => s.markNotificationRead);
-  const markAllRead = useAppStore((s) => s.markAllNotificationsRead);
   const { can } = usePermissions();
   const navigate = useNavigate();
 
+  const [liveNotifications, setLiveNotifications] = useState<NotificationItem[]>([]);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [shiftX, setShiftX] = useState(0);
+
+  const loadNotifications = useCallback(async () => {
+    if (environment !== 'tenant' || !can('notifications', 'view')) return;
+    try {
+      const res = await apiRequest<{
+        items: Array<{
+          id: string;
+          title: string;
+          message: string;
+          category: string;
+          targetRoute?: string | null;
+          requiredModule?: string | null;
+          isRead: boolean;
+          createdAt: string;
+        }>;
+      }>('/notifications?pageSize=25');
+      setLiveNotifications(
+        (res.items ?? []).map((n) => ({
+          id: n.id,
+          title: n.title,
+          message: n.message,
+          category: (n.category.toLowerCase() === 'sales' ? 'system' : n.category.toLowerCase()) as NotificationItem['category'],
+          targetRoute: n.targetRoute || '/dashboard',
+          requiredModule: (n.requiredModule as NotificationItem['requiredModule']) || undefined,
+          read: n.isRead,
+          timestamp: n.createdAt ? String(n.createdAt).slice(0, 16).replace('T', ' ') : '',
+        }))
+      );
+    } catch {
+      // Non-blocking
+    }
+  }, [environment, can]);
+
+  useEffect(() => {
+    if (open) {
+      void loadNotifications();
+    }
+  }, [open, loadNotifications]);
+
+  const markRead = async (id: string) => {
+    setLiveNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+    try {
+      await apiRequest(`/notifications/${id}/read`, { method: 'PATCH' });
+    } catch {
+      // ignore
+    }
+  };
+
+  const markAllRead = async () => {
+    setLiveNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    try {
+      await apiRequest('/notifications/read-all', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+  };
 
   useTopEscape(open, () => setOpen(false));
 
@@ -133,7 +188,7 @@ export const NotificationsDrawer: React.FC<NotificationsPopoverProps> = ({ ancho
           category: a.category.toLowerCase(),
           targetRoute: '/platform/audit-log',
         }))
-      : tenantNotifications[activeTenantId].filter(
+      : liveNotifications.filter(
           (n) => !n.requiredModule || can(n.requiredModule, 'view')
         );
 

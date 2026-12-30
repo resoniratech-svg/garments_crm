@@ -1,10 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Check, CheckCircle2, FileCheck2, Lock, ShoppingBag, Wallet } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { getTenantTodayDate } from '@/utils/date';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendDailyClosingPayload,
+  backendClosingToFrontend,
+  BackendDailySummaryPayload,
+} from '@/services/storeOpsMapper';
+import { BackendStorePayload, backendStoreToOrgStore } from '@/services/rbacMapper';
+import { DailyClosingRecord, OrgStore } from '@/types/erp';
 import {
   Button,
   Card,
@@ -20,28 +28,69 @@ import {
 
 export const DailyClosingPage: React.FC = () => {
   const navigate = useNavigate();
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const posSales = useAppStore((s) => s.tenantPosSales[s.activeTenantId] ?? []);
-  const returns = useAppStore((s) => s.tenantReturns[s.activeTenantId] ?? []);
-  const closings = useAppStore((s) => s.tenantDailyClosings[s.activeTenantId] ?? []);
-  const submitDailyClosing = useAppStore((s) => s.submitDailyClosing);
-  const approveDailyClosing = useAppStore((s) => s.approveDailyClosing);
-
+  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can, hasCapability } = usePermissions();
-  const tenantToday = getTenantTodayDate(tenant?.timezone);
+  const canViewClosings = can('daily_closing', 'view');
 
-  const [storeId, setStoreId] = useState(stores[0]?.id ?? '');
+  const todayDate = getTenantTodayDate(tenant?.timezone);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [closings, setClosings] = useState<DailyClosingRecord[]>([]);
+  const [summary, setSummary] = useState<BackendDailySummaryPayload | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const [storeId, setStoreId] = useState('');
   const [openingFloat, setOpeningFloat] = useState<number>(5000);
   const [countedCashInput, setCountedCashInput] = useState<string>('');
   const [notes, setNotes] = useState('');
 
-  const todaySales = useMemo(
-    () =>
-      posSales.filter(
-        (s) => s.storeId === (storeId || stores[0]?.id) && s.date === tenantToday
-      ),
-    [posSales, storeId, stores, tenantToday]
+  const loadStoresAndClosings = useCallback(async () => {
+    if (!canViewClosings) return;
+    try {
+      const [sRes, cRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+        apiRequest<{ items: BackendDailyClosingPayload[] }>('/closings?pageSize=100'),
+      ]);
+      if (sRes.status === 'fulfilled') {
+        const list = (sRes.value.items ?? []).map(backendStoreToOrgStore);
+        setStores(list);
+        setStoreId((prev) => prev || list[0]?.id || '');
+      }
+      if (cRes.status === 'fulfilled') {
+        setClosings((cRes.value.items ?? []).map(backendClosingToFrontend));
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load daily closings',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewClosings, addToast]);
+
+  const loadSummary = useCallback(
+    async (activeStoreId: string) => {
+      if (!canViewClosings || !activeStoreId) return;
+      try {
+        const s = await apiRequest<BackendDailySummaryPayload>(
+          `/closings/summary?storeId=${encodeURIComponent(activeStoreId)}&date=${encodeURIComponent(todayDate)}`
+        );
+        setSummary(s);
+      } catch {
+        // Ignore transient store summary errors
+      }
+    },
+    [canViewClosings, todayDate]
   );
+
+  useEffect(() => {
+    void loadStoresAndClosings();
+  }, [loadStoresAndClosings]);
+
+  useEffect(() => {
+    if (storeId) {
+      void loadSummary(storeId);
+    }
+  }, [storeId, loadSummary]);
 
   if (!tenant) return null;
 
@@ -58,30 +107,62 @@ export const DailyClosingPage: React.FC = () => {
   const canApprove = can('daily_closing', 'approve') || hasCapability('approveTransactions');
 
   const fmt = (n: number) => formatTenantCurrency(tenant, n);
-  const cashTotal = todaySales.filter((s) => s.paymentMethod === 'Cash').reduce((a, b) => a + b.grandTotal, 0);
-  const cardTotal = todaySales.filter((s) => s.paymentMethod === 'Card').reduce((a, b) => a + b.grandTotal, 0);
-  const upiTotal = todaySales.filter((s) => s.paymentMethod === 'UPI').reduce((a, b) => a + b.grandTotal, 0);
-  const otherTotal = todaySales
-    .filter((s) => s.paymentMethod !== 'Cash' && s.paymentMethod !== 'Card' && s.paymentMethod !== 'UPI')
-    .reduce((a, b) => a + b.grandTotal, 0);
-  const grossSales = cashTotal + cardTotal + upiTotal + otherTotal;
-  const refundsTotal = returns
-    .filter((r) => r.status === 'Approved & Settled' && r.resolution === 'Refund')
-    .reduce((a, r) => a + r.refundAmount, 0);
+  const transactionsCount = summary?.transactionsCount ?? 0;
+  const cashTotal = summary?.cashTotal ?? 0;
+  const cardTotal = summary?.cardTotal ?? 0;
+  const upiTotal = summary?.upiTotal ?? 0;
+  const otherTotal = summary?.otherTotal ?? 0;
+  const grossSales = summary?.grossSales ?? 0;
+  const refundsTotal = summary?.totalRefunds ?? 0;
 
   const expectedCash = openingFloat + cashTotal - refundsTotal;
   const countedCash = countedCashInput === '' ? expectedCash : Number(countedCashInput);
   const variance = countedCash - expectedCash;
 
-  const handleCloseShift = (e: React.FormEvent) => {
+  const handleCloseShift = async (e: React.FormEvent) => {
     e.preventDefault();
-    submitDailyClosing({
-      storeId: storeId || stores[0]?.id || '',
-      openingFloat: Number(openingFloat),
-      countedCash,
-      notes,
-    });
-    setNotes('');
+    const activeStoreId = storeId || stores[0]?.id || '';
+    if (!activeStoreId) return;
+    setSubmitting(true);
+    try {
+      await apiRequest<BackendDailyClosingPayload>('/closings', {
+        method: 'POST',
+        body: {
+          storeId: activeStoreId,
+          businessDate: todayDate,
+          openingCash: Number(openingFloat),
+          actualClosingCash: countedCash,
+          remarks: notes.trim() || undefined,
+        },
+      });
+      addToast({ title: 'Daily shift closing submitted', tone: 'success' });
+      setNotes('');
+      await Promise.all([loadStoresAndClosings(), loadSummary(activeStoreId)]);
+    } catch (err) {
+      addToast({
+        title: 'Shift closing failed',
+        description: err instanceof Error ? err.message : 'Unable to submit shift closing',
+        tone: 'error',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleApproveClosing = async (closingId: string) => {
+    try {
+      await apiRequest<BackendDailyClosingPayload>(`/closings/${closingId}/approve`, {
+        method: 'POST',
+      });
+      addToast({ title: 'Daily shift closing approved', tone: 'success' });
+      await loadStoresAndClosings();
+    } catch (err) {
+      addToast({
+        title: 'Approval failed',
+        description: err instanceof Error ? err.message : 'Unable to approve closing',
+        tone: 'error',
+      });
+    }
   };
 
   return (
@@ -105,7 +186,7 @@ export const DailyClosingPage: React.FC = () => {
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard label="Today's Counter Sales" value={fmt(grossSales)} subtitle={`${todaySales.length} receipts`} icon={<ShoppingBag className="w-4 h-4" />} />
+        <StatCard label="Today's Counter Sales" value={fmt(grossSales)} subtitle={`${transactionsCount} receipts`} icon={<ShoppingBag className="w-4 h-4" />} />
         <StatCard label="Cash Sales" value={fmt(cashTotal)} subtitle={`Expected drawer: ${fmt(expectedCash)}`} icon={<Wallet className="w-4 h-4" />} />
         <StatCard label="Card & Digital (UPI)" value={fmt(cardTotal + upiTotal + otherTotal)} deltaTone="positive" icon={<FileCheck2 className="w-4 h-4" />} />
         <StatCard label="Cash Refunds Today" value={fmt(refundsTotal)} deltaTone={refundsTotal > 0 ? 'warning' : 'neutral'} icon={<Wallet className="w-4 h-4" />} />
@@ -117,7 +198,7 @@ export const DailyClosingPage: React.FC = () => {
             <CardHeader>
               <div>
                 <CardTitle>Reconcile & Submit Shift Closing</CardTitle>
-                <CardDescription>Verify drawer cash against live POS totals for 2026-12-10</CardDescription>
+                <CardDescription>Verify drawer cash against live POS totals for {todayDate}</CardDescription>
               </div>
             </CardHeader>
             <CardContent>
@@ -167,8 +248,8 @@ export const DailyClosingPage: React.FC = () => {
                   />
                 </div>
 
-                <Button type="submit" className="w-full">
-                  <CheckCircle2 className="w-4 h-4" /> Submit Daily Closing
+                <Button type="submit" className="w-full" disabled={submitting}>
+                  <CheckCircle2 className="w-4 h-4" /> {submitting ? 'Submitting...' : 'Submit Daily Closing'}
                 </Button>
               </form>
             </CardContent>
@@ -221,7 +302,7 @@ export const DailyClosingPage: React.FC = () => {
                             <Button
                               size="sm"
                               variant="secondary"
-                              onClick={() => approveDailyClosing(c.id)}
+                              onClick={() => void handleApproveClosing(c.id)}
                             >
                               <Check className="w-3.5 h-3.5" /> Approve
                             </Button>

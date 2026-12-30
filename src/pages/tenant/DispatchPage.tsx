@@ -1,9 +1,21 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, Lock, Package, Printer, Search, Truck } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { DispatchRecord, SalesOrderRecord, TransportDetails } from '@/types/erp';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendDispatchPayload,
+  backendDispatchToFrontend,
+  BackendSalesOrderPayload,
+  backendSalesOrderToFrontend,
+} from '@/services/salesBillingMapper';
+import {
+  BackendWarehousePayload,
+  backendWarehouseToOrgWarehouse,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
+import { DispatchRecord, OrgWarehouse, SalesOrderRecord, TransportDetails } from '@/types/erp';
 import {
   DEFAULT_TRANSPORT_DETAILS,
   TransportDetailsFields,
@@ -25,11 +37,14 @@ import {
 
 export const DispatchPage: React.FC = () => {
   const navigate = useNavigate();
-  const orders = useAppStore((s) => s.tenantSalesOrders[s.activeTenantId] ?? []);
-  const dispatches = useAppStore((s) => s.tenantDispatches[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
-  const dispatchSalesOrder = useAppStore((s) => s.dispatchSalesOrder);
+  const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, scopeOf } = usePermissions();
+  const canViewDispatch = can('dispatch', 'view');
+
+  const [orders, setOrders] = useState<SalesOrderRecord[]>([]);
+  const [dispatches, setDispatches] = useState<DispatchRecord[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [submitting, setSubmitting] = useState(false);
 
   const [search, setSearch] = useState('');
   const [warehouseFilter, setWarehouseFilter] = useState('all');
@@ -40,6 +55,36 @@ export const DispatchPage: React.FC = () => {
     DEFAULT_TRANSPORT_DETAILS
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    if (!canViewDispatch) return;
+    try {
+      const [oRes, dRes, wRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendSalesOrderPayload[] }>('/sales-orders?pageSize=100'),
+        apiRequest<{ items: BackendDispatchPayload[] }>('/dispatches?pageSize=100'),
+        apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100'),
+      ]);
+      if (oRes.status === 'fulfilled') {
+        setOrders((oRes.value.items ?? []).map(backendSalesOrderToFrontend));
+      }
+      if (dRes.status === 'fulfilled') {
+        setDispatches((dRes.value.items ?? []).map(backendDispatchToFrontend));
+      }
+      if (wRes.status === 'fulfilled') {
+        setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load dispatch queue',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewDispatch, addToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const dispatchScope = scopeOf('dispatch') ?? scopeOf('sales_orders') ?? 'company';
   const isCompanyScoped =
@@ -121,22 +166,73 @@ export const DispatchPage: React.FC = () => {
     setPickingOrder(order);
   };
 
-  const handleDispatchSubmit = (e: React.FormEvent) => {
+  const handleDispatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pickingOrder) return;
     setErrorMsg(null);
-    const res = dispatchSalesOrder({
-      orderId: pickingOrder.id,
-      dispatchQtys: pickQtys,
-      carrier: orderTransport.carrierName || 'Express Logistics',
-      deliveryReference: orderTransport.trackingOrVehicleRef || '',
-      transport: orderTransport,
-    });
-    if (!res.ok) {
-      setErrorMsg(res.error ?? 'Dispatch failed.');
+    const items = pickingOrder.lines
+      .map((l) => ({
+        productVariantId: l.variantId,
+        quantity: Number(pickQtys[l.variantId] ?? 0),
+      }))
+      .filter((item) => item.quantity > 0 && Boolean(item.productVariantId));
+
+    if (items.length === 0) {
+      setErrorMsg('Enter a dispatch quantity greater than zero for at least one line.');
       return;
     }
-    setPickingOrder(null);
+
+    const rawPhone = (orderTransport.driverContact || orderTransport.driverPhone || '').trim();
+    const normalizedPhone = rawPhone ? to10DigitPhone(rawPhone) : undefined;
+    if (rawPhone && (!normalizedPhone || !/^\d{10}$/.test(normalizedPhone))) {
+      setErrorMsg('Driver phone must be a valid 10-digit number.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await apiRequest<BackendDispatchPayload>('/dispatches', {
+        method: 'POST',
+        body: {
+          salesOrderId: pickingOrder.id,
+          dispatchMode: orderTransport.dispatchMode,
+          customDispatchMode:
+            orderTransport.dispatchMode === 'Other'
+              ? orderTransport.customDispatchMode?.trim() || undefined
+              : undefined,
+          carrier: orderTransport.carrierName?.trim() || 'Express Logistics',
+          trackingReference: orderTransport.trackingOrVehicleRef?.trim() || undefined,
+          driverName: orderTransport.driverName?.trim() || undefined,
+          driverPhone: normalizedPhone,
+          remarks: orderTransport.dispatchNotes?.trim() || undefined,
+          items,
+        },
+      });
+      addToast({ title: `Dispatch posted for ${pickingOrder.orderNumber}`, tone: 'success' });
+      setPickingOrder(null);
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Dispatch failed.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleMarkDelivered = async (d: DispatchRecord) => {
+    try {
+      await apiRequest(`/dispatches/${d.id}/deliver`, {
+        method: 'POST',
+        body: { podRemarks: 'Confirmed delivery in Dispatch Queue' },
+      });
+      addToast({ title: `${d.dispatchNumber} marked delivered`, tone: 'success' });
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Delivery confirmation failed',
+        description: err instanceof Error ? err.message : 'Unable to mark delivered',
+        tone: 'error',
+      });
+    }
   };
 
   const printDeliveryNote = (d: DispatchRecord) => {
@@ -425,17 +521,31 @@ export const DispatchPage: React.FC = () => {
                         <StatusPill tone={d.isPartial ? 'warning' : 'success'} hideIcon>
                           {d.isPartial ? 'Partial Dispatch' : 'Full Dispatch'}
                         </StatusPill>
+                        {d.deliveryStatus === 'Delivered' && (
+                          <StatusPill tone="success" hideIcon>Delivered</StatusPill>
+                        )}
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        title="Print Delivery Note / Packing Slip"
-                        onClick={() => printDeliveryNote(d)}
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                      </Button>
+                      <div className="inline-flex items-center gap-1.5">
+                        {canDispatchEdit && d.deliveryStatus !== 'Delivered' && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void handleMarkDelivered(d)}
+                          >
+                            Mark Delivered
+                          </Button>
+                        )}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          title="Print Delivery Note / Packing Slip"
+                          onClick={() => printDeliveryNote(d)}
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -495,7 +605,9 @@ export const DispatchPage: React.FC = () => {
 
             <ModalActions>
               <ModalCancelButton />
-              <Button type="submit">Confirm Dispatch</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Dispatching...' : 'Confirm Dispatch'}
+              </Button>
             </ModalActions>
           </form>
         )}

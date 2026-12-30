@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CreditCard,
@@ -22,7 +22,32 @@ import { formatTenantCurrency } from '@/data/tenants';
 import { printPosReceiptHtml } from '@/utils/posPrint';
 import { computeDocumentTotals } from '@/data/salesBillingData';
 import { computeAvailableStock } from '@/data/inventoryData';
-import { CommercialLineItem, PosPaymentAllocation, PosPaymentMethod, PosSaleRecord } from '@/types/erp';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendStoreSalePayload,
+  backendStoreSaleToFrontend,
+  frontendPosPaymentMethodToBackend,
+} from '@/services/storeOpsMapper';
+import { BackendCustomerPayload, backendCustomerToFrontend } from '@/services/crmMapper';
+import {
+  BackendCategoryPayload,
+  backendCategoryToFrontend,
+  BackendProductPayload,
+  backendProductToFrontend,
+  BackendStockBalancePayload,
+  backendBalanceToFrontend,
+} from '@/services/catalogInventoryMapper';
+import { BackendStorePayload, backendStoreToOrgStore, to10DigitPhone } from '@/services/rbacMapper';
+import {
+  CommercialLineItem,
+  CustomerRecord,
+  OrgStore,
+  PosPaymentMethod,
+  PosSaleRecord,
+  ProductCategory,
+  ProductRecord,
+  StockBalanceRecord,
+} from '@/types/erp';
 import {
   Button,
   Card,
@@ -36,19 +61,21 @@ import { cn } from '@/components/branding/Logos';
 
 export const PosBillingPage: React.FC = () => {
   const navigate = useNavigate();
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const categories = useAppStore((s) => s.tenantCategories[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const storeCredits = useAppStore((s) => s.tenantStoreCredits[s.activeTenantId] ?? {});
-  const completePosSale = useAppStore((s) => s.completePosSale);
+  const addToast = useAppStore((s) => s.addToast);
   const activeStoreId = useAppStore((s) => s.activeStoreId);
   const setActiveStore = useAppStore((s) => s.setActiveStore);
-  const addToast = useAppStore((s) => s.addToast);
-
   const { user, tenant, can } = usePermissions();
+  const canViewPos = can('pos_billing', 'view');
 
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [categories, setCategories] = useState<ProductCategory[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [balances, setBalances] = useState<StockBalanceRecord[]>([]);
+  const [storeCredits, setStoreCredits] = useState<Record<string, number>>({});
+  const [submitting, setSubmitting] = useState(false);
+
+  const [storeId, setStoreId] = useState(() => activeStoreId || '');
   const permittedStores = useMemo(() => {
     if (!user) return stores;
     if (isSalesExecutiveRole(user.roleCategory)) {
@@ -58,9 +85,6 @@ export const PosBillingPage: React.FC = () => {
     return stores;
   }, [user, stores]);
 
-  const [storeId, setStoreId] = useState(
-    () => activeStoreId || permittedStores[0]?.id || ''
-  );
   const effectiveStoreId =
     permittedStores.some((s) => s.id === (activeStoreId || storeId))
       ? (activeStoreId || storeId)
@@ -80,6 +104,50 @@ export const PosBillingPage: React.FC = () => {
   const [splitAmount1, setSplitAmount1] = useState<string>('');
   const [splitAmount2, setSplitAmount2] = useState<string>('');
   const [receiptSale, setReceiptSale] = useState<PosSaleRecord | null>(null);
+
+  const loadData = useCallback(async () => {
+    if (!canViewPos) return;
+    try {
+      const [sRes, pRes, catRes, cRes, bRes, wRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
+        apiRequest<{ items: BackendCategoryPayload[] }>('/catalog/categories?pageSize=100'),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
+        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100'),
+        apiRequest<{ balances: Record<string, number> }>('/pos/store-credits'),
+      ]);
+      if (sRes.status === 'fulfilled') {
+        const list = (sRes.value.items ?? []).map(backendStoreToOrgStore);
+        setStores(list);
+        setStoreId((prev) => prev || list[0]?.id || '');
+      }
+      if (pRes.status === 'fulfilled') {
+        setProducts((pRes.value.items ?? []).map((p: BackendProductPayload) => backendProductToFrontend(p)));
+      }
+      if (catRes.status === 'fulfilled') {
+        setCategories((catRes.value.items ?? []).map(backendCategoryToFrontend));
+      }
+      if (cRes.status === 'fulfilled') {
+        setCustomers((cRes.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));
+      }
+      if (bRes.status === 'fulfilled') {
+        setBalances((bRes.value.items ?? []).map(backendBalanceToFrontend));
+      }
+      if (wRes.status === 'fulfilled') {
+        setStoreCredits(wRes.value.balances ?? {});
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load POS catalog',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewPos, addToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const flatVariants = useMemo(
     () =>
@@ -216,7 +284,12 @@ export const PosBillingPage: React.FC = () => {
     setWalkInPhone(next);
   };
 
-  const handleCheckout = () => {
+  const handleCheckout = async () => {
+    const resolvedStoreId = storeId || stores[0]?.id || '';
+    if (!resolvedStoreId) {
+      addToast({ title: 'Store required', description: 'Select a retail store counter.', tone: 'error' });
+      return;
+    }
     if (walkInPhoneInvalid) {
       addToast({
         title: 'Invalid walk-in mobile',
@@ -225,35 +298,33 @@ export const PosBillingPage: React.FC = () => {
       });
       return;
     }
-    let paymentBreakdown: PosPaymentAllocation[] | undefined;
-    let paidAmount: number | undefined;
-    if (splitPaymentMode) {
-      const a1 = Math.max(0, Number(splitAmount1 || 0));
-      const a2 = Math.max(0, Number(splitAmount2 || 0));
-      const breakdown: PosPaymentAllocation[] = [];
-      if (a1 > 0) breakdown.push({ method: paymentMethod, amount: a1 });
-      if (a2 > 0) breakdown.push({ method: splitMethod2, amount: a2 });
-      paymentBreakdown = breakdown;
-      paidAmount = a1 + a2;
-    }
-
-    const res = completePosSale({
-      storeId: effectiveStoreId,
-      customerId: customerId || undefined,
-      customerPhone: customerId ? undefined : walkInPhone || undefined,
-      lines: cart,
-      orderDiscountPct: Math.min(maxPermittedDiscount, orderDiscountPct),
-      applyStoreCredit,
-      paymentMethod,
-      paymentBreakdown,
-      paidAmount,
-    });
-    if (!res.ok) {
-      addToast({ title: 'Checkout blocked', description: res.error, tone: 'error' });
-      return;
-    }
-    if (res.sale) {
-      setReceiptSale(res.sale);
+    const rawWalkIn = !customerId && walkInPhone.trim() ? to10DigitPhone(walkInPhone) : undefined;
+    setSubmitting(true);
+    try {
+      const created = await apiRequest<BackendStoreSalePayload>('/pos/sales', {
+        method: 'POST',
+        body: {
+          storeId: effectiveStoreId,
+          customerId: customerId || undefined,
+          walkInCustomerPhone: rawWalkIn,
+          orderDiscountPct: Math.min(maxPermittedDiscount, orderDiscountPct),
+          applyStoreCredit,
+          paymentMethod: frontendPosPaymentMethodToBackend(paymentMethod),
+          cashTendered:
+            paymentMethod === 'Cash' && cashTendered.trim() ? Number(cashTendered) : undefined,
+          lines: cart.map((l) => ({
+            productId: l.productId,
+            productVariantId: l.variantId,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            discountPct: l.discountPct || 0,
+            taxPct: l.taxPct || 0,
+          })),
+        },
+      });
+      const mapped = backendStoreSaleToFrontend(created);
+      addToast({ title: `Bill ${mapped.billNumber} completed`, tone: 'success' });
+      setReceiptSale(mapped);
       setCart([]);
       setWalkInPhone('');
       setCashTendered('');
@@ -262,6 +333,15 @@ export const PosBillingPage: React.FC = () => {
       setSplitAmount2('');
       setOrderDiscountPct(0);
       setApplyStoreCredit(false);
+      await loadData();
+    } catch (err) {
+      addToast({
+        title: 'Checkout blocked',
+        description: err instanceof Error ? err.message : 'Unable to complete POS sale.',
+        tone: 'error',
+      });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -746,11 +826,11 @@ export const PosBillingPage: React.FC = () => {
             <Button
               size="lg"
               className="w-full h-11 text-sm"
-              disabled={cart.length === 0}
-              onClick={handleCheckout}
+              disabled={cart.length === 0 || submitting}
+              onClick={() => void handleCheckout()}
             >
               <CreditCard className="w-4 h-4" />
-              Complete Sale & Issue Receipt ({fmt(netDue)})
+              {submitting ? 'Processing...' : `Complete Sale & Issue Receipt (${fmt(netDue)})`}
             </Button>
           </CardContent>
         </Card>

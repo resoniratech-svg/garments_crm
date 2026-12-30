@@ -1,11 +1,24 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Eye, Lock, Plus, Printer, Receipt, Search, Wallet } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { getTenantTodayDate } from '@/utils/date';
-import { CommercialLineItem, InvoiceRecord, InvoiceStatus } from '@/types/erp';
+import { apiRequest } from '@/services/apiClient';
+import {
+  BackendInvoicePayload,
+  backendInvoiceToFrontend,
+} from '@/services/salesBillingMapper';
+import { BackendCustomerPayload, backendCustomerToFrontend } from '@/services/crmMapper';
+import { BackendProductPayload, backendProductToFrontend } from '@/services/catalogInventoryMapper';
+import {
+  CommercialLineItem,
+  CustomerRecord,
+  InvoiceRecord,
+  InvoiceStatus,
+  ProductRecord,
+} from '@/types/erp';
 import { LineItemsEditor } from '@/components/sales/LineItemsEditor';
 import { TenantLogoMark } from '@/components/branding/Logos';
 import {
@@ -23,12 +36,14 @@ import {
 
 export const InvoicesPage: React.FC = () => {
   const navigate = useNavigate();
-  const invoices = useAppStore((s) => s.tenantInvoices[s.activeTenantId] ?? []);
-  const customers = useAppStore((s) => s.tenantCustomers[s.activeTenantId] ?? []);
-  const products = useAppStore((s) => s.tenantProducts[s.activeTenantId] ?? []);
-  const createInvoice = useAppStore((s) => s.createInvoice);
   const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
+  const canViewInvoices = can('invoices', 'view');
+
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [products, setProducts] = useState<ProductRecord[]>([]);
+  const [submitting, setSubmitting] = useState(false);
 
   const tenantToday = getTenantTodayDate(tenant?.timezone);
   const addDaysIso = (baseIso: string, days: number) => {
@@ -48,6 +63,36 @@ export const InvoicesPage: React.FC = () => {
   const [dueDate, setDueDate] = useState(() => addDaysIso(tenantToday, 15));
   const [terms, setTerms] = useState('Net 15 Days');
   const [lines, setLines] = useState<CommercialLineItem[]>([]);
+
+  const loadData = useCallback(async () => {
+    if (!canViewInvoices) return;
+    try {
+      const [iRes, cRes, pRes] = await Promise.allSettled([
+        apiRequest<{ items: BackendInvoicePayload[] }>('/invoices?pageSize=100'),
+        apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
+        apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
+      ]);
+      if (iRes.status === 'fulfilled') {
+        setInvoices((iRes.value.items ?? []).map(backendInvoiceToFrontend));
+      }
+      if (cRes.status === 'fulfilled') {
+        setCustomers((cRes.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));
+      }
+      if (pRes.status === 'fulfilled') {
+        setProducts((pRes.value.items ?? []).map((p: BackendProductPayload) => backendProductToFrontend(p)));
+      }
+    } catch (err) {
+      addToast({
+        title: 'Failed to load invoices',
+        description: err instanceof Error ? err.message : 'Unable to reach server',
+        tone: 'error',
+      });
+    }
+  }, [canViewInvoices, addToast]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
 
   const invoiceScope = scopeOf('invoices');
   const scopedInvoices = useMemo(() => {
@@ -128,15 +173,44 @@ export const InvoicesPage: React.FC = () => {
     setCreateOpen(true);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!custId) {
+      setFormError('Select a customer before posting the invoice.');
+      return;
+    }
     if (lines.length === 0) {
       setFormError('Add at least one invoice line item before posting.');
       return;
     }
     setFormError(null);
-    createInvoice({ customerId: custId, lines, dueDate, terms });
-    setCreateOpen(false);
+    setSubmitting(true);
+    try {
+      await apiRequest<BackendInvoicePayload>('/invoices', {
+        method: 'POST',
+        body: {
+          customerId: custId,
+          dueDate,
+          paymentTerms: terms.trim() || undefined,
+          lines: lines.map((l) => ({
+            productId: l.productId,
+            productVariantId: l.variantId,
+            description: l.productName,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            discountPercentage: l.discountPct || 0,
+            taxRate: l.taxPct || 0,
+          })),
+        },
+      });
+      addToast({ title: 'Invoice posted successfully', tone: 'success' });
+      setCreateOpen(false);
+      await loadData();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to post invoice.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const toneForStatus = (st: InvoiceStatus) => {
@@ -311,7 +385,9 @@ export const InvoicesPage: React.FC = () => {
 
           <ModalActions>
             <ModalCancelButton />
-            <Button type="submit">Post Invoice</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Posting...' : 'Post Invoice'}
+            </Button>
           </ModalActions>
         </form>
       </Drawer>

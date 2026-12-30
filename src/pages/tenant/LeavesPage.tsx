@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
@@ -8,11 +8,23 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { filterByDataScope } from '@/services/permissions';
-import { CRM_TODAY_DATE } from '@/data/crmOpsData';
 import {
+  type BackendLeavePayload,
+  type BackendTaskPayload,
+  backendLeaveToFrontend,
+  backendTaskToFrontend,
+  userAccountToEmployeeFallback,
+} from '@/services/crmMapper';
+import {
+  type BackendUserPayload,
+  backendUserToEmployeeRecord,
+} from '@/services/rbacMapper';
+import { getTodayIsoDate } from '@/utils/gps';
+import {
+  EmployeeRecord,
   LeaveRecord,
   LeaveStatus,
   LeaveType,
@@ -54,19 +66,18 @@ const STATUS_TONE: Record<LeaveStatus, 'warning' | 'success' | 'danger' | 'neutr
 };
 
 export const LeavesPage: React.FC = () => {
-  const allLeaves = useAppStore((s) => s.tenantLeaves[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const allTasks = useAppStore((s) => s.tenantTasks[s.activeTenantId] ?? []);
-  const requestLeave = useAppStore((s) => s.requestLeave);
-  const reviewLeave = useAppStore((s) => s.reviewLeave);
-  const cancelLeave = useAppStore((s) => s.cancelLeave);
-
-  const { user, can, scopeOf, directReportIds } = usePermissions();
+  const addToast = useAppStore((s) => s.addToast);
+  const { user, can, scopeOf } = usePermissions();
 
   const canView = can('leaves', 'view');
   const canCreate = can('leaves', 'create') || can('leaves', 'manage');
   const canApprove = can('leaves', 'approve') || can('leaves', 'manage');
   const leaveScope = scopeOf('leaves');
+
+  const [scopedLeaves, setScopedLeaves] = useState<LeaveRecord[]>([]);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [allTasks, setAllTasks] = useState<TaskRecord[]>([]);
+  const [saving, setSaving] = useState(false);
 
   const [scopeTab, setScopeTab] = useState<'mine' | 'approvals' | 'all'>(
     user?.roleCategory === 'company_super_admin' && canApprove ? 'approvals' : 'mine'
@@ -79,8 +90,8 @@ export const LeavesPage: React.FC = () => {
   const [requestOpen, setRequestOpen] = useState(false);
   const [leaveType, setLeaveType] = useState<LeaveType>('Casual');
   const [customLeaveType, setCustomLeaveType] = useState('');
-  const [fromDate, setFromDate] = useState(CRM_TODAY_DATE);
-  const [toDate, setToDate] = useState(CRM_TODAY_DATE);
+  const [fromDate, setFromDate] = useState(getTodayIsoDate);
+  const [toDate, setToDate] = useState(getTodayIsoDate);
   const [reason, setReason] = useState('');
 
   // View / Review Details Drawer
@@ -88,10 +99,35 @@ export const LeavesPage: React.FC = () => {
   const [reviewRemarks, setReviewRemarks] = useState('');
   const [taskAdjMap, setTaskAdjMap] = useState<Record<string, TaskAdjChoice>>({});
 
-  const scopedLeaves = useMemo(() => {
-    if (!user) return [];
-    return filterByDataScope(allLeaves, user, leaveScope, directReportIds);
-  }, [allLeaves, leaveScope, user, directReportIds]);
+  const loadLeavesData = useCallback(async () => {
+    if (!canView) return;
+    try {
+      const [leaveRes, userRes, taskRes] = await Promise.all([
+        apiRequest<{ items: BackendLeavePayload[] }>('/leaves?pageSize=100'),
+        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
+          items: [] as BackendUserPayload[],
+        })),
+        apiRequest<{ items: BackendTaskPayload[] }>('/tasks?pageSize=100').catch(() => ({
+          items: [] as BackendTaskPayload[],
+        })),
+      ]);
+      setScopedLeaves((leaveRes.items ?? []).map(backendLeaveToFrontend));
+      const emps = (userRes.items ?? []).map((u) => backendUserToEmployeeRecord(u));
+      if (emps.length === 0 && user) emps.push(userAccountToEmployeeFallback(user));
+      setEmployees(emps);
+      setAllTasks((taskRes.items ?? []).map(backendTaskToFrontend));
+    } catch (err) {
+      addToast({
+        title: 'Failed to load leaves',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  }, [canView, addToast, user]);
+
+  useEffect(() => {
+    loadLeavesData();
+  }, [loadLeavesData]);
 
   const getConflictingTasks = (employeeId: string, start: string, end: string): TaskRecord[] => {
     if (!start || !end) return [];
@@ -170,26 +206,48 @@ export const LeavesPage: React.FC = () => {
     setViewTarget(leave);
   };
 
-  const handleRequestSubmit = (e: React.FormEvent) => {
+  const handleRequestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const resolvedLeaveType =
-      leaveType === 'Other' ? (customLeaveType.trim() || 'Other') : leaveType;
-    const created = requestLeave({
-      leaveType: resolvedLeaveType,
-      dayMode: 'Full Day',
-      fromDate,
-      toDate,
-      reason,
-    });
-    if (created) {
+    const isStandard = ['Casual', 'Sick', 'Earned', 'Unpaid'].includes(leaveType);
+    setSaving(true);
+    try {
+      await apiRequest('/leaves', {
+        method: 'POST',
+        body: {
+          leaveType: isStandard ? leaveType.toUpperCase() : 'OTHER',
+          customLeaveType: isStandard ? null : customLeaveType.trim() || leaveType,
+          dayMode: 'FULL_DAY',
+          fromDate,
+          toDate,
+          reason: reason.trim(),
+        },
+      });
       setReason('');
       setCustomLeaveType('');
       setRequestOpen(false);
+      await loadLeavesData();
+      addToast({ title: 'Leave request submitted', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Leave request failed',
+        description: err instanceof ApiError ? err.message : 'Unable to submit leave request.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleReviewDecision = (decision: 'Approved' | 'Rejected') => {
+  const handleReviewDecision = async (decision: 'Approved' | 'Rejected') => {
     if (!viewTarget) return;
+    if (decision === 'Rejected' && !reviewRemarks.trim()) {
+      addToast({
+        title: 'Remarks required',
+        description: 'Please enter manager remarks when rejecting a leave request.',
+        tone: 'warning',
+      });
+      return;
+    }
     const conflicts = getConflictingTasks(
       viewTarget.employeeId,
       viewTarget.fromDate,
@@ -202,21 +260,55 @@ export const LeavesPage: React.FC = () => {
             return {
               taskId: t.id,
               action: adj?.action ?? 'keep',
-              newDueDate: adj?.newDueDate,
-              newAssigneeId: adj?.newAssigneeId,
+              newDueDate: adj?.action === 'reschedule' ? adj?.newDueDate : undefined,
+              newAssigneeId: adj?.action === 'reassign' ? adj?.newAssigneeId : undefined,
             };
           })
         : [];
 
-    const ok = reviewLeave({
-      leaveId: viewTarget.id,
-      decision,
-      remarks: reviewRemarks,
-      taskAdjustments,
-    });
-    if (ok) {
+    setSaving(true);
+    try {
+      await apiRequest(`/leaves/${viewTarget.id}/review`, {
+        method: 'POST',
+        body: {
+          decision: decision === 'Approved' ? 'APPROVED' : 'REJECTED',
+          reviewRemarks: reviewRemarks.trim() || null,
+          taskAdjustments,
+        },
+      });
       setViewTarget(null);
       setReviewRemarks('');
+      await loadLeavesData();
+      addToast({
+        title: `Leave request ${decision.toLowerCase()}`,
+        tone: 'success',
+      });
+    } catch (err) {
+      addToast({
+        title: 'Review failed',
+        description: err instanceof ApiError ? err.message : 'Unable to review leave request.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCancelLeave = async (leaveId: string) => {
+    setSaving(true);
+    try {
+      await apiRequest(`/leaves/${leaveId}/cancel`, { method: 'POST' });
+      setViewTarget(null);
+      await loadLeavesData();
+      addToast({ title: 'Leave request cancelled', tone: 'success' });
+    } catch (err) {
+      addToast({
+        title: 'Cancel failed',
+        description: err instanceof ApiError ? err.message : 'Unable to cancel leave.',
+        tone: 'error',
+      });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -252,8 +344,8 @@ export const LeavesPage: React.FC = () => {
             <Button
               size="sm"
               onClick={() => {
-                setFromDate(CRM_TODAY_DATE);
-                setToDate(CRM_TODAY_DATE);
+                setFromDate(getTodayIsoDate());
+                setToDate(getTodayIsoDate());
                 setLeaveType('Casual');
                 setCustomLeaveType('');
                 setRequestOpen(true);
@@ -540,8 +632,8 @@ export const LeavesPage: React.FC = () => {
 
           <ModalActions>
             <ModalCancelButton onClick={() => setRequestOpen(false)} />
-            <Button type="submit" size="sm">
-              Submit Leave Request
+            <Button type="submit" size="sm" disabled={saving}>
+              {saving ? 'Submitting...' : 'Submit Leave Request'}
             </Button>
           </ModalActions>
         </form>
@@ -738,10 +830,8 @@ export const LeavesPage: React.FC = () => {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      cancelLeave(viewTarget.id);
-                      setViewTarget(null);
-                    }}
+                    disabled={saving}
+                    onClick={() => handleCancelLeave(viewTarget.id)}
                     className="border-rose-200 text-rose-700 hover:bg-rose-50"
                   >
                     Cancel Leave
@@ -753,6 +843,7 @@ export const LeavesPage: React.FC = () => {
                       type="button"
                       variant="outline"
                       size="sm"
+                      disabled={saving}
                       onClick={() => handleReviewDecision('Rejected')}
                       className="border-rose-200 text-rose-700 hover:bg-rose-50"
                     >
@@ -761,6 +852,7 @@ export const LeavesPage: React.FC = () => {
                     <Button
                       type="button"
                       size="sm"
+                      disabled={saving}
                       onClick={() => handleReviewDecision('Approved')}
                     >
                       <Check className="w-3.5 h-3.5" /> Approve Leave

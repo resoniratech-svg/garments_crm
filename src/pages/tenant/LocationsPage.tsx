@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
@@ -17,9 +17,21 @@ import {
   Users,
   Warehouse,
 } from 'lucide-react';
+import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { OrgStore, OrgWarehouse, TenantBranch } from '@/types/erp';
+import { EmployeeRecord, OrgStore, OrgWarehouse, TenantBranch } from '@/types/erp';
+import {
+  type BackendBranchPayload,
+  type BackendStorePayload,
+  type BackendUserPayload,
+  type BackendWarehousePayload,
+  backendBranchToTenantBranch,
+  backendStoreToOrgStore,
+  backendUserToEmployeeRecord,
+  backendWarehouseToOrgWarehouse,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
 import {
   Button,
   Card,
@@ -56,14 +68,17 @@ const DEFAULT_WAREHOUSE_TYPES = [
 export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
   const navigate = useNavigate();
   const activeTenantId = useAppStore((s) => s.activeTenantId);
-  const stores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
-  const warehouses = useAppStore((s) => s.tenantWarehouses[s.activeTenantId] ?? []);
   const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
-  const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
-  const upsertBranch = useAppStore((s) => s.upsertBranch);
-  const upsertStore = useAppStore((s) => s.upsertStore);
-  const upsertWarehouse = useAppStore((s) => s.upsertWarehouse);
+  const syncTenantConfig = useAppStore((s) => s.syncTenantConfig);
+  const addToast = useAppStore((s) => s.addToast);
   const { tenant, can } = usePermissions();
+
+  const [branches, setBranches] = useState<TenantBranch[]>(tenant?.branches ?? []);
+  const [stores, setStores] = useState<OrgStore[]>([]);
+  const [warehouses, setWarehouses] = useState<OrgWarehouse[]>([]);
+  const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   const [detailId, setDetailId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -157,8 +172,43 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
     stores: 'Stores',
     warehouses: 'Warehouses',
   };
+  const canViewLocations = can(moduleKey, 'view');
 
-  if (!can(moduleKey, 'view')) {
+  const loadLocations = useCallback(async () => {
+    if (!canViewLocations) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [brRes, stRes, whRes, empRes] = await Promise.all([
+        apiRequest<BackendBranchPayload[]>('/branches'),
+        apiRequest<BackendStorePayload[]>('/stores'),
+        apiRequest<BackendWarehousePayload[]>('/warehouses'),
+        apiRequest<BackendUserPayload[]>('/users').catch(() => []),
+      ]);
+      const mappedBranches = (brRes ?? []).map(backendBranchToTenantBranch);
+      setBranches(mappedBranches);
+      setStores((stRes ?? []).map(backendStoreToOrgStore));
+      setWarehouses((whRes ?? []).map(backendWarehouseToOrgWarehouse));
+      setEmployees((empRes ?? []).map((u) => backendUserToEmployeeRecord(u)));
+      syncTenantConfig(activeTenantId, { branches: mappedBranches });
+    } catch (err) {
+      addToast({
+        title: `Failed to load ${labelMap[kind].toLowerCase()}`,
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewLocations, activeTenantId, syncTenantConfig, addToast, kind]);
+
+  useEffect(() => {
+    loadLocations();
+  }, [loadLocations]);
+
+  if (!canViewLocations) {
     return (
       <div className="space-y-6">
         <PageHeader
@@ -194,7 +244,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
   const filteredBranches = useMemo(() => {
     const q = branchSearch.trim().toLowerCase();
-    return tenant.branches.filter((b) => {
+    return branches.filter((b) => {
       if (branchStatusFilter === 'active' && b.status !== 'active') return false;
       if (branchStatusFilter === 'inactive' && b.status === 'active') return false;
       if (!q) return true;
@@ -206,7 +256,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
         b.managerName.toLowerCase().includes(q)
       );
     });
-  }, [tenant.branches, branchSearch, branchStatusFilter]);
+  }, [branches, branchSearch, branchStatusFilter]);
 
   const getBranchStaffCount = (branch: TenantBranch) => {
     const realCount = employees.filter((e) => e.branchId === branch.id).length;
@@ -215,14 +265,14 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
   const availableBranchTypes = useMemo(() => {
     const set = new Set<string>(DEFAULT_BRANCH_TYPES);
-    tenant.branches.forEach((b) => {
+    branches.forEach((b) => {
       if (b.branchType?.trim()) set.add(b.branchType.trim());
     });
     (customBranchTypesByTenant[activeTenantId] ?? []).forEach((t) => {
       if (t.trim()) set.add(t.trim());
     });
     return Array.from(set);
-  }, [tenant.branches, customBranchTypesByTenant, activeTenantId]);
+  }, [branches, customBranchTypesByTenant, activeTenantId]);
 
   const registerCustomBranchType = (raw: string) => {
     const clean = raw.trim();
@@ -376,7 +426,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
     if (kind === 'stores') {
       const defaultMgr = activeEmployees[0] ?? employees[0];
-      const defaultBr = tenant.branches.find((b) => b.status === 'active') ?? tenant.branches[0];
+      const defaultBr = branches.find((b) => b.status === 'active') ?? branches[0];
       setEditingStore(null);
       setStoreForm({
         name: '',
@@ -399,7 +449,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
     }
 
     const defaultSup = activeEmployees[0] ?? employees[0];
-    const defaultBr = tenant.branches.find((b) => b.status === 'active') ?? tenant.branches[0];
+    const defaultBr = branches.find((b) => b.status === 'active') ?? branches[0];
     setEditingWarehouse(null);
     setWhForm({
       name: '',
@@ -448,60 +498,81 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
     setCreateOpen(true);
   };
 
-  const handleSaveBranch = (e: React.FormEvent) => {
+  const handleSaveBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = branchForm.name.trim();
     const cleanCode = branchForm.code.trim().toUpperCase();
     const cleanCity = branchForm.city.trim();
     const cleanAddress = branchForm.address.trim();
     const cleanState = branchForm.state.trim();
+    const phoneDigits = to10DigitPhone(branchForm.phone);
 
     const finalBranchType = addingCustomBranchType
       ? registerCustomBranchType(customBranchTypeInput)
       : branchForm.branchType.trim();
 
-    if (!cleanName || !cleanCode || !finalBranchType || !cleanAddress || !cleanCity || !cleanState) {
-      setFormError('Please fill in all required fields (Name, Code, Branch Type, Address, City, and State).');
+    if (!cleanName || !finalBranchType || !cleanAddress || !cleanCity || !cleanState) {
+      setFormError('Please fill in all required fields (Name, Branch Type, Address, City, and State).');
+      return;
+    }
+    if (branchForm.phone.trim() && !/^\d{10}$/.test(phoneDigits)) {
+      setFormError('Phone number must be 10 digits.');
       return;
     }
 
-    const duplicate = tenant.branches.some(
-      (b) => b.code.trim().toUpperCase() === cleanCode && b.id !== editingBranch?.id
-    );
-    if (duplicate) {
-      setFormError(`Branch code "${cleanCode}" already exists in ${tenant.name}. Please use a unique code.`);
-      return;
+    setFormError(null);
+    setSaving(true);
+    try {
+      const body = {
+        branchName: cleanName,
+        ...(cleanCode ? { branchCode: cleanCode } : {}),
+        branchType: finalBranchType,
+        managerId: branchForm.managerId || null,
+        email: branchForm.email.trim() || null,
+        phone: phoneDigits || null,
+        taxRegistrationNumber: branchForm.gstin.trim().toUpperCase() || null,
+        addressLine: cleanAddress,
+        city: cleanCity,
+        state: cleanState,
+        postalCode: branchForm.postalCode.trim() || null,
+        status: branchForm.status === 'active' ? 'ACTIVE' : 'INACTIVE',
+      };
+      if (editingBranch) {
+        await apiRequest(`/branches/${editingBranch.id}`, { method: 'PATCH', body });
+        addToast({ title: `Branch "${cleanName}" updated`, tone: 'success' });
+      } else {
+        await apiRequest('/branches', { method: 'POST', body });
+        addToast({ title: `Branch "${cleanName}" created`, tone: 'success' });
+      }
+      setCreateOpen(false);
+      setEditingBranch(null);
+      await loadLocations();
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Failed to save branch.');
+    } finally {
+      setSaving(false);
     }
-
-    const mgr = employees.find((emp) => emp.id === branchForm.managerId);
-    const branchPayload: TenantBranch = {
-      id: editingBranch?.id ?? `${activeTenantId}-b-${Date.now().toString(36)}`,
-      name: cleanName,
-      code: cleanCode,
-      branchType: finalBranchType,
-      address: cleanAddress,
-      city: cleanCity,
-      state: cleanState,
-      postalCode: branchForm.postalCode.trim() || undefined,
-      phone: branchForm.phone.trim() || undefined,
-      email: branchForm.email.trim() || undefined,
-      gstin: branchForm.gstin.trim().toUpperCase() || undefined,
-      managerId: mgr?.id ?? (editingBranch?.managerId || undefined),
-      managerName: mgr?.name ?? (branchForm.managerName || 'Unassigned'),
-      employeeCount: editingBranch?.employeeCount ?? 0,
-      revenueMonthly: editingBranch?.revenueMonthly ?? 0,
-      targetMonthly: editingBranch?.targetMonthly ?? 500000,
-      status: branchForm.status,
-    };
-
-    upsertBranch(branchPayload, !editingBranch);
-    setCreateOpen(false);
-    setEditingBranch(null);
   };
 
-  const handleToggleBranchStatus = (branch: TenantBranch) => {
-    const nextStatus = branch.status === 'active' ? 'inactive' : 'active';
-    upsertBranch({ ...branch, status: nextStatus }, false);
+  const handleToggleBranchStatus = async (branch: TenantBranch) => {
+    try {
+      const nextStatus = branch.status === 'active' ? 'INACTIVE' : 'ACTIVE';
+      await apiRequest(`/branches/${branch.id}/status`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+      addToast({
+        title: `${branch.name} ${nextStatus === 'ACTIVE' ? 'activated' : 'deactivated'}`,
+        tone: nextStatus === 'ACTIVE' ? 'success' : 'warning',
+      });
+      await loadLocations();
+    } catch (err) {
+      addToast({
+        title: 'Status update failed',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
   };
 
   const openEditStore = (store: OrgStore) => {
@@ -532,7 +603,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
     setCreateOpen(true);
   };
 
-  const handleSaveStore = (e: React.FormEvent) => {
+  const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = storeForm.name.trim();
     const cleanCode = storeForm.code.trim().toUpperCase();
@@ -540,6 +611,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
     const cleanCity = storeForm.city.trim();
     const cleanState = storeForm.state.trim();
     const cleanHours = storeForm.workingHours.trim();
+    const phoneDigits = to10DigitPhone(storeForm.phone);
 
     const finalStoreType = addingCustomStoreType
       ? registerCustomStoreType(customStoreTypeInput)
@@ -547,7 +619,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
     if (
       !cleanName ||
-      !cleanCode ||
       !finalStoreType ||
       !storeForm.branchId ||
       !cleanAddress ||
@@ -556,49 +627,69 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
       !cleanHours
     ) {
       setFormError(
-        'Please fill in all required fields (Name, Code, Store Type, Parent Branch, Working Hours, Address, City, and State).'
+        'Please fill in all required fields (Name, Store Type, Parent Branch, Working Hours, Address, City, and State).'
       );
       return;
     }
-
-    const duplicate = stores.some(
-      (s) => s.code.trim().toUpperCase() === cleanCode && s.id !== editingStore?.id
-    );
-    if (duplicate) {
-      setFormError(`Store code "${cleanCode}" already exists in ${tenant.name}. Please use a unique code.`);
+    if (storeForm.phone.trim() && !/^\d{10}$/.test(phoneDigits)) {
+      setFormError('Phone number must be 10 digits.');
       return;
     }
 
-    const br = tenant.branches.find((b) => b.id === storeForm.branchId) ?? tenant.branches[0];
-    const mgr = employees.find((emp) => emp.id === storeForm.managerId);
-    const storePayload: OrgStore = {
-      id: editingStore?.id ?? `${activeTenantId}-st-${Date.now().toString(36)}`,
-      name: cleanName,
-      code: cleanCode,
-      storeType: finalStoreType,
-      branchId: br?.id ?? '',
-      branchName: br?.name ?? 'HQ',
-      managerId: mgr?.id ?? (editingStore?.managerId || undefined),
-      managerName: mgr?.name ?? (storeForm.managerName || 'Unassigned'),
-      address: cleanAddress,
-      city: cleanCity,
-      state: cleanState,
-      postalCode: storeForm.postalCode.trim() || undefined,
-      phone: storeForm.phone.trim() || undefined,
-      email: storeForm.email.trim() || undefined,
-      workingHours: cleanHours,
-      staffCount: editingStore?.staffCount ?? 0,
-      status: storeForm.status,
-    };
-
-    upsertStore(storePayload, !editingStore);
-    setCreateOpen(false);
-    setEditingStore(null);
+    setFormError(null);
+    setSaving(true);
+    try {
+      const body = {
+        branchId: storeForm.branchId,
+        storeName: cleanName,
+        ...(cleanCode ? { storeCode: cleanCode } : {}),
+        storeType: finalStoreType,
+        managerId: storeForm.managerId || null,
+        workingHours: cleanHours,
+        email: storeForm.email.trim() || null,
+        phone: phoneDigits || null,
+        addressLine: cleanAddress,
+        city: cleanCity,
+        state: cleanState,
+        postalCode: storeForm.postalCode.trim() || null,
+        status: storeForm.status === 'active' ? 'ACTIVE' : 'INACTIVE',
+      };
+      if (editingStore) {
+        await apiRequest(`/stores/${editingStore.id}`, { method: 'PATCH', body });
+        addToast({ title: `Store "${cleanName}" updated`, tone: 'success' });
+      } else {
+        await apiRequest('/stores', { method: 'POST', body });
+        addToast({ title: `Store "${cleanName}" created`, tone: 'success' });
+      }
+      setCreateOpen(false);
+      setEditingStore(null);
+      await loadLocations();
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Failed to save store.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleToggleStoreStatus = (store: OrgStore) => {
-    const nextStatus = store.status === 'active' ? 'inactive' : 'active';
-    upsertStore({ ...store, status: nextStatus }, false);
+  const handleToggleStoreStatus = async (store: OrgStore) => {
+    try {
+      const nextStatus = store.status === 'active' ? 'INACTIVE' : 'ACTIVE';
+      await apiRequest(`/stores/${store.id}/status`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+      addToast({
+        title: `${store.name} ${nextStatus === 'ACTIVE' ? 'activated' : 'deactivated'}`,
+        tone: nextStatus === 'ACTIVE' ? 'success' : 'warning',
+      });
+      await loadLocations();
+    } catch (err) {
+      addToast({
+        title: 'Status update failed',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
   };
 
   const openEditWarehouse = (wh: OrgWarehouse) => {
@@ -630,13 +721,14 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
     setCreateOpen(true);
   };
 
-  const handleSaveWarehouse = (e: React.FormEvent) => {
+  const handleSaveWarehouse = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = whForm.name.trim();
     const cleanCode = whForm.code.trim().toUpperCase();
     const cleanAddress = whForm.address.trim();
     const cleanCity = whForm.city.trim();
     const cleanState = whForm.state.trim();
+    const phoneDigits = to10DigitPhone(whForm.phone);
 
     const finalWhType = addingCustomWhType
       ? registerCustomWhType(customWhTypeInput)
@@ -644,7 +736,6 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
     if (
       !cleanName ||
-      !cleanCode ||
       !finalWhType ||
       !whForm.branchId ||
       !cleanAddress ||
@@ -652,52 +743,73 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
       !cleanState
     ) {
       setFormError(
-        'Please fill in all required fields (Name, Code, Warehouse Type, Parent Branch, Address, City, and State).'
+        'Please fill in all required fields (Name, Warehouse Type, Parent Branch, Address, City, and State).'
       );
       return;
     }
-
-    const duplicate = warehouses.some(
-      (w) => w.code.trim().toUpperCase() === cleanCode && w.id !== editingWarehouse?.id
-    );
-    if (duplicate) {
-      setFormError(`Warehouse code "${cleanCode}" already exists in ${tenant.name}. Please use a unique code.`);
+    if (whForm.phone.trim() && !/^\d{10}$/.test(phoneDigits)) {
+      setFormError('Phone number must be 10 digits.');
       return;
     }
 
-    const br = tenant.branches.find((b) => b.id === whForm.branchId) ?? tenant.branches[0];
-    const sup = employees.find((emp) => emp.id === whForm.supervisorId);
-    const whPayload: OrgWarehouse = {
-      id: editingWarehouse?.id ?? `${activeTenantId}-wh-${Date.now().toString(36)}`,
-      name: cleanName,
-      code: cleanCode,
-      warehouseType: finalWhType,
-      branchId: br?.id ?? '',
-      branchName: br?.name ?? 'HQ',
-      supervisorId: sup?.id ?? (editingWarehouse?.supervisorId || undefined),
-      supervisorName: sup?.name ?? (whForm.supervisorName || 'Unassigned'),
-      address: cleanAddress,
-      city: cleanCity,
-      state: cleanState,
-      postalCode: whForm.postalCode.trim() || undefined,
-      phone: whForm.phone.trim() || undefined,
-      email: whForm.email.trim() || undefined,
-      zonesCount: Math.max(1, Number(whForm.zonesCount) || 1),
-      utilizationPct: Math.min(100, Math.max(0, Number(whForm.utilizationPct) || 0)),
-      status: whForm.status,
-    };
-
-    upsertWarehouse(whPayload, !editingWarehouse);
-    setCreateOpen(false);
-    setEditingWarehouse(null);
+    setFormError(null);
+    setSaving(true);
+    try {
+      const body = {
+        branchId: whForm.branchId || null,
+        warehouseName: cleanName,
+        ...(cleanCode ? { warehouseCode: cleanCode } : {}),
+        warehouseType: finalWhType,
+        supervisorId: whForm.supervisorId || null,
+        zonesCount: Math.max(1, Number(whForm.zonesCount) || 1),
+        utilizationPct: Math.min(100, Math.max(0, Number(whForm.utilizationPct) || 0)),
+        email: whForm.email.trim() || null,
+        phone: phoneDigits || null,
+        addressLine: cleanAddress,
+        city: cleanCity,
+        state: cleanState,
+        postalCode: whForm.postalCode.trim() || null,
+        status: whForm.status === 'active' ? 'ACTIVE' : 'INACTIVE',
+      };
+      if (editingWarehouse) {
+        await apiRequest(`/warehouses/${editingWarehouse.id}`, { method: 'PATCH', body });
+        addToast({ title: `Warehouse "${cleanName}" updated`, tone: 'success' });
+      } else {
+        await apiRequest('/warehouses', { method: 'POST', body });
+        addToast({ title: `Warehouse "${cleanName}" created`, tone: 'success' });
+      }
+      setCreateOpen(false);
+      setEditingWarehouse(null);
+      await loadLocations();
+    } catch (err) {
+      setFormError(err instanceof ApiError ? err.message : 'Failed to save warehouse.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleToggleWarehouseStatus = (wh: OrgWarehouse) => {
-    const nextStatus = wh.status === 'active' ? 'inactive' : 'active';
-    upsertWarehouse({ ...wh, status: nextStatus }, false);
+  const handleToggleWarehouseStatus = async (wh: OrgWarehouse) => {
+    try {
+      const nextStatus = wh.status === 'active' ? 'INACTIVE' : 'ACTIVE';
+      await apiRequest(`/warehouses/${wh.id}/status`, {
+        method: 'PATCH',
+        body: { status: nextStatus },
+      });
+      addToast({
+        title: `${wh.name} ${nextStatus === 'ACTIVE' ? 'activated' : 'deactivated'}`,
+        tone: nextStatus === 'ACTIVE' ? 'success' : 'warning',
+      });
+      await loadLocations();
+    } catch (err) {
+      addToast({
+        title: 'Status update failed',
+        description: err instanceof ApiError ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
   };
 
-  const selectedBranch = kind === 'branches' ? tenant.branches.find((b) => b.id === detailId) : undefined;
+  const selectedBranch = kind === 'branches' ? branches.find((b) => b.id === detailId) : undefined;
   const selectedStore = kind === 'stores' ? stores.find((s) => s.id === detailId) : undefined;
   const selectedWh = kind === 'warehouses' ? warehouses.find((w) => w.id === detailId) : undefined;
 
@@ -747,7 +859,13 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
             </CardContent>
           </Card>
 
-          {filteredBranches.length === 0 ? (
+          {loading ? (
+            <Card>
+              <CardContent className="p-8 text-center text-sm text-slate-500">
+                Loading branches...
+              </CardContent>
+            </Card>
+          ) : filteredBranches.length === 0 ? (
             <Card>
               <CardContent className="p-8">
                 <EmptyState
@@ -848,7 +966,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                   className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-[13.5px] font-medium text-slate-700"
                 >
                   <option value="all">All Branches</option>
-                  {tenant.branches.map((b) => (
+                  {branches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name}
                     </option>
@@ -960,7 +1078,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                   className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-[13.5px] font-medium text-slate-700"
                 >
                   <option value="all">All Branches</option>
-                  {tenant.branches.map((b) => (
+                  {branches.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name}
                     </option>
@@ -1440,11 +1558,12 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Branch Code *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Branch Code (Auto-generated if blank)
+                  </label>
                   <input
-                    required
                     type="text"
-                    placeholder="e.g. BLR-01"
+                    placeholder="Auto-generated or e.g. BLR-01"
                     value={branchForm.code}
                     onChange={(e) =>
                       setBranchForm({ ...branchForm, code: e.target.value.toUpperCase() })
@@ -1641,7 +1760,9 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
             <ModalActions>
               <ModalCancelButton />
-              <Button type="submit">{editingBranch ? 'Save Changes' : 'Create Branch'}</Button>
+              <Button type="submit" disabled={saving}>
+                {saving ? 'Saving...' : editingBranch ? 'Save Changes' : 'Create Branch'}
+              </Button>
             </ModalActions>
           </form>
         ) : kind === 'stores' ? (
@@ -1669,11 +1790,12 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Store Code *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Store Code (Auto-generated if blank)
+                  </label>
                   <input
-                    required
                     type="text"
-                    placeholder="e.g. STR-BLR-01"
+                    placeholder="Auto-generated or e.g. STR-BLR-01"
                     value={storeForm.code}
                     onChange={(e) =>
                       setStoreForm({ ...storeForm, code: e.target.value.toUpperCase() })
@@ -1766,7 +1888,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                     onChange={(e) => setStoreForm({ ...storeForm, branchId: e.target.value })}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
                   >
-                    {tenant.branches
+                    {branches
                       .filter((b) => b.status === 'active' || b.id === storeForm.branchId)
                       .map((b) => (
                         <option key={b.id} value={b.id}>
@@ -1900,7 +2022,9 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
             <ModalActions>
               <ModalCancelButton />
-              <Button type="submit">{editingStore ? 'Save Changes' : 'Create Store'}</Button>
+              <Button type="submit" disabled={saving}>
+                {saving ? 'Saving...' : editingStore ? 'Save Changes' : 'Create Store'}
+              </Button>
             </ModalActions>
           </form>
         ) : (
@@ -1928,11 +2052,12 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Warehouse Code *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Warehouse Code (Auto-generated if blank)
+                  </label>
                   <input
-                    required
                     type="text"
-                    placeholder="e.g. WH-BLR-01"
+                    placeholder="Auto-generated or e.g. WH-BLR-01"
                     value={whForm.code}
                     onChange={(e) =>
                       setWhForm({ ...whForm, code: e.target.value.toUpperCase() })
@@ -2025,7 +2150,7 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
                     onChange={(e) => setWhForm({ ...whForm, branchId: e.target.value })}
                     className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
                   >
-                    {tenant.branches
+                    {branches
                       .filter((b) => b.status === 'active' || b.id === whForm.branchId)
                       .map((b) => (
                         <option key={b.id} value={b.id}>
@@ -2175,7 +2300,9 @@ export const LocationsPage: React.FC<{ kind: LocationKind }> = ({ kind }) => {
 
             <ModalActions>
               <ModalCancelButton />
-              <Button type="submit">{editingWarehouse ? 'Save Changes' : 'Create Warehouse'}</Button>
+              <Button type="submit" disabled={saving}>
+                {saving ? 'Saving...' : editingWarehouse ? 'Save Changes' : 'Create Warehouse'}
+              </Button>
             </ModalActions>
           </form>
         )}
