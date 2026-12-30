@@ -12,13 +12,17 @@ import {
   ShoppingBag,
   Trash2,
 } from 'lucide-react';
-import { useAppStore } from '@/store/useAppStore';
+import {
+  getAuthorizedStoreIdsForUser,
+  isSalesExecutiveRole,
+  useAppStore,
+} from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { printPosReceiptHtml } from '@/utils/posPrint';
 import { computeDocumentTotals } from '@/data/salesBillingData';
 import { computeAvailableStock } from '@/data/inventoryData';
-import { CommercialLineItem, PosPaymentMethod, PosSaleRecord } from '@/types/erp';
+import { CommercialLineItem, PosPaymentAllocation, PosPaymentMethod, PosSaleRecord } from '@/types/erp';
 import {
   Button,
   Card,
@@ -39,11 +43,28 @@ export const PosBillingPage: React.FC = () => {
   const balances = useAppStore((s) => s.tenantStockBalances[s.activeTenantId] ?? []);
   const storeCredits = useAppStore((s) => s.tenantStoreCredits[s.activeTenantId] ?? {});
   const completePosSale = useAppStore((s) => s.completePosSale);
+  const activeStoreId = useAppStore((s) => s.activeStoreId);
+  const setActiveStore = useAppStore((s) => s.setActiveStore);
   const addToast = useAppStore((s) => s.addToast);
 
   const { user, tenant, can } = usePermissions();
 
-  const [storeId, setStoreId] = useState(stores[0]?.id ?? '');
+  const permittedStores = useMemo(() => {
+    if (!user) return stores;
+    if (isSalesExecutiveRole(user.roleCategory)) {
+      const authIds = getAuthorizedStoreIdsForUser(user, stores);
+      return stores.filter((s) => authIds.includes(s.id));
+    }
+    return stores;
+  }, [user, stores]);
+
+  const [storeId, setStoreId] = useState(
+    () => activeStoreId || permittedStores[0]?.id || ''
+  );
+  const effectiveStoreId =
+    permittedStores.some((s) => s.id === (activeStoreId || storeId))
+      ? (activeStoreId || storeId)
+      : (permittedStores[0]?.id ?? '');
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('all');
   const [scanCode, setScanCode] = useState('');
@@ -54,6 +75,10 @@ export const PosBillingPage: React.FC = () => {
   const [orderDiscountPct, setOrderDiscountPct] = useState<number>(0);
   const [applyStoreCredit, setApplyStoreCredit] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>('Card');
+  const [splitPaymentMode, setSplitPaymentMode] = useState(false);
+  const [splitMethod2, setSplitMethod2] = useState<PosPaymentMethod>('UPI');
+  const [splitAmount1, setSplitAmount1] = useState<string>('');
+  const [splitAmount2, setSplitAmount2] = useState<string>('');
   const [receiptSale, setReceiptSale] = useState<PosSaleRecord | null>(null);
 
   const flatVariants = useMemo(
@@ -92,9 +117,11 @@ export const PosBillingPage: React.FC = () => {
     user.roleCategory === 'billing_staff' || user.roleCategory === 'store_sales_executive' ? 15 : 30;
 
   const getAvailableForVariant = (variantId: string) => {
-    const matches = balances.filter((b) => b.variantId === variantId);
-    if (matches.length === 0) return 0;
-    return matches.reduce((s, b) => s + computeAvailableStock(b), 0);
+    if (!effectiveStoreId) return 0;
+    const match = balances.find(
+      (b) => b.variantId === variantId && b.warehouseId === effectiveStoreId
+    );
+    return match ? computeAvailableStock(match) : 0;
   };
 
   const addToCart = (variantId: string) => {
@@ -198,14 +225,28 @@ export const PosBillingPage: React.FC = () => {
       });
       return;
     }
+    let paymentBreakdown: PosPaymentAllocation[] | undefined;
+    let paidAmount: number | undefined;
+    if (splitPaymentMode) {
+      const a1 = Math.max(0, Number(splitAmount1 || 0));
+      const a2 = Math.max(0, Number(splitAmount2 || 0));
+      const breakdown: PosPaymentAllocation[] = [];
+      if (a1 > 0) breakdown.push({ method: paymentMethod, amount: a1 });
+      if (a2 > 0) breakdown.push({ method: splitMethod2, amount: a2 });
+      paymentBreakdown = breakdown;
+      paidAmount = a1 + a2;
+    }
+
     const res = completePosSale({
-      storeId: storeId || stores[0]?.id || '',
+      storeId: effectiveStoreId,
       customerId: customerId || undefined,
       customerPhone: customerId ? undefined : walkInPhone || undefined,
       lines: cart,
       orderDiscountPct: Math.min(maxPermittedDiscount, orderDiscountPct),
       applyStoreCredit,
       paymentMethod,
+      paymentBreakdown,
+      paidAmount,
     });
     if (!res.ok) {
       addToast({ title: 'Checkout blocked', description: res.error, tone: 'error' });
@@ -216,6 +257,9 @@ export const PosBillingPage: React.FC = () => {
       setCart([]);
       setWalkInPhone('');
       setCashTendered('');
+      setSplitPaymentMode(false);
+      setSplitAmount1('');
+      setSplitAmount2('');
       setOrderDiscountPct(0);
       setApplyStoreCredit(false);
     }
@@ -230,18 +274,30 @@ export const PosBillingPage: React.FC = () => {
         breadcrumbs={[{ label: tenant.name, to: '/dashboard' }, { label: 'Store Operations' }, { label: 'POS / Billing' }]}
         title="POS / Store Counter Billing"
         description="Fast large-target billing with SKU scan, permitted discounts, store credit, and instant receipt."
-        badge={<StatusPill tone="accent">{stores.find((s) => s.id === storeId)?.name ?? 'Store Counter'}</StatusPill>}
+        badge={<StatusPill tone="accent">{permittedStores.find((s) => s.id === effectiveStoreId)?.name ?? 'No Store Selected'}</StatusPill>}
         onNavigate={(to) => navigate(to)}
         actions={
           <div className="flex items-center gap-2">
             <select
-              value={storeId}
-              onChange={(e) => setStoreId(e.target.value)}
+              value={effectiveStoreId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setStoreId(nextId);
+                setCart([]);
+                if (isSalesExecutiveRole(user.roleCategory)) {
+                  setActiveStore(nextId);
+                }
+              }}
+              aria-label="Select POS Store"
               className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800 font-medium"
             >
-              {stores.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
+              {permittedStores.length === 0 ? (
+                <option value="">No authorized stores</option>
+              ) : (
+                permittedStores.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))
+              )}
             </select>
           </div>
         }
@@ -253,26 +309,26 @@ export const PosBillingPage: React.FC = () => {
           <Card>
             <CardContent className="p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="relative">
+                <div className="relative min-w-0">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="Search product or SKU..."
-                    className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 text-xs bg-white"
+                    className="w-full min-w-0 h-10 pl-9 pr-3 rounded-xl border border-slate-200 text-xs bg-white"
                   />
                 </div>
-                <div className="flex gap-1.5">
+                <div className="flex gap-1.5 min-w-0">
                   <input
                     type="text"
                     value={scanCode}
                     onChange={(e) => setScanCode(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleScan())}
                     placeholder="Scan QR / Barcode / SKU..."
-                    className="flex-1 h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono bg-white"
+                    className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-slate-200 text-xs font-mono bg-white"
                   />
-                  <Button type="button" size="md" onClick={() => handleScan()}>
+                  <Button type="button" size="md" className="shrink-0" onClick={() => handleScan()}>
                     <ScanLine className="w-4 h-4" /> Scan
                   </Button>
                 </div>
@@ -569,9 +625,27 @@ export const PosBillingPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Payment Method */}
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1.5">Payment Method</label>
+            {/* Payment Method & Split/Partial Payment */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label className="block font-semibold text-slate-700">Payment Method</label>
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-indigo-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={splitPaymentMode}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setSplitPaymentMode(checked);
+                      if (checked && !splitAmount1) {
+                        setSplitAmount1(String(netDue));
+                        setSplitAmount2('0');
+                      }
+                    }}
+                    className="rounded border-slate-300"
+                  />
+                  Split / Partial Payment
+                </label>
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {(['Card', 'UPI', 'Cash', 'Bank Transfer'] as PosPaymentMethod[]).map((m) => (
                   <button
@@ -589,7 +663,62 @@ export const PosBillingPage: React.FC = () => {
                   </button>
                 ))}
               </div>
-              {paymentMethod === 'Cash' && (
+              {splitPaymentMode && (
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {paymentMethod} Amount
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={netDue}
+                        value={splitAmount1}
+                        onChange={(e) => setSplitAmount1(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        2nd Method ({splitMethod2})
+                      </label>
+                      <div className="flex gap-1">
+                        <select
+                          value={splitMethod2}
+                          onChange={(e) => setSplitMethod2(e.target.value as PosPaymentMethod)}
+                          className="h-8 px-1.5 rounded-lg border border-slate-200 bg-white text-[11px]"
+                        >
+                          {(['UPI', 'Card', 'Cash', 'Bank Transfer'] as PosPaymentMethod[]).map((m) => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          min={0}
+                          max={netDue}
+                          value={splitAmount2}
+                          onChange={(e) => setSplitAmount2(e.target.value)}
+                          className="w-full h-8 px-2 rounded-lg border border-slate-200 bg-white tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  {(() => {
+                    const paid = Math.max(0, Number(splitAmount1 || 0)) + Math.max(0, Number(splitAmount2 || 0));
+                    const due = Math.max(0, netDue - paid);
+                    return (
+                      <div className="flex justify-between text-[11px] font-medium pt-1 border-t border-slate-200">
+                        <span className="text-slate-600">Paid Now: {fmt(paid)}</span>
+                        <span className={due > 0 ? 'text-amber-700 font-semibold' : 'text-emerald-700'}>
+                          {due > 0 ? `Balance Due: ${fmt(due)}` : 'Settled in Full'}
+                        </span>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+              {!splitPaymentMode && paymentMethod === 'Cash' && (
                 <div className="mt-2.5 p-2.5 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-2 gap-2.5 items-center text-xs">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">

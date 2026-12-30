@@ -1,8 +1,9 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
-import { useAppStore } from '@/store/useAppStore';
+import { isSalesExecutiveRole, useAppStore } from '@/store/useAppStore';
 import { ALL_NAV_ITEMS, getDefaultTenantRoute } from '@/config/navigation';
 import { AppShell } from '@/components/shell/AppShell';
+import { WorkingModeGate } from '@/components/shell/WorkingModeGate';
 import { ToastContainer } from '@/components/shell/ToastContainer';
 import { LoginPage } from '@/pages/LoginPage';
 import { PlatformDashboardPage } from '@/pages/platform/PlatformDashboardPage';
@@ -64,10 +65,20 @@ const ProtectedRoutes: React.FC = () => {
   const currentUser = useAppStore((s) => s.currentUser);
   const environment = useAppStore((s) => s.environment);
   const activeTenantId = useAppStore((s) => s.activeTenantId);
+  const activeWorkingMode = useAppStore((s) => s.activeWorkingMode);
+  const activeStoreId = useAppStore((s) => s.activeStoreId);
   const tenants = useAppStore((s) => s.tenants);
 
   if (!currentUser) {
     return <Navigate to="/login" replace />;
+  }
+
+  if (
+    environment === 'tenant' &&
+    isSalesExecutiveRole(currentUser.roleCategory) &&
+    (!activeWorkingMode || (activeWorkingMode === 'IN_HOUSE' && !activeStoreId))
+  ) {
+    return <WorkingModeGate />;
   }
 
   const defaultRoute =

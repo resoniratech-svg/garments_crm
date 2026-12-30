@@ -14,6 +14,7 @@ import {
   MapPin,
   Receipt,
   ShoppingBag,
+  Store,
   Target,
   TrendingUp,
   Truck,
@@ -32,7 +33,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useAppStore } from '@/store/useAppStore';
+import { isSalesExecutiveRole, useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
 import { computeAvailableStock } from '@/data/inventoryData';
@@ -77,6 +78,9 @@ export const TenantDashboardPage: React.FC = () => {
   const tenantDailyClosings = useAppStore((s) => s.tenantDailyClosings[s.activeTenantId] ?? []);
   const resolvedApprovalIds = useAppStore((s) => s.resolvedApprovalIds[s.activeTenantId] ?? []);
   const resolveApprovalItem = useAppStore((s) => s.resolveApprovalItem);
+  const activeWorkingMode = useAppStore((s) => s.activeWorkingMode);
+  const activeStoreId = useAppStore((s) => s.activeStoreId);
+  const tenantStores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
 
   const { user, tenant, can, canSeeSensitive, hasCapability, scopeOf, directReportIds } = usePermissions();
 
@@ -171,7 +175,7 @@ export const TenantDashboardPage: React.FC = () => {
       : Math.round(data.kpis.stockValuation * branchShare);
   const liveLowStock =
     stockBalances.length > 0
-      ? scopedStockBalances.filter((b) => computeAvailableStock(b) < b.reorderLevel)
+      ? scopedStockBalances.filter((b) => computeAvailableStock(b) <= b.reorderLevel)
       : [];
   const liveLowStockCount =
     stockBalances.length > 0
@@ -557,13 +561,6 @@ export const TenantDashboardPage: React.FC = () => {
               <Button size="sm" onClick={() => navigate('/pos-billing')}>
                 <ShoppingBag className="w-3.5 h-3.5" />
                 Launch POS Counter
-              </Button>
-            )}
-            {can('quotations', 'create') &&
-              (role === 'field_sales_executive' || role === 'store_sales_executive') && (
-              <Button size="sm" onClick={() => navigate('/quotations')}>
-                <FileText className="w-3.5 h-3.5" />
-                New Quotation
               </Button>
             )}
           </div>
@@ -1194,9 +1191,192 @@ export const TenantDashboardPage: React.FC = () => {
       )}
 
       {/* ==================================================================== */}
-      {/* 3. SALES EXECUTIVE DASHBOARD                                         */}
+      {/* 3. SALES EXECUTIVE DASHBOARD (IN-HOUSE vs FIELD WORKING MODES)       */}
       {/* ==================================================================== */}
-      {(role === 'field_sales_executive' || role === 'store_sales_executive') && (
+      {isSalesExecutiveRole(role) && activeWorkingMode === 'IN_HOUSE' && (() => {
+        const activeStore = tenantStores.find((st) => st.id === activeStoreId) ?? null;
+        const todayDate = getTenantTodayDate(tenant?.timezone);
+        const storePosSales = posSales.filter((s) => s.storeId === activeStoreId);
+        const todayStoreBills = storePosSales.filter((s) => s.date === todayDate);
+        const todayStoreRevenue = todayStoreBills.reduce((sum, s) => sum + s.grandTotal, 0);
+        const myStoreSalesTotal =
+          storePosSales
+            .filter((s) => s.cashierId === user.id)
+            .reduce((sum, s) => sum + s.grandTotal, 0) +
+          tenantOrders
+            .filter(
+              (o) =>
+                o.ownerId === user.id &&
+                o.salesChannel === 'IN_HOUSE' &&
+                o.warehouseId === activeStoreId &&
+                o.status !== 'Cancelled'
+            )
+            .reduce((sum, o) => sum + o.grandTotal, 0);
+        const storeStockBalances = stockBalances.filter((b) => b.warehouseId === activeStoreId);
+        const storeLowStockBalances = storeStockBalances.filter(
+          (b) => computeAvailableStock(b) <= b.reorderLevel
+        );
+        const openQuotations = tenantQuotations.filter(
+          (q) =>
+            (scopeOf('quotations') !== 'own' || q.ownerId === user.id) &&
+            (q.status === 'Draft' || q.status === 'Sent')
+        );
+
+        return (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Store className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-semibold text-slate-900">
+                      {activeStore ? activeStore.name : 'Authorized Store'}
+                    </p>
+                    {activeStore?.code && (
+                      <span className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-[11px] font-semibold text-indigo-700">
+                        {activeStore.code}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[12px] text-slate-600">
+                    In-House Store Workspace • Stock & POS billing scoped strictly to this store
+                  </p>
+                </div>
+              </div>
+              {can('pos_billing', 'create') && (
+                <Button size="sm" onClick={() => navigate('/pos-billing')}>
+                  <ShoppingBag className="w-3.5 h-3.5" />
+                  Launch POS Billing
+                </Button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              <StatCard
+                label="Today's Store Bills"
+                value={todayStoreBills.length}
+                delta={fmt(todayStoreRevenue)}
+                deltaTone="positive"
+                subtitle={activeStore?.name ?? 'Active Store'}
+                icon={<Receipt className="w-4 h-4" />}
+                onClick={() => navigate('/sales-history')}
+              />
+              <StatCard
+                label="My Store Sales"
+                value={fmt(myStoreSalesTotal)}
+                delta={`${storePosSales.filter((s) => s.cashierId === user.id).length} POS bills`}
+                deltaTone="neutral"
+                subtitle="POS & In-House orders"
+                icon={<ShoppingBag className="w-4 h-4" />}
+                onClick={() => navigate('/sales-history')}
+              />
+              <StatCard
+                label="My Monthly Target"
+                value={fmt(liveMyAchieved)}
+                delta={`${Math.round((liveMyAchieved / Math.max(1, liveMyTarget)) * 100)}% Achieved`}
+                deltaTone="positive"
+                subtitle={`Goal: ${fmt(liveMyTarget)}`}
+                icon={<Target className="w-4 h-4" />}
+                onClick={() => navigate('/sales-targets')}
+              />
+              <StatCard
+                label="Store Low-Stock Alerts"
+                value={storeLowStockBalances.length}
+                delta={`${storeStockBalances.length} SKUs in store`}
+                deltaTone={storeLowStockBalances.length > 0 ? 'warning' : 'positive'}
+                subtitle="Below reorder threshold"
+                icon={<AlertTriangle className="w-4 h-4" />}
+                onClick={() => navigate('/inventory')}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <Card className="lg:col-span-7">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Recent Store Sales & Open Quotations</CardTitle>
+                    <CardDescription>
+                      Live bills at {activeStore?.name ?? 'selected store'} • {openQuotations.length} open quote(s)
+                    </CardDescription>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => navigate('/sales-history')}>
+                    Sales history
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {storePosSales.length === 0 ? (
+                    <EmptyState
+                      icon={<ShoppingBag className="w-5 h-5" />}
+                      title="No bills recorded in this store yet"
+                      description="Launch POS Billing to create a store invoice or check out a walk-in customer."
+                    />
+                  ) : (
+                    storePosSales.slice(0, 4).map((bill) => (
+                      <div key={bill.id} className="p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-slate-900">
+                            {bill.billNumber} • {bill.customerName}
+                          </p>
+                          <p className="text-[13px] text-slate-600 mt-0.5">
+                            {bill.date} {bill.timestamp.includes('T') ? bill.timestamp.slice(11, 16) : bill.timestamp} • {bill.paymentMethod} • {bill.lines.length} item(s)
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-xs font-semibold text-slate-900">{fmt(bill.grandTotal)}</p>
+                          <StatusPill tone={bill.paymentStatus === 'Partial' ? 'warning' : 'success'}>
+                            {bill.paymentStatus === 'Partial' ? 'Partial' : bill.status}
+                          </StatusPill>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card className="lg:col-span-5">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Quick Store Actions</CardTitle>
+                    <CardDescription>In-House store & counter workflows</CardDescription>
+                  </div>
+                </CardHeader>
+                <CardContent className="grid grid-cols-1 gap-2.5">
+                  {[
+                    ...(can('pos_billing', 'create')
+                      ? [{ label: 'Launch POS / Counter Billing', path: '/pos-billing', desc: 'Scan SKUs, apply permitted discounts & bill customer' }]
+                      : []),
+                    { label: 'View Store Stock Availability', path: '/inventory', desc: 'Check live SKU stock at your active store' },
+                    ...(can('sales_history', 'view')
+                      ? [{ label: 'Sales History & Returns', path: '/sales-history', desc: 'Review store bills, process returns & exchanges' }]
+                      : []),
+                    ...(can('quotations', 'create')
+                      ? [{ label: 'Create Customer Quotation', path: '/quotations', desc: 'Prepare store quote & convert to sales order' }]
+                      : []),
+                    { label: 'Record Shift Attendance', path: '/attendance', desc: 'Log store shift check-in & check-out' },
+                  ].map((act) => (
+                    <button
+                      key={act.label}
+                      type="button"
+                      onClick={() => navigate(act.path)}
+                      className="p-3 rounded-xl border border-slate-200 hover:border-accent-border hover:bg-accent-soft/30 text-left flex items-center justify-between transition-all"
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900">{act.label}</p>
+                        <p className="text-[13px] text-slate-600">{act.desc}</p>
+                      </div>
+                      <ArrowUpRight className="w-4 h-4 text-accent shrink-0" />
+                    </button>
+                  ))}
+                </CardContent>
+              </Card>
+            </div>
+          </>
+        );
+      })()}
+
+      {isSalesExecutiveRole(role) && activeWorkingMode !== 'IN_HOUSE' && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <StatCard

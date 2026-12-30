@@ -4,6 +4,7 @@ import { Check, CheckCircle2, FileCheck2, Lock, ShoppingBag, Wallet } from 'luci
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
+import { getTenantTodayDate } from '@/utils/date';
 import {
   Button,
   Card,
@@ -27,6 +28,7 @@ export const DailyClosingPage: React.FC = () => {
   const approveDailyClosing = useAppStore((s) => s.approveDailyClosing);
 
   const { tenant, can, hasCapability } = usePermissions();
+  const tenantToday = getTenantTodayDate(tenant?.timezone);
 
   const [storeId, setStoreId] = useState(stores[0]?.id ?? '');
   const [openingFloat, setOpeningFloat] = useState<number>(5000);
@@ -34,8 +36,11 @@ export const DailyClosingPage: React.FC = () => {
   const [notes, setNotes] = useState('');
 
   const todaySales = useMemo(
-    () => posSales.filter((s) => s.storeId === (storeId || stores[0]?.id) && s.date === '2026-12-10'),
-    [posSales, storeId, stores]
+    () =>
+      posSales.filter(
+        (s) => s.storeId === (storeId || stores[0]?.id) && s.date === tenantToday
+      ),
+    [posSales, storeId, stores, tenantToday]
   );
 
   if (!tenant) return null;

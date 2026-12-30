@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { getTodayIsoDate } from '@/utils/gps';
+import {
+  createReorderRequestPure,
+  fulfilReorderRequestPure,
+  migrateLegacyReorderRecord,
+} from './reorderHelpers';
+import { getTodayIsoDate, hasSalesExecutiveCheckedInToday } from '@/utils/gps';
 import {
   AttendanceRecord,
   CalendarMeetingRecord,
@@ -35,6 +40,7 @@ import {
   PlatformAuditItem,
   PlatformCompanyRecord,
   PlatformPlanDef,
+  PosPaymentAllocation,
   PosPaymentMethod,
   PosSaleRecord,
   ProductAttributeDef,
@@ -43,14 +49,16 @@ import {
   LabelHistoryRecord,
   QuotationRecord,
   QuotationStatus,
-  ReorderFulfillmentType,
+  ReorderFulfilmentEntry,
   ReorderRequestRecord,
   ReturnExchangeRecord,
   ReturnResolution,
   RoleCategory,
   RoleTemplate,
+  SalesChannel,
   SalesOrderRecord,
   SalesTargetRecord,
+  SalesWorkingMode,
   ScheduleEventType,
   StockBalanceRecord,
   StockMovementRecord,
@@ -182,6 +190,9 @@ interface AppState {
   currentUser: UserAccount | null;
   activeTenantId: TenantId;
   environment: EnvironmentMode;
+  activeWorkingMode: SalesWorkingMode | null;
+  activeStoreId: string | null;
+  lastUsedSalesPrefs: Record<string, { mode?: SalesWorkingMode; storeId?: string }>;
   sidebarCollapsed: boolean;
   mobileMenuOpen: boolean;
   commandSearchOpen: boolean;
@@ -267,6 +278,8 @@ interface AppState {
     password: string;
   }) => { ok: boolean; error?: string };
   switchTenantDemo: (tenantId: TenantId) => void;
+  setWorkingMode: (mode: SalesWorkingMode, storeId?: string | null) => { ok: boolean; error?: string };
+  setActiveStore: (storeId: string) => { ok: boolean; error?: string };
   signOut: () => void;
   toggleSidebar: () => void;
   setMobileMenuOpen: (open: boolean) => void;
@@ -405,7 +418,8 @@ interface AppState {
   }) => boolean;
   cancelLeave: (leaveId: string) => void;
   upsertFieldVisit: (visit: FieldVisitRecord, isNew: boolean) => void;
-  createTask: (task: Omit<TaskRecord, 'id' | 'updatedAt' | 'reviewStatus'>) => TaskRecord;
+  deleteFieldVisit: (visitId: string) => void;
+  createTask: (task: Omit<TaskRecord, 'id' | 'updatedAt' | 'reviewStatus'>) => TaskRecord | null;
   updateTaskProgress: (params: {
     taskId: string;
     status: TaskStatus;
@@ -492,17 +506,16 @@ interface AppState {
   updateReorderLevel: (balanceId: string, reorderLevel: number) => void;
   createReorderRequest: (params: {
     balanceId: string;
-    fulfillmentType: ReorderFulfillmentType;
     requestedQty: number;
-    sourceWarehouseId?: string;
-    supplierName?: string;
-    notes?: string;
+    remarks?: string;
   }) => { ok: boolean; error?: string; record?: ReorderRequestRecord };
-  receiveReorderRequest: (
-    reorderId: string,
-    receivedQty?: number
-  ) => { ok: boolean; error?: string };
-  cancelReorderRequest: (reorderId: string) => void;
+  fulfilReorderRequest: (params: {
+    reorderId: string;
+    sourceWarehouseId: string;
+    fulfilledQty: number;
+    fulfilmentTransactionId?: string;
+    notes?: string;
+  }) => { ok: boolean; error?: string; fulfilmentEntry?: ReorderFulfilmentEntry };
   createStockTransfer: (params: {
     sourceWarehouseId: string;
     destWarehouseId: string;
@@ -545,7 +558,7 @@ interface AppState {
     deliveryDate: string;
     submitForApproval: boolean;
     initialStatus?: 'Draft' | 'Confirmed';
-  }) => SalesOrderRecord;
+  }) => SalesOrderRecord | null;
   confirmSalesOrder: (orderId: string) => { ok: boolean; error?: string };
   cancelSalesOrder: (orderId: string) => void;
   deleteSalesOrder: (orderId: string) => void;
@@ -586,6 +599,8 @@ interface AppState {
     orderDiscountPct: number;
     applyStoreCredit: boolean;
     paymentMethod: PosPaymentMethod;
+    paymentBreakdown?: PosPaymentAllocation[];
+    paidAmount?: number;
   }) => { ok: boolean; error?: string; sale?: PosSaleRecord };
   createReturnRequest: (params: {
     sourceBillNumber: string;
@@ -602,7 +617,7 @@ interface AppState {
     resolution: ReturnResolution;
     exchangeVariantId?: string;
     exchangeReason?: string;
-  }) => ReturnExchangeRecord;
+  }) => ReturnExchangeRecord | null;
   inspectReturn: (params: {
     returnId: string;
     outcome: 'Accepted for Restock' | 'Damaged / Non-Sellable' | 'Rejected';
@@ -704,12 +719,91 @@ const initialNotifications: Record<string, NotificationItem[]> = {
   ],
 };
 
+export function isSalesExecutiveRole(role?: RoleCategory | null): boolean {
+  return role === 'field_sales_executive' || role === 'store_sales_executive';
+}
+
+export function getAuthorizedModesForUser(user?: UserAccount | null): SalesWorkingMode[] {
+  if (!user || !isSalesExecutiveRole(user.roleCategory)) return [];
+  if (user.authorizedWorkingModes && user.authorizedWorkingModes.length > 0) {
+    return user.authorizedWorkingModes;
+  }
+  return user.roleCategory === 'store_sales_executive' ? ['IN_HOUSE'] : ['FIELD'];
+}
+
+export function getAuthorizedStoreIdsForUser(
+  user: UserAccount | null | undefined,
+  tenantStores: OrgStore[]
+): string[] {
+  if (!user) return [];
+  const validStoreSet = new Set(tenantStores.map((s) => s.id));
+  if (user.authorizedStoreIds && user.authorizedStoreIds.length > 0) {
+    return user.authorizedStoreIds.filter((id) => validStoreSet.has(id));
+  }
+  const legacyStoreId = (user as EmployeeRecord).storeId;
+  if (legacyStoreId && validStoreSet.has(legacyStoreId)) {
+    return [legacyStoreId];
+  }
+  return [];
+}
+
+export function resolveInitialSalesSession(
+  user: UserAccount | null | undefined,
+  tenantStores: OrgStore[],
+  lastPref?: { mode?: SalesWorkingMode; storeId?: string }
+): { activeWorkingMode: SalesWorkingMode | null; activeStoreId: string | null } {
+  if (!user) return { activeWorkingMode: null, activeStoreId: null };
+  if (!isSalesExecutiveRole(user.roleCategory)) {
+    const legacyStoreId = (user as EmployeeRecord).storeId;
+    return {
+      activeWorkingMode: null,
+      activeStoreId:
+        legacyStoreId && tenantStores.some((s) => s.id === legacyStoreId)
+          ? legacyStoreId
+          : null,
+    };
+  }
+  const modes = getAuthorizedModesForUser(user);
+  const authStores = getAuthorizedStoreIdsForUser(user, tenantStores);
+
+  const pickStoreForInHouse = (): string | null => {
+    if (authStores.length === 1) return authStores[0];
+    if (user.defaultStoreId && authStores.includes(user.defaultStoreId)) {
+      return user.defaultStoreId;
+    }
+    if (lastPref?.storeId && authStores.includes(lastPref.storeId)) {
+      return lastPref.storeId;
+    }
+    return null;
+  };
+
+  if (modes.length === 1) {
+    if (modes[0] === 'FIELD') {
+      return { activeWorkingMode: 'FIELD', activeStoreId: null };
+    }
+    return { activeWorkingMode: 'IN_HOUSE', activeStoreId: pickStoreForInHouse() };
+  }
+
+  // Both modes authorized: auto-select only if an explicit defaultWorkingMode is set
+  if (user.defaultWorkingMode && modes.includes(user.defaultWorkingMode)) {
+    if (user.defaultWorkingMode === 'FIELD') {
+      return { activeWorkingMode: 'FIELD', activeStoreId: null };
+    }
+    return { activeWorkingMode: 'IN_HOUSE', activeStoreId: pickStoreForInHouse() };
+  }
+
+  return { activeWorkingMode: null, activeStoreId: null };
+}
+
 export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
   currentUser: null,
   activeTenantId: 'alpha',
   environment: 'tenant',
+  activeWorkingMode: null,
+  activeStoreId: null,
+  lastUsedSalesPrefs: {},
   sidebarCollapsed: false,
   mobileMenuOpen: false,
   commandSearchOpen: false,
@@ -858,11 +952,19 @@ export const useAppStore = create<AppState>()(
     const tenantConfig = get().tenants[targetTenantId];
     if (!matchedUser || !tenantConfig) return;
 
+    const prefKey = `${targetTenantId}:${matchedUser.id}`;
+    const resolved = resolveInitialSalesSession(
+      matchedUser,
+      get().tenantStores[targetTenantId] ?? [],
+      get().lastUsedSalesPrefs[prefKey]
+    );
     applyTenantCssVariables(tenantConfig);
     set({
       currentUser: matchedUser,
       activeTenantId: targetTenantId,
       environment: 'tenant',
+      activeWorkingMode: resolved.activeWorkingMode,
+      activeStoreId: resolved.activeStoreId,
       mobileMenuOpen: false,
     });
     get().addToast({
@@ -888,11 +990,19 @@ export const useAppStore = create<AppState>()(
       return;
     }
 
+    const prefKey = `${tid}:${target.id}`;
+    const resolved = resolveInitialSalesSession(
+      target,
+      get().tenantStores[tid] ?? [],
+      get().lastUsedSalesPrefs[prefKey]
+    );
     applyTenantCssVariables(tenantConfig);
     set({
       currentUser: target,
       activeTenantId: tid,
       environment: 'tenant',
+      activeWorkingMode: resolved.activeWorkingMode,
+      activeStoreId: resolved.activeStoreId,
       mobileMenuOpen: false,
     });
     get().addToast({
@@ -986,11 +1096,19 @@ export const useAppStore = create<AppState>()(
       };
     }
 
+    const prefKey = `${matchedTenant.id}:${foundUser.id}`;
+    const resolved = resolveInitialSalesSession(
+      foundUser,
+      get().tenantStores[matchedTenant.id] ?? [],
+      get().lastUsedSalesPrefs[prefKey]
+    );
     applyTenantCssVariables(matchedTenant);
     set({
       currentUser: foundUser,
       activeTenantId: matchedTenant.id,
       environment: 'tenant',
+      activeWorkingMode: resolved.activeWorkingMode,
+      activeStoreId: resolved.activeStoreId,
       mobileMenuOpen: false,
     });
     get().addToast({
@@ -1034,10 +1152,92 @@ export const useAppStore = create<AppState>()(
     });
   },
 
+  setWorkingMode: (mode, storeId) => {
+    const user = get().currentUser;
+    const tid = get().activeTenantId;
+    if (!user || !isSalesExecutiveRole(user.roleCategory)) {
+      return { ok: false, error: 'Working mode is only applicable to Sales Executive accounts.' };
+    }
+    const modes = getAuthorizedModesForUser(user);
+    if (!modes.includes(mode)) {
+      return { ok: false, error: 'You are not authorized for this working mode.' };
+    }
+    const tenantStores = get().tenantStores[tid] ?? [];
+    const authStores = getAuthorizedStoreIdsForUser(user, tenantStores);
+
+    let resolvedStoreId: string | null = null;
+    if (mode === 'IN_HOUSE') {
+      if (authStores.length === 0) {
+        return {
+          ok: false,
+          error: 'No authorized store assigned for In-House Sales. Contact your administrator.',
+        };
+      }
+      if (storeId !== undefined && storeId !== null) {
+        if (!authStores.includes(storeId)) {
+          return { ok: false, error: 'Selected store is not in your authorized store assignments.' };
+        }
+        resolvedStoreId = storeId;
+      } else if (authStores.length === 1) {
+        resolvedStoreId = authStores[0];
+      } else if (user.defaultStoreId && authStores.includes(user.defaultStoreId)) {
+        resolvedStoreId = user.defaultStoreId;
+      } else {
+        const prefStore = get().lastUsedSalesPrefs[`${tid}:${user.id}`]?.storeId;
+        resolvedStoreId = prefStore && authStores.includes(prefStore) ? prefStore : null;
+      }
+    }
+
+    const prefKey = `${tid}:${user.id}`;
+    set((s) => ({
+      activeWorkingMode: mode,
+      activeStoreId: resolvedStoreId,
+      lastUsedSalesPrefs: {
+        ...s.lastUsedSalesPrefs,
+        [prefKey]: {
+          mode,
+          storeId: resolvedStoreId ?? s.lastUsedSalesPrefs[prefKey]?.storeId,
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
+  setActiveStore: (storeId) => {
+    const user = get().currentUser;
+    const tid = get().activeTenantId;
+    if (!user) return { ok: false, error: 'No active session.' };
+    const tenantStores = get().tenantStores[tid] ?? [];
+    if (!tenantStores.some((s) => s.id === storeId)) {
+      return { ok: false, error: 'Store not found in active tenant.' };
+    }
+    if (isSalesExecutiveRole(user.roleCategory)) {
+      const authStores = getAuthorizedStoreIdsForUser(user, tenantStores);
+      if (!authStores.includes(storeId)) {
+        return { ok: false, error: 'Unauthorized store selection.' };
+      }
+    }
+    const prefKey = `${tid}:${user.id}`;
+    set((s) => ({
+      activeStoreId: storeId,
+      lastUsedSalesPrefs: {
+        ...s.lastUsedSalesPrefs,
+        [prefKey]: {
+          ...s.lastUsedSalesPrefs[prefKey],
+          mode: s.activeWorkingMode ?? s.lastUsedSalesPrefs[prefKey]?.mode,
+          storeId,
+        },
+      },
+    }));
+    return { ok: true };
+  },
+
   signOut: () => {
     applyTenantCssVariables(null);
     set({
       currentUser: null,
+      activeWorkingMode: null,
+      activeStoreId: null,
       notificationsDrawerOpen: false,
       commandSearchOpen: false,
       mobileMenuOpen: false,
@@ -1957,6 +2157,20 @@ export const useAppStore = create<AppState>()(
   upsertLead: (lead, isNew) => {
     const tid = get().activeTenantId;
     const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before adding or editing leads.',
+        tone: 'error',
+      });
+      return;
+    }
     set((s) => {
       const list = s.tenantLeads[tid] ?? [];
       const acts = s.activities[tid] ?? [];
@@ -2195,6 +2409,20 @@ export const useAppStore = create<AppState>()(
   upsertCustomer: (customer, isNew) => {
     const tid = get().activeTenantId;
     const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before adding or editing customers.',
+        tone: 'error',
+      });
+      return;
+    }
     set((s) => {
       const list = s.tenantCustomers[tid] ?? [];
       const acts = s.activities[tid] ?? [];
@@ -2361,6 +2589,21 @@ export const useAppStore = create<AppState>()(
 
   addCallLog: (call, createFollowUpTask) => {
     const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before logging customer calls.',
+        tone: 'error',
+      });
+      return;
+    }
     const callDate = call.callDate ?? CRM_TODAY_DATE;
     const followUpTime = call.followUpTime ?? '11:00';
     const branchId = get().currentUser?.branchId ?? `${tid}-b1`;
@@ -3056,6 +3299,21 @@ export const useAppStore = create<AppState>()(
 
   upsertFieldVisit: (visit, isNew) => {
     const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before scheduling or updating field visits.',
+        tone: 'error',
+      });
+      return;
+    }
     set((s) => {
       const list = s.tenantVisits[tid] ?? [];
       const acts = s.activities[tid] ?? [];
@@ -3165,8 +3423,53 @@ export const useAppStore = create<AppState>()(
     });
   },
 
+  deleteFieldVisit: (visitId) => {
+    const tid = get().activeTenantId;
+    const existing = (get().tenantVisits[tid] ?? []).find((v) => v.id === visitId);
+    if (!existing) return;
+    set((s) => ({
+      tenantVisits: {
+        ...s.tenantVisits,
+        [tid]: (s.tenantVisits[tid] ?? []).filter((v) => v.id !== visitId),
+      },
+      activities: {
+        ...s.activities,
+        [tid]: (s.activities[tid] ?? []).filter(
+          (a) => a.linkedVisitId !== visitId && !a.id.startsWith(`${tid}-act-vis-${visitId}`)
+        ),
+      },
+    }));
+    get().logTenantAudit({
+      action: `Deleted Field Journey (${existing.plannedDate})`,
+      module: 'Attendance & Field Visits',
+      recordRef: existing.id,
+      outcome: 'Success',
+      changeSummary: `Removed journey for ${existing.employeeName} (${existing.customerName})`,
+    });
+    get().addToast({
+      title: 'Field journey deleted',
+      description: `Removed ${existing.plannedDate} journey for ${existing.employeeName}.`,
+      tone: 'info',
+    });
+  },
+
   createTask: (taskInput) => {
     const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before creating tasks.',
+        tone: 'error',
+      });
+      return null;
+    }
     const derivedIsOverdue = Boolean(
       taskInput.status !== 'Completed' && taskInput.dueDate && taskInput.dueDate < CRM_TODAY_DATE
     );
@@ -3241,6 +3544,20 @@ export const useAppStore = create<AppState>()(
   updateTaskProgress: ({ taskId, status, progressNote, completionRemarks }) => {
     const tid = get().activeTenantId;
     const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before updating task progress.',
+        tone: 'error',
+      });
+      return;
+    }
     const existing = (get().tenantTasks[tid] ?? []).find((t) => t.id === taskId);
     if (!existing) return;
     if (existing.reviewStatus === 'Verified' || existing.status === 'Completed') {
@@ -3405,6 +3722,21 @@ export const useAppStore = create<AppState>()(
 
   upsertMeeting: (meeting, isNew) => {
     const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before scheduling or updating meetings.',
+        tone: 'error',
+      });
+      return;
+    }
     set((s) => {
       const list = s.tenantMeetings[tid] ?? [];
       const acts = s.activities[tid] ?? [];
@@ -3486,6 +3818,21 @@ export const useAppStore = create<AppState>()(
     attendees,
   }) => {
     const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before creating schedule events.',
+        tone: 'error',
+      });
+      return;
+    }
     const currentUser = get().currentUser;
     const employees = get().tenantEmployees[tid] ?? [];
     const customers = get().tenantCustomers[tid] ?? [];
@@ -3522,7 +3869,7 @@ export const useAppStore = create<AppState>()(
         reminderSet: hasReminder,
       });
 
-      if (hasReminder) {
+      if (hasReminder && created) {
         set((s) => ({
           tenantNotifications: {
             ...s.tenantNotifications,
@@ -3675,6 +4022,21 @@ export const useAppStore = create<AppState>()(
     cancelReason,
   }) => {
     const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before updating schedule events.',
+        tone: 'error',
+      });
+      return;
+    }
     if (source === 'task') {
       const task = (get().tenantTasks[tid] ?? []).find((t) => t.id === id);
       if (!task) return;
@@ -4804,215 +5166,169 @@ export const useAppStore = create<AppState>()(
     return { ok: true };
   },
 
-  createReorderRequest: ({
-    balanceId,
-    fulfillmentType,
-    requestedQty,
-    sourceWarehouseId,
-    supplierName,
-    notes,
-  }) => {
+  createReorderRequest: ({ balanceId, requestedQty, remarks }) => {
     const tid = get().activeTenantId;
     const actor = get().currentUser;
     const balances = get().tenantStockBalances[tid] ?? [];
     const existingList = get().tenantReorderRequests[tid] ?? [];
-    const warehouses = get().tenantWarehouses[tid] ?? [];
     const stores = get().tenantStores[tid] ?? [];
-    const allLocations = [...warehouses, ...stores];
+    const warehouses = get().tenantWarehouses[tid] ?? [];
+    const products = get().tenantProducts[tid] ?? [];
 
-    const bal = balances.find((b) => b.id === balanceId);
-    if (!bal) return { ok: false, error: 'Stock balance record not found.' };
-
-    const qty = Math.round(requestedQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      return { ok: false, error: 'Reorder quantity must be greater than zero.' };
-    }
-
-    const hasOpen = existingList.some(
-      (r) =>
-        r.balanceId === balanceId &&
-        (r.status === 'Requested' || r.status === 'Ordered' || r.status === 'In Transit')
-    );
-    if (hasOpen) {
-      return {
-        ok: false,
-        error: `An open reorder already exists for ${bal.sku} at ${bal.warehouseName}.`,
-      };
-    }
-
-    const avail = computeAvailableStock(bal);
-    let linkedTransferId: string | undefined;
-    let sourceWarehouseName: string | undefined;
-
-    if (fulfillmentType === 'Warehouse Transfer') {
-      if (!sourceWarehouseId) {
-        return { ok: false, error: 'Select a source warehouse or store for transfer.' };
-      }
-      const trfRes = get().createStockTransfer({
-        sourceWarehouseId,
-        destWarehouseId: bal.warehouseId,
-        items: [
-          {
-            variantId: bal.variantId,
-            productId: bal.productId,
-            productName: bal.productName,
-            sku: bal.sku,
-            quantity: qty,
-          },
-        ],
-        requiresApproval: false,
-        reason: 'Low-Stock Replenishment Reorder',
-        notes: notes?.trim() || `Reorder for ${bal.sku} at ${bal.warehouseName}`,
-      });
-      if (!trfRes.ok) {
-        return { ok: false, error: trfRes.error || 'Could not create stock transfer.' };
-      }
-      linkedTransferId = trfRes.transfer?.id;
-      sourceWarehouseName = allLocations.find((l) => l.id === sourceWarehouseId)?.name;
-    }
-
-    const reorderNumber = `RO-${tid.toUpperCase().slice(0, 4)}-${1001 + existingList.length}`;
-    const record: ReorderRequestRecord = {
-      id: `${tid}-ro-${Date.now().toString(36)}`,
-      reorderNumber,
+    const res = createReorderRequestPure({
       tenantId: tid,
-      balanceId: bal.id,
-      productId: bal.productId,
-      variantId: bal.variantId,
-      sku: bal.sku,
-      productName: bal.productName,
-      targetWarehouseId: bal.warehouseId,
-      targetWarehouseName: bal.warehouseName,
-      fulfillmentType,
-      sourceWarehouseId: fulfillmentType === 'Warehouse Transfer' ? sourceWarehouseId : undefined,
-      sourceWarehouseName,
-      supplierName:
-        fulfillmentType === 'Supplier Purchase'
-          ? supplierName?.trim() || 'Primary Garment Supplier'
-          : undefined,
-      currentAvailable: avail,
-      reorderLevel: bal.reorderLevel,
-      requestedQty: qty,
-      receivedQty: 0,
-      estimatedUnitCost: bal.costPrice,
-      status: fulfillmentType === 'Warehouse Transfer' ? 'Requested' : 'Ordered',
-      requestedBy: actor?.name ?? 'Inventory Manager',
-      requestedAt: nowLabel(),
-      linkedTransferId,
-      notes: notes?.trim() || undefined,
-    };
+      actor,
+      balanceId,
+      requestedQty,
+      remarks,
+      balances,
+      stores,
+      warehouses,
+      products,
+      existingReorders: existingList,
+      timestamp: nowLabel(),
+    });
 
+    if (!res.ok || !res.record || !res.nextReorders) {
+      return { ok: false, error: res.error || 'Could not create reorder request.' };
+    }
+
+    const record = res.record;
     set((s) => ({
       tenantReorderRequests: {
         ...s.tenantReorderRequests,
-        [tid]: [record, ...(s.tenantReorderRequests[tid] ?? [])],
+        [tid]: res.nextReorders!,
       },
-      tenantNotifications:
-        fulfillmentType === 'Supplier Purchase'
-          ? {
-              ...s.tenantNotifications,
-              [tid]: [
-                {
-                  id: `${tid}-ro-notif-${Date.now().toString(36)}`,
-                  title: `Reorder ${reorderNumber} placed`,
-                  message: `${qty} units of ${bal.sku} ordered for ${bal.warehouseName} (${record.supplierName}).`,
-                  timestamp: 'Just now',
-                  read: false,
-                  category: 'inventory',
-                  targetRoute: '/inventory',
-                },
-                ...(s.tenantNotifications[tid] ?? []),
-              ],
-            }
-          : s.tenantNotifications,
+      tenantNotifications: {
+        ...s.tenantNotifications,
+        [tid]: [
+          {
+            id: `${tid}-ro-notif-${Date.now().toString(36)}`,
+            title: `Store Reorder ${record.reorderNumber} — ${record.storeName}`,
+            message: `${record.storeName} requested ${record.requestedQty} units of ${record.sku} (${record.productName}).`,
+            timestamp: 'Just now',
+            read: false,
+            category: 'inventory',
+            targetRoute: '/inventory',
+            requiredModule: 'inventory',
+          },
+          ...(s.tenantNotifications[tid] ?? []),
+        ],
+      },
     }));
 
+    get().logTenantAudit({
+      action: `Created Reorder ${record.reorderNumber}`,
+      module: 'Inventory',
+      recordRef: record.reorderNumber,
+      outcome: 'Success',
+      changeSummary: `${record.storeName} requested ${record.requestedQty} × ${record.sku}`,
+    });
+
     get().addToast({
-      title: `Reorder ${reorderNumber} created`,
-      description:
-        fulfillmentType === 'Warehouse Transfer'
-          ? `Linked transfer from ${sourceWarehouseName ?? 'Source'} to ${bal.warehouseName} (${qty} units).`
-          : `Supplier purchase order logged for ${qty} units of ${bal.sku}.`,
+      title: `Reorder ${record.reorderNumber} submitted`,
+      description: `${record.storeName} requested ${record.requestedQty} units of ${record.sku}.`,
       tone: 'success',
     });
 
     return { ok: true, record };
   },
 
-  receiveReorderRequest: (reorderId, receivedQty) => {
+  fulfilReorderRequest: ({
+    reorderId,
+    sourceWarehouseId,
+    fulfilledQty,
+    fulfilmentTransactionId,
+    notes,
+  }) => {
     const tid = get().activeTenantId;
-    const list = get().tenantReorderRequests[tid] ?? [];
-    const req = list.find((r) => r.id === reorderId);
-    if (!req) return { ok: false, error: 'Reorder request not found.' };
-    if (req.status === 'Received' || req.status === 'Cancelled') {
-      return { ok: false, error: `Reorder is already ${req.status}.` };
-    }
+    const actor = get().currentUser;
+    const reorders = get().tenantReorderRequests[tid] ?? [];
+    const balances = get().tenantStockBalances[tid] ?? [];
+    const movements = get().tenantStockMovements[tid] ?? [];
+    const warehouses = get().tenantWarehouses[tid] ?? [];
+    const stores = get().tenantStores[tid] ?? [];
+    const products = get().tenantProducts[tid] ?? [];
 
-    const qty = Math.round(receivedQty ?? req.requestedQty);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      return { ok: false, error: 'Received quantity must be greater than zero.' };
-    }
-
-    const opRes = get().recordStockOperation({
-      variantId: req.variantId,
-      warehouseId: req.targetWarehouseId,
-      type: 'Receipt',
-      quantity: qty,
-      reason: 'Reorder Stock-In Receipt',
-      reference: req.reorderNumber,
-      supplier: req.supplierName,
-      remarks: req.supplierName
-        ? `Received from ${req.supplierName}${req.notes ? ` • ${req.notes}` : ''}`
-        : req.notes,
+    const res = fulfilReorderRequestPure({
+      tenantId: tid,
+      actor,
+      reorderId,
+      sourceWarehouseId,
+      fulfilledQty,
+      fulfilmentTransactionId,
+      notes,
+      reorders,
+      balances,
+      movements,
+      warehouses,
+      stores,
+      products,
+      timestamp: nowLabel(),
     });
-    if (!opRes.ok) {
-      return { ok: false, error: opRes.error || 'Failed to post stock receipt.' };
+
+    if (
+      !res.ok ||
+      !res.fulfilmentEntry ||
+      !res.nextReorders ||
+      !res.nextBalances ||
+      !res.nextMovements
+    ) {
+      return { ok: false, error: res.error || 'Could not fulfil reorder request.' };
     }
 
+    const entry = res.fulfilmentEntry;
+    const nextBalances = res.nextBalances;
+    const req = reorders.find((r) => r.id === reorderId)!;
+    const nextProducts = products.map((p) => {
+      if (p.id !== req.productId) return p;
+      return {
+        ...p,
+        variants: p.variants.map((v) => {
+          if (v.id !== req.variantId) return v;
+          const totalOnHand = nextBalances
+            .filter((b) => b.variantId === v.id)
+            .reduce((sum, b) => sum + b.onHand, 0);
+          return { ...v, stockOnHand: totalOnHand };
+        }),
+      };
+    });
+
+    // Single atomic state commit for warehouse deduction, store addition, ledger entries, and reorder progress
     set((s) => ({
+      tenantStockBalances: {
+        ...s.tenantStockBalances,
+        [tid]: nextBalances,
+      },
+      tenantStockMovements: {
+        ...s.tenantStockMovements,
+        [tid]: res.nextMovements!,
+      },
       tenantReorderRequests: {
         ...s.tenantReorderRequests,
-        [tid]: (s.tenantReorderRequests[tid] ?? []).map((r) =>
-          r.id === reorderId
-            ? {
-                ...r,
-                status: 'Received',
-                receivedQty: qty,
-                receivedAt: nowLabel(),
-              }
-            : r
-        ),
+        [tid]: res.nextReorders!,
+      },
+      tenantProducts: {
+        ...s.tenantProducts,
+        [tid]: nextProducts,
       },
     }));
 
+    get().logTenantAudit({
+      action: `Fulfilled Reorder ${req.reorderNumber} (+${entry.fulfilledQty})`,
+      module: 'Inventory',
+      recordRef: req.reorderNumber,
+      outcome: 'Success',
+      changeSummary: `${entry.sourceWarehouseName} (-${entry.fulfilledQty}) → ${req.storeName} (+${entry.fulfilledQty}) • Tx ${entry.id}`,
+    });
+
     get().addToast({
-      title: `${req.reorderNumber} received (+${qty} ${req.sku})`,
-      description: `Stock posted to ${req.targetWarehouseName}.`,
+      title: `Fulfilled ${entry.fulfilledQty} × ${req.sku}`,
+      description: `Deducted from ${entry.sourceWarehouseName} and added to ${req.storeName}.`,
       tone: 'success',
     });
-    return { ok: true };
-  },
 
-  cancelReorderRequest: (reorderId) => {
-    const tid = get().activeTenantId;
-    const list = get().tenantReorderRequests[tid] ?? [];
-    const req = list.find((r) => r.id === reorderId);
-    if (!req || req.status === 'Received' || req.status === 'Cancelled') return;
-    if (req.linkedTransferId) {
-      get().advanceStockTransfer({ transferId: req.linkedTransferId, action: 'cancel' });
-    }
-    set((s) => ({
-      tenantReorderRequests: {
-        ...s.tenantReorderRequests,
-        [tid]: (s.tenantReorderRequests[tid] ?? []).map((r) =>
-          r.id === reorderId ? { ...r, status: 'Cancelled' } : r
-        ),
-      },
-    }));
-    get().addToast({
-      title: `Reorder ${req.reorderNumber} cancelled`,
-      tone: 'info',
-    });
+    return { ok: true, fulfilmentEntry: entry };
   },
 
   createStockTransfer: ({
@@ -5594,17 +5910,48 @@ export const useAppStore = create<AppState>()(
 
   upsertQuotation: (quote, isNew) => {
     const tid = get().activeTenantId;
+    const mode = get().activeWorkingMode;
+    const activeStId = get().activeStoreId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before creating or editing quotations.',
+        tone: 'error',
+      });
+      return;
+    }
+    const inferredChannel: SalesChannel =
+      quote.salesChannel ??
+      (isSalesExecutiveRole(actor?.roleCategory) ? (mode ?? 'FIELD') : 'FIELD');
+    const enrichedQuote: QuotationRecord = {
+      ...quote,
+      salesChannel: inferredChannel,
+      storeId:
+        quote.storeId ??
+        (inferredChannel === 'IN_HOUSE' ? activeStId ?? undefined : undefined),
+    };
     set((s) => {
       const list = s.tenantQuotations[tid] ?? [];
       return {
         tenantQuotations: {
           ...s.tenantQuotations,
-          [tid]: isNew ? [quote, ...list] : list.map((q) => (q.id === quote.id ? quote : q)),
+          [tid]: isNew
+            ? [enrichedQuote, ...list]
+            : list.map((q) => (q.id === enrichedQuote.id ? enrichedQuote : q)),
         },
       };
     });
     get().addToast({
-      title: isNew ? `Quotation ${quote.quoteNumber} saved` : `Updated ${quote.quoteNumber}`,
+      title: isNew
+        ? `Quotation ${enrichedQuote.quoteNumber} saved`
+        : `Updated ${enrichedQuote.quoteNumber}`,
       tone: 'success',
     });
   },
@@ -5639,6 +5986,18 @@ export const useAppStore = create<AppState>()(
 
   convertQuotationToOrder: (quoteId) => {
     const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      const error = 'Please Check In to start your shift before converting quotations to orders.';
+      get().addToast({ title: 'Check-In Required', description: error, tone: 'error' });
+      return { ok: false, error };
+    }
     const quotes = get().tenantQuotations[tid] ?? [];
     const orders = get().tenantSalesOrders[tid] ?? [];
     const quote = quotes.find((q) => q.id === quoteId);
@@ -5662,7 +6021,8 @@ export const useAppStore = create<AppState>()(
       ownerId: quote.ownerId,
       ownerName: quote.ownerName,
       reportingManagerId: empOwner?.reportingManagerId,
-      storeId: empOwner?.storeId,
+      storeId: quote.storeId ?? empOwner?.storeId,
+      salesChannel: quote.salesChannel ?? 'FIELD',
       branchId: quote.branchId,
       warehouseId: quote.warehouseId,
       warehouseName: quote.warehouseName,
@@ -5724,6 +6084,20 @@ export const useAppStore = create<AppState>()(
   }) => {
     const tid = get().activeTenantId;
     const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      get().addToast({
+        title: 'Check-In Required',
+        description: 'Please Check In to start your shift before creating sales orders.',
+        tone: 'error',
+      });
+      return null;
+    }
     const customers = get().tenantCustomers[tid] ?? [];
     const warehouses = get().tenantWarehouses[tid] ?? [];
     const orders = get().tenantSalesOrders[tid] ?? [];
@@ -5748,7 +6122,13 @@ export const useAppStore = create<AppState>()(
       ownerId: actor?.id ?? 'owner',
       ownerName: actor?.name ?? 'Sales Rep',
       reportingManagerId: (get().tenantEmployees[tid] ?? []).find((e) => e.id === actor?.id)?.reportingManagerId,
-      storeId: (get().tenantEmployees[tid] ?? []).find((e) => e.id === actor?.id)?.storeId,
+      storeId:
+        get().activeWorkingMode === 'IN_HOUSE'
+          ? get().activeStoreId ?? undefined
+          : (get().tenantEmployees[tid] ?? []).find((e) => e.id === actor?.id)?.storeId,
+      salesChannel: isSalesExecutiveRole(actor?.roleCategory)
+        ? (get().activeWorkingMode ?? 'FIELD')
+        : 'FIELD',
       branchId: wh?.branchId ?? actor?.branchId ?? `${tid}-b1`,
       warehouseId: wh?.id ?? warehouseId,
       warehouseName: wh?.name ?? 'Main Warehouse',
@@ -6210,6 +6590,7 @@ export const useAppStore = create<AppState>()(
       ownerName: order?.ownerName ?? actor?.name ?? 'Billing',
       reportingManagerId: invMgrSnap,
       storeId: invStoreSnap,
+      salesChannel: order?.salesChannel ?? 'FIELD',
       branchId: order?.branchId ?? actor?.branchId ?? `${tid}-b1`,
       lines,
       ...totals,
@@ -6490,62 +6871,82 @@ export const useAppStore = create<AppState>()(
     orderDiscountPct,
     applyStoreCredit,
     paymentMethod,
+    paymentBreakdown,
+    paidAmount,
   }) => {
     const tid = get().activeTenantId;
     const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      const error = 'Please Check In to start your shift before completing POS billing.';
+      get().addToast({ title: 'Check-In Required', description: error, tone: 'error' });
+      return { ok: false, error };
+    }
     const stores = get().tenantStores[tid] ?? [];
     const customers = get().tenantCustomers[tid] ?? [];
     const sales = get().tenantPosSales[tid] ?? [];
-    const warehouses = get().tenantWarehouses[tid] ?? [];
     let balances = [...(get().tenantStockBalances[tid] ?? [])];
 
     if (lines.length === 0) {
       return { ok: false, error: 'Cart is empty. Add items before completing sale.' };
     }
 
-    const store = stores.find((s) => s.id === storeId) ?? stores[0];
-    const cust = customerId ? customers.find((c) => c.id === customerId) : undefined;
-    const storeWh =
-      warehouses.find((w) => w.branchId === store?.branchId) ?? warehouses[0];
+    const store = stores.find((s) => s.id === storeId);
+    if (!store) {
+      return { ok: false, error: 'Please select a valid store counter.' };
+    }
+    if (isSalesExecutiveRole(actor?.roleCategory)) {
+      if (!getAuthorizedModesForUser(actor).includes('IN_HOUSE')) {
+        return { ok: false, error: 'You are not authorized for In-House POS operations.' };
+      }
+      const authStores = getAuthorizedStoreIdsForUser(actor, stores);
+      if (!authStores.includes(store.id)) {
+        return { ok: false, error: `You are not authorized to sell from ${store.name}.` };
+      }
+    }
 
-    // Check available stock & deduct on-hand
+    const cust = customerId ? customers.find((c) => c.id === customerId) : undefined;
+
+    // Store-strict stock check & deduction: NEVER fall back to Central Warehouse or another store
     const movements: StockMovementRecord[] = [];
     const billNum = `POS-${tid.toUpperCase().slice(0, 2)}-${9045 + sales.length + 1}`;
 
     for (const line of lines) {
       const bal = balances.find(
-        (b) => b.variantId === line.variantId && b.warehouseId === storeWh?.id
-      ) ?? balances.find((b) => b.variantId === line.variantId);
-
-      if (bal) {
-        const avail = Math.max(0, bal.onHand - bal.reserved - bal.damaged);
-        if (line.quantity > avail) {
-          return {
-            ok: false,
-            error: `Insufficient unreserved stock for ${line.sku} (${avail} available).`,
-          };
-        }
-        const nextOnHand = bal.onHand - line.quantity;
-        balances = balances.map((b) =>
-          b.id === bal.id ? { ...b, onHand: nextOnHand, lastUpdated: nowLabel() } : b
-        );
-        movements.push({
-          id: `${tid}-mv-pos-${Date.now().toString(36)}-${line.sku}`,
-          reference: billNum,
-          timestamp: nowLabel(),
-          productId: line.productId,
-          productName: line.productName,
-          sku: line.sku,
-          warehouseId: bal.warehouseId,
-          warehouseName: bal.warehouseName,
-          type: 'Issue',
-          quantityDelta: -line.quantity,
-          balanceAfter: nextOnHand,
-          reason: `POS counter sale at ${store?.name ?? 'Store'}`,
-          actorName: actor?.name ?? 'Billing Staff',
-          authorizedBy: actor?.name ?? 'Billing Staff',
-        });
+        (b) => b.variantId === line.variantId && b.warehouseId === store.id
+      );
+      const avail = bal ? Math.max(0, bal.onHand - bal.reserved - bal.damaged) : 0;
+      if (!bal || line.quantity > avail) {
+        return {
+          ok: false,
+          error: `Insufficient unreserved stock for ${line.sku} at ${store.name} (${avail} available). Request a transfer before selling.`,
+        };
       }
+      const nextOnHand = bal.onHand - line.quantity;
+      balances = balances.map((b) =>
+        b.id === bal.id ? { ...b, onHand: nextOnHand, lastUpdated: nowLabel() } : b
+      );
+      movements.push({
+        id: `${tid}-mv-pos-${Date.now().toString(36)}-${line.sku}`,
+        reference: billNum,
+        timestamp: nowLabel(),
+        productId: line.productId,
+        productName: line.productName,
+        sku: line.sku,
+        warehouseId: store.id,
+        warehouseName: store.name,
+        type: 'Issue',
+        quantityDelta: -line.quantity,
+        balanceAfter: nextOnHand,
+        reason: `POS counter sale at ${store.name}`,
+        actorName: actor?.name ?? 'Billing Staff',
+        authorizedBy: actor?.name ?? 'Billing Staff',
+      });
     }
 
     const adjustedLines = lines.map((l) => ({
@@ -6559,6 +6960,28 @@ export const useAppStore = create<AppState>()(
       applyStoreCredit && cust ? Math.min(availCredit, totals.grandTotal) : 0;
     const netPayable = Math.max(0, totals.grandTotal - creditUsed);
 
+    const cleanBreakdown = (paymentBreakdown ?? []).filter((p) => p.amount > 0);
+    const totalPaid =
+      cleanBreakdown.length > 0
+        ? cleanBreakdown.reduce((s, p) => s + p.amount, 0)
+        : paidAmount !== undefined
+          ? Math.max(0, paidAmount)
+          : netPayable;
+
+    if (totalPaid > netPayable) {
+      return {
+        ok: false,
+        error: `Paid amount (${totalPaid}) cannot exceed payable total (${netPayable}).`,
+      };
+    }
+    const balanceDue = Math.max(0, netPayable - totalPaid);
+    if (balanceDue > 0 && !cust) {
+      return {
+        ok: false,
+        error: 'Partial payment requires selecting a registered customer account.',
+      };
+    }
+
     const tenant = get().tenants[tid];
     const posDate = getTenantTodayDate(tenant?.timezone);
     const cashierEmp = (get().tenantEmployees[tid] ?? []).find((e) => e.id === actor?.id);
@@ -6566,8 +6989,9 @@ export const useAppStore = create<AppState>()(
     const newSale: PosSaleRecord = {
       id: `${tid}-pos-${Date.now().toString(36)}`,
       billNumber: billNum,
-      storeId: store?.id ?? storeId,
-      storeName: store?.name ?? 'Main Counter',
+      storeId: store.id,
+      storeName: store.name,
+      salesChannel: 'IN_HOUSE',
       cashierId: actor?.id ?? 'cashier',
       cashierName: actor?.name ?? 'Billing Staff',
       reportingManagerId: cashierEmp?.reportingManagerId,
@@ -6580,7 +7004,11 @@ export const useAppStore = create<AppState>()(
       taxTotal: totals.taxTotal,
       storeCreditApplied: creditUsed,
       grandTotal: netPayable,
-      paymentMethod,
+      paidAmount: totalPaid,
+      balanceDue,
+      paymentStatus: balanceDue > 0 ? 'Partial' : 'Paid',
+      paymentMethod: cleanBreakdown[0]?.method ?? paymentMethod,
+      paymentBreakdown: cleanBreakdown.length > 0 ? cleanBreakdown : undefined,
       timestamp: nowLabel(),
       date: posDate,
       status: 'Completed',
@@ -6601,7 +7029,7 @@ export const useAppStore = create<AppState>()(
       })),
     }));
 
-    // netPayable = incremental cash/card/UPI paid after storeCreditApplied (prevents double-counting Store Credit!)
+    // netPayable & totalPaid tracked accurately without double-counting storeCreditApplied
     const targets = applyTargetTransactionDelta({
       targets: get().tenantTargets[tid] ?? [],
       eventKey: `pos:${newSale.id}`,
@@ -6611,7 +7039,7 @@ export const useAppStore = create<AppState>()(
       milestoneDate: newSale.date,
       confirmedOrdersDelta: netPayable,
       invoicedDelta: netPayable,
-      collectedPaymentsDelta: netPayable,
+      collectedPaymentsDelta: totalPaid,
       note: `POS ${newSale.billNumber} (${newSale.storeName})`,
     });
 
@@ -6653,6 +7081,18 @@ export const useAppStore = create<AppState>()(
 
   createReturnRequest: (params) => {
     const tid = get().activeTenantId;
+    const actor = get().currentUser;
+    if (
+      !hasSalesExecutiveCheckedInToday(
+        actor?.roleCategory,
+        actor?.id,
+        get().tenantAttendance[tid] ?? []
+      )
+    ) {
+      const error = 'Please Check In to start your shift before processing returns or exchanges.';
+      get().addToast({ title: 'Check-In Required', description: error, tone: 'error' });
+      return null;
+    }
     const returns = get().tenantReturns[tid] ?? [];
     const products = get().tenantProducts[tid] ?? [];
 
@@ -6665,11 +7105,17 @@ export const useAppStore = create<AppState>()(
       exProdName = p?.name;
     }
 
+    const sourceSale = params.sourceSaleId
+      ? (get().tenantPosSales[tid] ?? []).find((ps) => ps.id === params.sourceSaleId)
+      : undefined;
+
     const ret: ReturnExchangeRecord = {
       id: `${tid}-ret-${Date.now().toString(36)}`,
       returnNumber: `RET-${tid.toUpperCase().slice(0, 3)}-${205 + returns.length + 1}`,
       sourceBillNumber: params.sourceBillNumber,
       sourceSaleId: params.sourceSaleId,
+      storeId: sourceSale?.storeId,
+      salesChannel: sourceSale?.salesChannel ?? 'IN_HOUSE',
       customerId: params.customerId,
       customerName: params.customerName,
       variantId: params.variantId,
@@ -7429,6 +7875,14 @@ export const useAppStore = create<AppState>()(
         };
         if (!merged.tenantReorderRequests) {
           merged.tenantReorderRequests = {};
+        } else {
+          const migratedReorders: Record<string, ReorderRequestRecord[]> = {};
+          for (const [tid, list] of Object.entries(merged.tenantReorderRequests)) {
+            migratedReorders[tid] = (list ?? []).map((r) =>
+              migrateLegacyReorderRecord(r, tid)
+            );
+          }
+          merged.tenantReorderRequests = migratedReorders;
         }
         const hasLegacyAttrs = Object.values(merged.tenantAttributes ?? {}).some((arr) =>
           arr.some((a) => !a.categoryId)
@@ -7472,20 +7926,78 @@ export const useAppStore = create<AppState>()(
             const freshUsers = currentState.tenantEmployees[tid] ?? [];
             const mapped = (list ?? []).map((u) => {
               const fresh = freshUsers.find((f) => f.id === u.id);
-              if (u.id === 'alpha-u-ihs' && fresh && u.email !== fresh.email) {
-                return { ...u, email: fresh.email, username: fresh.username };
+              let nextUser = u;
+              if (u.id === `${tid}-u-ihs`) {
+                const defaultDemoStore = tid === 'alpha' ? 'alpha-s1' : tid === 'beta' ? 'beta-s1' : 'gamma-s1';
+                const hasStore = (u.authorizedStoreIds && u.authorizedStoreIds.length > 0) || Boolean(u.storeId);
+                nextUser = {
+                  ...nextUser,
+                  email: fresh?.email ?? nextUser.email,
+                  username: fresh?.username ?? nextUser.username,
+                  roleCategory: 'field_sales_executive',
+                  roleLabel: 'Sales Executive',
+                  authorizedWorkingModes: nextUser.authorizedWorkingModes ?? ['IN_HOUSE'],
+                  authorizedStoreIds:
+                    nextUser.authorizedStoreIds && nextUser.authorizedStoreIds.length > 0
+                      ? nextUser.authorizedStoreIds
+                      : hasStore && nextUser.storeId
+                        ? [nextUser.storeId]
+                        : [defaultDemoStore],
+                  storeId: nextUser.storeId ?? defaultDemoStore,
+                  permissions: fresh?.permissions ?? nextUser.permissions,
+                };
+              } else if (nextUser.roleCategory === 'field_sales_executive' && !nextUser.authorizedWorkingModes) {
+                nextUser = {
+                  ...nextUser,
+                  roleLabel: 'Sales Executive',
+                  authorizedWorkingModes: ['FIELD'],
+                  authorizedStoreIds: nextUser.authorizedStoreIds ?? [],
+                };
+              } else if (u.id.endsWith('-u-ihs')) {
+                const resolvedAuthStores =
+                  nextUser.authorizedStoreIds && nextUser.authorizedStoreIds.length > 0
+                    ? nextUser.authorizedStoreIds
+                    : nextUser.storeId
+                      ? [nextUser.storeId]
+                      : fresh?.authorizedStoreIds ?? [];
+                nextUser = {
+                  ...nextUser,
+                  roleCategory: 'field_sales_executive',
+                  roleLabel: 'Sales Executive',
+                  authorizedWorkingModes:
+                    nextUser.authorizedWorkingModes && nextUser.authorizedWorkingModes.length > 0
+                      ? nextUser.authorizedWorkingModes
+                      : fresh?.authorizedWorkingModes ?? ['IN_HOUSE'],
+                  authorizedStoreIds: resolvedAuthStores,
+                  permissions: {
+                    ...nextUser.permissions,
+                    modules: {
+                      ...nextUser.permissions.modules,
+                      ...(fresh?.permissions.modules ?? {}),
+                    },
+                  },
+                };
+              } else if (nextUser.roleCategory === 'store_sales_executive' && !nextUser.authorizedWorkingModes) {
+                // Never auto-grant stores[0] for unknown store_sales_executive without storeId
+                nextUser = {
+                  ...nextUser,
+                  roleCategory: 'field_sales_executive',
+                  roleLabel: 'Sales Executive',
+                  authorizedWorkingModes: ['IN_HOUSE'],
+                  authorizedStoreIds: nextUser.storeId ? [nextUser.storeId] : [],
+                };
               }
               if (
                 fresh &&
-                ((fresh.permissions.modules.leads && !u.permissions.modules.leads) ||
-                  (fresh.permissions.modules.branches && !u.permissions.modules.branches))
+                ((fresh.permissions.modules.leads && !nextUser.permissions.modules.leads) ||
+                  (fresh.permissions.modules.branches && !nextUser.permissions.modules.branches))
               ) {
                 return {
-                  ...u,
+                  ...nextUser,
                   permissions: {
-                    ...u.permissions,
+                    ...nextUser.permissions,
                     modules: {
-                      ...u.permissions.modules,
+                      ...nextUser.permissions.modules,
                       ...(fresh.permissions.modules.leads
                         ? { leads: fresh.permissions.modules.leads }
                         : {}),
@@ -7500,7 +8012,7 @@ export const useAppStore = create<AppState>()(
                   },
                 };
               }
-              return u;
+              return nextUser;
             });
             const freshInHouseUser = freshUsers.find((f) => f.id === `${tid}-u-ihs`);
             if (freshInHouseUser && !mapped.some((u) => u.id === freshInHouseUser.id)) {
@@ -7513,7 +8025,75 @@ export const useAppStore = create<AppState>()(
             const refreshed = (nextEmployees[merged.activeTenantId] ?? []).find(
               (u) => u.id === merged.currentUser?.id
             );
-            if (refreshed) merged.currentUser = refreshed;
+            if (refreshed) {
+              merged.currentUser = refreshed;
+              const tStores = merged.tenantStores?.[merged.activeTenantId] ?? [];
+              const modes = getAuthorizedModesForUser(refreshed);
+              const authStores = getAuthorizedStoreIdsForUser(refreshed, tStores);
+              if (isSalesExecutiveRole(refreshed.roleCategory)) {
+                if (merged.activeWorkingMode && !modes.includes(merged.activeWorkingMode)) {
+                  const res = resolveInitialSalesSession(refreshed, tStores);
+                  merged.activeWorkingMode = res.activeWorkingMode;
+                  merged.activeStoreId = res.activeStoreId;
+                } else if (
+                  merged.activeWorkingMode === 'IN_HOUSE' &&
+                  merged.activeStoreId &&
+                  !authStores.includes(merged.activeStoreId)
+                ) {
+                  merged.activeStoreId = authStores.length === 1 ? authStores[0] : null;
+                } else if (!merged.activeWorkingMode) {
+                  const res = resolveInitialSalesSession(refreshed, tStores);
+                  merged.activeWorkingMode = res.activeWorkingMode;
+                  merged.activeStoreId = res.activeStoreId;
+                }
+              }
+            }
+          }
+        }
+        // Ensure seeded store stock balances exist in persisted workspaces
+        if (merged.tenantStockBalances) {
+          const nextBalances = { ...merged.tenantStockBalances };
+          for (const [tid, list] of Object.entries(currentState.tenantStockBalances)) {
+            const existing = nextBalances[tid] ?? [];
+            const missing = (list ?? []).filter(
+              (seed) =>
+                seed.id.includes('-sb-6') ||
+                seed.id.includes('-sb-7') ||
+                seed.id.includes('-sb-8')
+            ).filter((seed) => !existing.some((b) => b.id === seed.id));
+            if (missing.length > 0) {
+              nextBalances[tid] = [...existing, ...missing];
+            }
+          }
+          merged.tenantStockBalances = nextBalances;
+        }
+        // Backfill salesChannel on historical records safely
+        if (merged.tenantPosSales) {
+          for (const tid of Object.keys(merged.tenantPosSales)) {
+            merged.tenantPosSales[tid] = (merged.tenantPosSales[tid] ?? []).map((ps) =>
+              ps.salesChannel ? ps : { ...ps, salesChannel: 'IN_HOUSE' }
+            );
+          }
+        }
+        if (merged.tenantQuotations) {
+          for (const tid of Object.keys(merged.tenantQuotations)) {
+            merged.tenantQuotations[tid] = (merged.tenantQuotations[tid] ?? []).map((q) =>
+              q.salesChannel ? q : { ...q, salesChannel: 'UNATTRIBUTED' }
+            );
+          }
+        }
+        if (merged.tenantSalesOrders) {
+          for (const tid of Object.keys(merged.tenantSalesOrders)) {
+            merged.tenantSalesOrders[tid] = (merged.tenantSalesOrders[tid] ?? []).map((o) =>
+              o.salesChannel ? o : { ...o, salesChannel: 'UNATTRIBUTED' }
+            );
+          }
+        }
+        if (merged.tenantInvoices) {
+          for (const tid of Object.keys(merged.tenantInvoices)) {
+            merged.tenantInvoices[tid] = (merged.tenantInvoices[tid] ?? []).map((inv) =>
+              inv.salesChannel ? inv : { ...inv, salesChannel: 'UNATTRIBUTED' }
+            );
           }
         }
         if (!merged.tenantTeams) {
@@ -7630,16 +8210,41 @@ export const useAppStore = create<AppState>()(
         if (merged.tenantRoleTemplates) {
           const nextTpl: Record<string, RoleTemplate[]> = {};
           for (const [tid, list] of Object.entries(merged.tenantRoleTemplates)) {
+            const freshTplList = currentState.tenantRoleTemplates[tid] ?? [];
+            const freshSalesExecTpl = freshTplList.find((ft) => ft.id === 'tpl-field-sales-exec');
             nextTpl[tid] = (list ?? []).map((t) => {
-              if (t.profile.modules.leaves || !t.profile.modules.attendance) return t;
-              const att = t.profile.modules.attendance;
+              let updated = t;
+              if (t.id === 'tpl-field-sales-exec' && freshSalesExecTpl) {
+                updated = {
+                  ...t,
+                  name: freshSalesExecTpl.name,
+                  description: freshSalesExecTpl.description,
+                  profile: {
+                    ...t.profile,
+                    modules: {
+                      ...t.profile.modules,
+                      ...(freshSalesExecTpl.profile.modules.pos_billing
+                        ? { pos_billing: freshSalesExecTpl.profile.modules.pos_billing }
+                        : {}),
+                      ...(freshSalesExecTpl.profile.modules.sales_history
+                        ? { sales_history: freshSalesExecTpl.profile.modules.sales_history }
+                        : {}),
+                      ...(freshSalesExecTpl.profile.modules.returns_exchanges
+                        ? { returns_exchanges: freshSalesExecTpl.profile.modules.returns_exchanges }
+                        : {}),
+                    },
+                  },
+                };
+              }
+              if (updated.profile.modules.leaves || !updated.profile.modules.attendance) return updated;
+              const att = updated.profile.modules.attendance;
               const actions = Array.from(new Set([...att.actions, 'create'])) as typeof att.actions;
               return {
-                ...t,
+                ...updated,
                 profile: {
-                  ...t.profile,
+                  ...updated.profile,
                   modules: {
-                    ...t.profile.modules,
+                    ...updated.profile.modules,
                     leaves: { actions, scope: att.scope },
                   },
                 },

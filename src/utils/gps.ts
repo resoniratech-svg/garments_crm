@@ -35,6 +35,19 @@ export function isFieldStaffCheckInRole(roleCategory?: RoleCategory | null): boo
   return Boolean(roleCategory && FIELD_STAFF_CHECKIN_ROLES.includes(roleCategory));
 }
 
+export function hasSalesExecutiveCheckedInToday(
+  roleCategory?: RoleCategory | null,
+  employeeId?: string | null,
+  attendanceRecords: Array<{ employeeId: string; date: string }> = [],
+  todayDate: string = getTodayIsoDate()
+): boolean {
+  if (roleCategory !== 'field_sales_executive' && roleCategory !== 'store_sales_executive') {
+    return true;
+  }
+  if (!employeeId) return false;
+  return attendanceRecords.some((a) => a.employeeId === employeeId && a.date === todayDate);
+}
+
 export function calculateDistanceKm(
   a?: GeoCoordinates | null,
   b?: GeoCoordinates | null

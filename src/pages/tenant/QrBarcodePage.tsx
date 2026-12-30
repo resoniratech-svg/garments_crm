@@ -1213,11 +1213,11 @@ export const QrBarcodePage: React.FC = () => {
 
                 {/* Generate & Export / Print Actions */}
                 <div className="space-y-2.5 pt-1">
-                  <div className="flex items-center justify-between gap-2 flex-wrap rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2.5">
-                    <div className="flex items-center gap-2 text-xs">
+                  <div className="flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2.5">
+                    <div className="flex items-center gap-2 text-xs min-w-0 flex-1">
                       {isLabelGenerated ? (
                         <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                           Generated and ready to download or print
                         </span>
                       ) : (
@@ -1231,14 +1231,15 @@ export const QrBarcodePage: React.FC = () => {
                       size="sm"
                       onClick={handleGenerateLabel}
                       disabled={isLabelGenerated}
+                      className="shrink-0 whitespace-nowrap"
                     >
                       <QrCode className="w-3.5 h-3.5" />
                       {isLabelGenerated ? 'Generated' : 'Generate'}
                     </Button>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="flex items-center justify-between gap-1.5 flex-wrap sm:flex-nowrap">
+                    <div className="flex items-center gap-1 flex-wrap sm:flex-nowrap">
                       <Button
                         type="button"
                         variant="outline"
@@ -1246,6 +1247,7 @@ export const QrBarcodePage: React.FC = () => {
                         onClick={handleDownloadPng}
                         disabled={!isLabelGenerated}
                         title={isLabelGenerated ? 'Download PNG' : 'Click Generate first'}
+                        className="px-2.5 text-xs whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" /> PNG
                       </Button>
@@ -1256,6 +1258,7 @@ export const QrBarcodePage: React.FC = () => {
                         onClick={handleDownloadSvg}
                         disabled={!isLabelGenerated}
                         title={isLabelGenerated ? 'Download SVG' : 'Click Generate first'}
+                        className="px-2.5 text-xs whitespace-nowrap"
                       >
                         <Download className="w-3.5 h-3.5" /> SVG
                       </Button>
@@ -1265,14 +1268,14 @@ export const QrBarcodePage: React.FC = () => {
                           variant="ghost"
                           size="sm"
                           onClick={() => setRegenConfirmOpen(true)}
-                          className="text-slate-600"
+                          className="text-slate-600 px-2 text-xs whitespace-nowrap"
                         >
                           <RefreshCw className="w-3.5 h-3.5" /> Regenerate Code
                         </Button>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <Button
                         type="button"
                         variant="outline"
@@ -1280,6 +1283,7 @@ export const QrBarcodePage: React.FC = () => {
                         onClick={() => handlePrintOrPdf('pdf')}
                         disabled={!isLabelGenerated}
                         title={isLabelGenerated ? 'Export PDF Sheet' : 'Click Generate first'}
+                        className="px-2.5 text-xs whitespace-nowrap"
                       >
                         <FileText className="w-3.5 h-3.5" /> PDF Sheet
                       </Button>
@@ -1289,6 +1293,7 @@ export const QrBarcodePage: React.FC = () => {
                         onClick={() => handlePrintOrPdf('print')}
                         disabled={!isLabelGenerated}
                         title={isLabelGenerated ? 'Print Labels' : 'Click Generate first'}
+                        className="px-2.5 text-xs whitespace-nowrap"
                       >
                         <Printer className="w-3.5 h-3.5" /> Print Labels
                       </Button>

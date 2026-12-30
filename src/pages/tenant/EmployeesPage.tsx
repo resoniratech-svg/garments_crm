@@ -11,10 +11,10 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { useAppStore } from '@/store/useAppStore';
+import { isSalesExecutiveRole, useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { CRM_TODAY_DATE } from '@/data/crmOpsData';
-import { EmployeeRecord, RoleCategory, TeamRecord } from '@/types/erp';
+import { EmployeeRecord, RoleCategory, SalesWorkingMode, TeamRecord } from '@/types/erp';
 import { buildEmptyProfile, clampProfileToCeiling } from '@/services/permissions';
 import {
   Button,
@@ -392,12 +392,20 @@ export const EmployeesPage: React.FC = () => {
 
     setFormError(null);
     setSelectedRoleId(tpl.id);
+    const defaultModesForTpl: SalesWorkingMode[] | undefined = isSalesExecutiveRole(tpl.category)
+      ? draft.authorizedWorkingModes && draft.authorizedWorkingModes.length > 0
+        ? draft.authorizedWorkingModes
+        : tpl.category === 'store_sales_executive' || tpl.id === 'tpl-inhouse-sales'
+          ? ['IN_HOUSE']
+          : ['FIELD']
+      : undefined;
     setDraft({
       ...draft,
       roleCategory: tpl.category,
       roleLabel: tpl.name,
       assignedRoles: [tpl.name],
       permissions: nextPerms,
+      authorizedWorkingModes: defaultModesForTpl,
     });
   };
 
@@ -470,6 +478,26 @@ export const EmployeesPage: React.FC = () => {
       return;
     }
 
+    const isSalesExec = isSalesExecutiveRole(draft.roleCategory);
+    const validStoreIdsSet = new Set(stores.map((s) => s.id));
+    const authModes: SalesWorkingMode[] = isSalesExec
+      ? (draft.authorizedWorkingModes ?? [])
+      : [];
+    const authStoreIds: string[] = isSalesExec
+      ? (draft.authorizedStoreIds ?? []).filter((id) => validStoreIdsSet.has(id))
+      : [];
+
+    if (isSalesExec) {
+      if (authModes.length === 0) {
+        setFormError('Select at least one Authorized Working Mode (In-House Sales or Field Sales).');
+        return;
+      }
+      if (authModes.includes('IN_HOUSE') && authStoreIds.length === 0) {
+        setFormError('Select at least one Authorized Store when In-House Sales is enabled.');
+        return;
+      }
+    }
+
     setFormError(null);
 
     const derivedUsername = trimmedEmail
@@ -485,7 +513,22 @@ export const EmployeesPage: React.FC = () => {
       .toUpperCase();
 
     const branchObj = tenant.branches.find((b) => b.id === draft.branchId);
-    const storeObj = stores.find((s) => s.id === draft.storeId && s.branchId === draft.branchId);
+    const effectiveStoreId = isSalesExec
+      ? authModes.includes('IN_HOUSE')
+        ? (draft.defaultStoreId && authStoreIds.includes(draft.defaultStoreId)
+            ? draft.defaultStoreId
+            : authStoreIds[0])
+        : undefined
+      : draft.storeId;
+    const storeObj = stores.find((s) => s.id === effectiveStoreId);
+    const cleanDefaultMode =
+      isSalesExec && authModes.length > 1 && draft.defaultWorkingMode && authModes.includes(draft.defaultWorkingMode)
+        ? draft.defaultWorkingMode
+        : undefined;
+    const cleanDefaultStore =
+      isSalesExec && authModes.includes('IN_HOUSE') && authStoreIds.length > 1 && draft.defaultStoreId && authStoreIds.includes(draft.defaultStoreId)
+        ? draft.defaultStoreId
+        : undefined;
     const mgrObj = employees.find((m) => m.id === draft.reportingManagerId);
     const savedId = draft.id;
 
@@ -501,6 +544,10 @@ export const EmployeesPage: React.FC = () => {
         branchName: branchObj?.name ?? draft.branchName,
         storeId: storeObj?.id,
         storeName: storeObj?.name,
+        authorizedWorkingModes: isSalesExec ? authModes : undefined,
+        defaultWorkingMode: cleanDefaultMode,
+        authorizedStoreIds: isSalesExec ? (authModes.includes('IN_HOUSE') ? authStoreIds : []) : undefined,
+        defaultStoreId: cleanDefaultStore,
         reportingManagerId: mgrObj?.id,
         reportingManagerName: mgrObj?.name,
         password: empPassword ? empPassword : draft.password,
@@ -1331,7 +1378,7 @@ export const EmployeesPage: React.FC = () => {
                         ))}
                       </select>
                     </div>
-                    {branchStores.length > 0 && (
+                    {!isSalesExecutiveRole(draft.roleCategory) && branchStores.length > 0 && (
                       <div className="sm:col-span-2">
                         <label className="block font-semibold text-slate-700 mb-1">
                           Store (Optional)
@@ -1352,6 +1399,157 @@ export const EmployeesPage: React.FC = () => {
                         </select>
                       </div>
                     )}
+                    {isSalesExecutiveRole(draft.roleCategory) && (() => {
+                      const modes = draft.authorizedWorkingModes ?? [];
+                      const hasInHouse = modes.includes('IN_HOUSE');
+                      const hasField = modes.includes('FIELD');
+                      const authStores = draft.authorizedStoreIds ?? [];
+                      const toggleMode = (mode: SalesWorkingMode) => {
+                        const nextModes = modes.includes(mode)
+                          ? modes.filter((m) => m !== mode)
+                          : [...modes, mode];
+                        setDraft({
+                          ...draft,
+                          authorizedWorkingModes: nextModes,
+                          defaultWorkingMode:
+                            nextModes.length > 1 && draft.defaultWorkingMode && nextModes.includes(draft.defaultWorkingMode)
+                              ? draft.defaultWorkingMode
+                              : undefined,
+                          authorizedStoreIds: nextModes.includes('IN_HOUSE') ? authStores : [],
+                          defaultStoreId: nextModes.includes('IN_HOUSE') ? draft.defaultStoreId : undefined,
+                        });
+                      };
+                      const toggleStore = (stId: string) => {
+                        const nextStores = authStores.includes(stId)
+                          ? authStores.filter((id) => id !== stId)
+                          : [...authStores, stId];
+                        setDraft({
+                          ...draft,
+                          authorizedStoreIds: nextStores,
+                          defaultStoreId:
+                            nextStores.length > 1 && draft.defaultStoreId && nextStores.includes(draft.defaultStoreId)
+                              ? draft.defaultStoreId
+                              : undefined,
+                        });
+                      };
+                      return (
+                        <div className="sm:col-span-2 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+                          <div>
+                            <p className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                              Sales Configuration
+                            </p>
+                            <p className="text-[11.5px] text-slate-500">
+                              Authorize working modes and store access for this Sales Executive.
+                            </p>
+                          </div>
+                          <div>
+                            <label className="block font-semibold text-slate-700 mb-1.5">
+                              Authorized Working Modes <span className="text-rose-600">*</span>
+                            </label>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <label className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 bg-white cursor-pointer text-xs font-medium text-slate-800">
+                                <input
+                                  type="checkbox"
+                                  checked={hasInHouse}
+                                  onChange={() => toggleMode('IN_HOUSE')}
+                                  className="rounded border-slate-300 text-accent"
+                                />
+                                <span>In-House Sales</span>
+                              </label>
+                              <label className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 bg-white cursor-pointer text-xs font-medium text-slate-800">
+                                <input
+                                  type="checkbox"
+                                  checked={hasField}
+                                  onChange={() => toggleMode('FIELD')}
+                                  className="rounded border-slate-300 text-accent"
+                                />
+                                <span>Field Sales</span>
+                              </label>
+                            </div>
+                          </div>
+                          {hasInHouse && (
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1.5">
+                                Authorized Stores <span className="text-rose-600">*</span>
+                              </label>
+                              {stores.length === 0 ? (
+                                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                                  No stores configured in Locations. Create a store first.
+                                </p>
+                              ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
+                                  {stores.map((st) => (
+                                    <label
+                                      key={st.id}
+                                      className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 bg-white cursor-pointer text-xs text-slate-800"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={authStores.includes(st.id)}
+                                        onChange={() => toggleStore(st.id)}
+                                        className="rounded border-slate-300 text-accent"
+                                      />
+                                      <span className="truncate">{st.name} ({st.code})</span>
+                                    </label>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {(modes.length > 1 || (hasInHouse && authStores.length > 1)) && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                              {modes.length > 1 && (
+                                <div>
+                                  <label className="block font-semibold text-slate-700 mb-1">
+                                    Default Working Mode (Optional)
+                                  </label>
+                                  <select
+                                    value={draft.defaultWorkingMode ?? ''}
+                                    onChange={(e) =>
+                                      setDraft({
+                                        ...draft,
+                                        defaultWorkingMode: (e.target.value || undefined) as SalesWorkingMode | undefined,
+                                      })
+                                    }
+                                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
+                                  >
+                                    <option value="">Ask on Login</option>
+                                    <option value="IN_HOUSE">In-House Sales</option>
+                                    <option value="FIELD">Field Sales</option>
+                                  </select>
+                                </div>
+                              )}
+                              {hasInHouse && authStores.length > 1 && (
+                                <div>
+                                  <label className="block font-semibold text-slate-700 mb-1">
+                                    Default Store (Optional)
+                                  </label>
+                                  <select
+                                    value={draft.defaultStoreId ?? ''}
+                                    onChange={(e) =>
+                                      setDraft({
+                                        ...draft,
+                                        defaultStoreId: e.target.value || undefined,
+                                      })
+                                    }
+                                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs"
+                                  >
+                                    <option value="">Ask on Login</option>
+                                    {stores
+                                      .filter((st) => authStores.includes(st.id))
+                                      .map((st) => (
+                                        <option key={st.id} value={st.id}>
+                                          {st.name} ({st.code})
+                                        </option>
+                                      ))}
+                                  </select>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               );

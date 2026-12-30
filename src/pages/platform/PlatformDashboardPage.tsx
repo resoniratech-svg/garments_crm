@@ -125,7 +125,6 @@ export const PlatformDashboardPage: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                   <th className="py-2.5 px-3">Company</th>
-                  <th className="py-2.5 px-3">Region</th>
                   <th className="py-2.5 px-3">Renewal</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Inspect</th>
@@ -138,7 +137,6 @@ export const PlatformDashboardPage: React.FC = () => {
                       <p className="font-semibold text-slate-900">{co.name}</p>
                       <p className="text-[13px] text-slate-600">{co.code}</p>
                     </td>
-                    <td className="py-3 px-3 text-slate-700 whitespace-nowrap">{co.region}</td>
                     <td className="py-3 px-3 text-slate-600 whitespace-nowrap">{co.renewalDate}</td>
                     <td className="py-3 px-3">
                       <StatusPill tone={statusTone(co.status)}>{co.status}</StatusPill>
@@ -211,7 +209,7 @@ export const PlatformDashboardPage: React.FC = () => {
         open={Boolean(selectedCompany)}
         onClose={() => setSelectedCompany(null)}
         title={selectedCompany ? `${selectedCompany.name} — Metadata` : ''}
-        subtitle={selectedCompany ? `${selectedCompany.code} • ${selectedCompany.region}` : ''}
+        subtitle={selectedCompany ? selectedCompany.code : ''}
         footer={
           selectedCompany && (
             <>
@@ -265,12 +263,6 @@ export const PlatformDashboardPage: React.FC = () => {
                 <p className="text-slate-500">Subscribed Modules</p>
                 <p className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">
                   {selectedTenantConfig ? selectedTenantConfig.enabledModules.length : 'All'}
-                </p>
-              </div>
-              <div className="p-3 rounded-xl border border-slate-200">
-                <p className="text-slate-500">Region</p>
-                <p className="text-sm font-semibold text-slate-900 mt-0.5">
-                  {selectedCompany.region}
                 </p>
               </div>
               <div className="p-3 rounded-xl border border-slate-200">

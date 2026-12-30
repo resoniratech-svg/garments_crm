@@ -23,6 +23,7 @@ import {
   Plus,
   Search,
   ShoppingCart,
+  Trash2,
   UserCheck,
   XCircle,
 } from 'lucide-react';
@@ -183,6 +184,7 @@ export const VisitsPage: React.FC = () => {
   const leads = useAppStore((s) => s.tenantLeads[s.activeTenantId] ?? []);
   const employees = useAppStore((s) => s.tenantEmployees[s.activeTenantId] ?? []);
   const upsertFieldVisit = useAppStore((s) => s.upsertFieldVisit);
+  const deleteFieldVisit = useAppStore((s) => s.deleteFieldVisit);
   const addFollowUpActivity = useAppStore((s) => s.addFollowUpActivity);
   const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, scopeOf, hasCapability, directReportIds } = usePermissions();
@@ -1821,15 +1823,33 @@ export const VisitsPage: React.FC = () => {
                           </StatusPill>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => setViewVisit(v)}
-                            title="View Journey Details"
-                            aria-label={`View journey for ${v.employeeName}`}
-                            className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setViewVisit(v)}
+                              title="View Journey Details"
+                              aria-label={`View journey for ${v.employeeName}`}
+                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-accent hover:border-accent/40 hover:bg-accent/5 transition-colors"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            {(can('visits', 'delete') ||
+                              can('visits', 'edit') ||
+                              user?.roleCategory === 'company_super_admin') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (viewVisit?.id === v.id) setViewVisit(null);
+                                  deleteFieldVisit(v.id);
+                                }}
+                                title="Delete Journey"
+                                aria-label={`Delete journey for ${v.employeeName}`}
+                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                       {hasStops && isExpanded && (

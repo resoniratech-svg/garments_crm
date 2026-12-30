@@ -185,6 +185,15 @@ export interface TenantConfig {
   enabledModules: TenantModuleKey[];
 }
 
+export type SalesWorkingMode = 'IN_HOUSE' | 'FIELD';
+export type SalesChannel = 'IN_HOUSE' | 'FIELD' | 'UNATTRIBUTED';
+
+export interface PosPaymentAllocation {
+  method: PosPaymentMethod;
+  amount: number;
+  reference?: string;
+}
+
 export interface UserAccount {
   id: string;
   tenantId: TenantId | null; // null = Platform Super Admin
@@ -198,6 +207,10 @@ export interface UserAccount {
   branchId?: string;
   branchName?: string;
   storeName?: string;
+  authorizedWorkingModes?: SalesWorkingMode[];
+  defaultWorkingMode?: SalesWorkingMode;
+  authorizedStoreIds?: string[];
+  defaultStoreId?: string;
   roleCategory: RoleCategory;
   roleLabel: string;
   assignedRoles: string[];
@@ -1089,41 +1102,45 @@ export interface StockBalanceRecord {
   lastUpdated: string;
 }
 
-export type ReorderFulfillmentType = 'Supplier Purchase' | 'Warehouse Transfer';
-
-export type ReorderRequestStatus =
-  | 'Requested'
-  | 'Ordered'
-  | 'In Transit'
-  | 'Received'
-  | 'Cancelled';
+export interface ReorderFulfilmentEntry {
+  id: string;
+  fulfilledQty: number;
+  sourceWarehouseId: string;
+  sourceWarehouseName: string;
+  fulfilledById: string;
+  fulfilledByName: string;
+  fulfilledAt: string;
+  warehouseMovementId: string;
+  storeMovementId: string;
+  notes?: string;
+}
 
 export interface ReorderRequestRecord {
   id: string;
   reorderNumber: string;
   tenantId: string;
+  storeId: string;
+  storeName: string;
+  locationType?: 'Store' | 'Warehouse';
   balanceId: string;
   productId: string;
   variantId: string;
   sku: string;
   productName: string;
-  targetWarehouseId: string;
-  targetWarehouseName: string;
-  fulfillmentType: ReorderFulfillmentType;
-  sourceWarehouseId?: string;
-  sourceWarehouseName?: string;
-  supplierName?: string;
-  currentAvailable: number;
+  attributesLabel?: string;
+  availableAtRequest: number;
   reorderLevel: number;
   requestedQty: number;
-  receivedQty: number;
-  estimatedUnitCost: number;
-  status: ReorderRequestStatus;
-  requestedBy: string;
+  fulfilledQty: number;
+  remainingQty: number;
+  requestedById: string;
+  requestedByName: string;
   requestedAt: string;
-  receivedAt?: string;
-  linkedTransferId?: string;
-  notes?: string;
+  remarks?: string;
+  fulfilmentHistory: ReorderFulfilmentEntry[];
+  // Legacy read-only reference for pre-migration records (never triggers transfers)
+  legacyLinkedTransferId?: string;
+  migratedFromLegacy?: boolean;
 }
 
 export type StockMovementType =
@@ -1172,6 +1189,8 @@ export interface StockMovementRecord {
   availableSnapshot?: number;
   reason: string;
   referenceNumber?: string;
+  reorderId?: string;
+  fulfilmentTransactionId?: string;
   remarks?: string;
   issueToType?: 'Store' | 'Branch' | 'Department' | 'Employee' | 'Other';
   issueToTarget?: string;
@@ -1275,6 +1294,7 @@ export interface QuotationRecord {
   ownerName: string;
   reportingManagerId?: string;
   storeId?: string;
+  salesChannel?: SalesChannel;
   branchId: string;
   warehouseId: string;
   warehouseName: string;
@@ -1318,6 +1338,7 @@ export interface SalesOrderRecord {
   ownerName: string;
   reportingManagerId?: string;
   storeId?: string;
+  salesChannel?: SalesChannel;
   branchId: string;
   warehouseId: string;
   warehouseName: string;
@@ -1374,6 +1395,7 @@ export interface InvoiceRecord {
   ownerName: string;
   reportingManagerId?: string;
   storeId?: string;
+  salesChannel?: SalesChannel;
   branchId: string;
   lines: CommercialLineItem[];
   subtotal: number;
@@ -1435,6 +1457,7 @@ export interface PosSaleRecord {
   billNumber: string;
   storeId: string;
   storeName: string;
+  salesChannel?: SalesChannel;
   cashierId: string;
   cashierName: string;
   reportingManagerId?: string;
@@ -1447,7 +1470,11 @@ export interface PosSaleRecord {
   taxTotal: number;
   storeCreditApplied: number;
   grandTotal: number;
+  paidAmount?: number;
+  balanceDue?: number;
+  paymentStatus?: 'Paid' | 'Partial';
   paymentMethod: PosPaymentMethod;
+  paymentBreakdown?: PosPaymentAllocation[];
   timestamp: string;
   date: string;
   status: 'Completed' | 'Partially Returned' | 'Returned';
@@ -1466,6 +1493,8 @@ export interface ReturnExchangeRecord {
   returnNumber: string;
   sourceBillNumber: string;
   sourceSaleId?: string;
+  storeId?: string;
+  salesChannel?: SalesChannel;
   customerId?: string;
   customerName: string;
   customerPhone?: string;

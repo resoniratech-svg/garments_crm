@@ -68,7 +68,7 @@ export const PlatformCompaniesPage: React.FC = () => {
     const q = search.trim().toLowerCase();
     return companies.filter((c) => {
       if (statusFilter !== 'all' && c.status !== statusFilter) return false;
-      if (q && !`${c.name} ${c.code} ${c.region}`.toLowerCase().includes(q)) return false;
+      if (q && !`${c.name} ${c.code}`.toLowerCase().includes(q)) return false;
       return true;
     });
   }, [companies, search, statusFilter]);
@@ -91,7 +91,7 @@ export const PlatformCompaniesPage: React.FC = () => {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search company name, code, or region..."
+              placeholder="Search company name or code..."
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm text-slate-900 bg-white"
             />
           </div>
@@ -113,7 +113,6 @@ export const PlatformCompaniesPage: React.FC = () => {
                 <th className="py-3 px-4">Company & Code</th>
                 <th className="py-3 px-4">Subscription</th>
                 <th className="py-3 px-4">Modules</th>
-                <th className="py-3 px-4">Region</th>
                 <th className="py-3 px-4">Renewal</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -138,7 +137,6 @@ export const PlatformCompaniesPage: React.FC = () => {
                     <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
                       {modCount} module{modCount === 1 ? '' : 's'}
                     </td>
-                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{co.region}</td>
                     <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{co.renewalDate}</td>
                     <td className="py-3 px-4"><StatusPill tone={statusTone(co.status)}>{co.status}</StatusPill></td>
                     <td className="py-3 px-4 text-right">
@@ -173,7 +171,7 @@ export const PlatformCompaniesPage: React.FC = () => {
         open={Boolean(inspectCo)}
         onClose={() => setInspectCo(null)}
         title={inspectCo?.name ?? ''}
-        subtitle={inspectCo ? `${inspectCo.code} • ${inspectCo.region}` : undefined}
+        subtitle={inspectCo ? inspectCo.code : undefined}
       >
         {inspectCo && (() => {
           const tCfg = tenants[inspectCo.id];
@@ -211,9 +209,9 @@ export const PlatformCompaniesPage: React.FC = () => {
                   </p>
                 </div>
                 <div className="p-3 rounded-xl border border-slate-200">
-                  <p className="text-slate-500 text-xs">Currency & Region</p>
+                  <p className="text-slate-500 text-xs">Currency</p>
                   <p className="font-semibold text-slate-900 mt-0.5">
-                    {tCfg?.currency ?? 'USD'} ({sym}) • {inspectCo.region}
+                    {tCfg?.currency ?? 'USD'} ({sym})
                   </p>
                 </div>
                 <div className="p-3 rounded-xl border border-slate-200">

@@ -197,6 +197,11 @@ export const LocationsHubPage: React.FC = () => {
 
 export const AttendanceVisitsHubPage: React.FC = () => {
   const { user, hasCapability } = usePermissions();
+  const activeWorkingMode = useAppStore((s) => s.activeWorkingMode);
+  const isSalesExecInHouse =
+    (user?.roleCategory === 'field_sales_executive' ||
+      user?.roleCategory === 'store_sales_executive') &&
+    activeWorkingMode === 'IN_HOUSE';
   const isUnpermittedAdmin =
     user?.roleCategory === 'company_admin' &&
     !hasCapability('monitorActivity') &&
@@ -226,8 +231,12 @@ export const AttendanceVisitsHubPage: React.FC = () => {
   return (
     <TabbedWorkspaceShell
       sectionLabel="CRM & Activities"
-      title="Attendance & Field Visits"
-      description="Check-in/out logs, attendance corrections, customer visits, and field route tracking."
+      title={isSalesExecInHouse ? 'Store Shift Attendance' : 'Attendance & Field Visits'}
+      description={
+        isSalesExecInHouse
+          ? 'Check-in/out logs and shift attendance corrections.'
+          : 'Check-in/out logs, attendance corrections, customer visits, and field route tracking.'
+      }
       tabs={[
         {
           id: 'attendance',
@@ -236,20 +245,24 @@ export const AttendanceVisitsHubPage: React.FC = () => {
           icon: <ClipboardCheck className="w-3.5 h-3.5" />,
           render: () => <AttendancePage />,
         },
-        {
-          id: 'visits',
-          label: 'Visits',
-          module: 'visits',
-          icon: <MapPin className="w-3.5 h-3.5" />,
-          render: () => <VisitsPage />,
-        },
-        {
-          id: 'map',
-          label: 'Route Map',
-          module: 'visits',
-          icon: <MapPin className="w-3.5 h-3.5" />,
-          render: () => <FieldMapPanel />,
-        },
+        ...(!isSalesExecInHouse
+          ? [
+              {
+                id: 'visits',
+                label: 'Visits',
+                module: 'visits' as const,
+                icon: <MapPin className="w-3.5 h-3.5" />,
+                render: () => <VisitsPage />,
+              },
+              {
+                id: 'map',
+                label: 'Route Map',
+                module: 'visits' as const,
+                icon: <MapPin className="w-3.5 h-3.5" />,
+                render: () => <FieldMapPanel />,
+              },
+            ]
+          : []),
       ]}
     />
   );

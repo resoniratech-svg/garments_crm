@@ -13,7 +13,12 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { useAppStore } from '@/store/useAppStore';
+import {
+  getAuthorizedModesForUser,
+  getAuthorizedStoreIdsForUser,
+  isSalesExecutiveRole,
+  useAppStore,
+} from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { PLATFORM_NAV_SECTIONS, TENANT_NAV_SECTIONS } from '@/config/navigation';
 import { ResoniraLogoMark, TenantLogoMark, cn } from '@/components/branding/Logos';
@@ -38,6 +43,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const setMobileMenuOpen = useAppStore((s) => s.setMobileMenuOpen);
   const setNotificationsDrawerOpen = useAppStore((s) => s.setNotificationsDrawerOpen);
   const signOut = useAppStore((s) => s.signOut);
+  const activeWorkingMode = useAppStore((s) => s.activeWorkingMode);
+  const activeStoreId = useAppStore((s) => s.activeStoreId);
+  const setWorkingMode = useAppStore((s) => s.setWorkingMode);
+  const setActiveStore = useAppStore((s) => s.setActiveStore);
+  const tenantStores = useAppStore((s) => s.tenantStores[s.activeTenantId] ?? []);
 
   const { can, hasCapability, tenant } = usePermissions();
   const [shiftBannerDismissed, setShiftBannerDismissed] = useState(false);
@@ -72,15 +82,41 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     !hasCapability('monitorActivity') &&
     !hasCapability('viewAttendanceVisits');
 
+  const isSalesExec = isSalesExecutiveRole(currentUser.roleCategory);
+  const authorizedModes = getAuthorizedModesForUser(currentUser);
+  const authorizedStoreIds = getAuthorizedStoreIdsForUser(currentUser, tenantStores);
+  const authorizedStores = tenantStores.filter((s) => authorizedStoreIds.includes(s.id));
+  const activeStoreObj = tenantStores.find((s) => s.id === activeStoreId);
+
   const visibleSections = navSections
     .map((section) => ({
       ...section,
-      items: section.items.filter((item) => {
-        if (isAdminWithoutMonitoring && item.path === '/attendance-visits') {
-          return false;
-        }
-        return can(item.id, 'view') || Boolean(item.anyOfModules?.some((m) => can(m, 'view')));
-      }),
+      items: section.items
+        .filter((item) => {
+          if (isAdminWithoutMonitoring && item.path === '/attendance-visits') {
+            return false;
+          }
+          if (environment === 'tenant' && isSalesExec) {
+            if (
+              activeWorkingMode === 'FIELD' &&
+              (item.id === 'pos_billing' || item.id === 'sales_history' || item.id === 'daily_closing')
+            ) {
+              return false;
+            }
+          }
+          return can(item.id, 'view') || Boolean(item.anyOfModules?.some((m) => can(m, 'view')));
+        })
+        .map((item) => {
+          if (
+            environment === 'tenant' &&
+            isSalesExec &&
+            activeWorkingMode === 'IN_HOUSE' &&
+            item.path === '/attendance-visits'
+          ) {
+            return { ...item, label: 'Attendance' };
+          }
+          return item;
+        }),
     }))
     .filter((section) => section.items.length > 0);
 
@@ -273,8 +309,64 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </button>
           </div>
 
-          {/* Right Controls: Field Check-In, Global Search, Notifications, Profile Menu */}
+          {/* Right Controls: Mode/Store Switcher, Field Check-In, Notifications, Profile Menu */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            {environment === 'tenant' && isSalesExec && activeWorkingMode && (
+              <div className="hidden md:flex items-center gap-1.5">
+                {authorizedModes.length > 1 ? (
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setWorkingMode('IN_HOUSE')}
+                      className={cn(
+                        'px-2.5 py-1 rounded-md transition-colors',
+                        activeWorkingMode === 'IN_HOUSE'
+                          ? 'bg-accent text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      )}
+                    >
+                      In-House
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWorkingMode('FIELD')}
+                      className={cn(
+                        'px-2.5 py-1 rounded-md transition-colors',
+                        activeWorkingMode === 'FIELD'
+                          ? 'bg-accent text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      )}
+                    >
+                      Field
+                    </button>
+                  </div>
+                ) : (
+                  <StatusPill tone="info" hideIcon>
+                    {activeWorkingMode === 'IN_HOUSE' ? 'In-House Mode' : 'Field Mode'}
+                  </StatusPill>
+                )}
+                {activeWorkingMode === 'IN_HOUSE' && activeStoreObj && (
+                  authorizedStores.length > 1 ? (
+                    <select
+                      value={activeStoreObj.id}
+                      onChange={(e) => setActiveStore(e.target.value)}
+                      aria-label="Switch Active Store"
+                      className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800"
+                    >
+                      {authorizedStores.map((st) => (
+                        <option key={st.id} value={st.id}>
+                          {st.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <StatusPill tone="neutral" hideIcon>
+                      {activeStoreObj.name}
+                    </StatusPill>
+                  )
+                )}
+              </div>
+            )}
             {environment === 'tenant' &&
               isFieldStaffCheckInRole(currentUser?.roleCategory) &&
               can('attendance', 'view') &&
@@ -452,7 +544,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           {environment === 'tenant' &&
             isFieldStaffCheckInRole(currentUser?.roleCategory) &&
             can('attendance', 'view') &&
-            !shiftBannerDismissed &&
+            (!shiftBannerDismissed || isSalesExecutiveRole(currentUser?.roleCategory)) &&
             !allAttendance.some(
               (a) => a.employeeId === currentUser?.id && a.date === getTodayIsoDate()
             ) && (
@@ -460,7 +552,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-950">
                   <MapPin className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
                   <span>
-                    <strong>Shift Not Started:</strong> Please Check In with GPS before logging or completing field visits today.
+                    <strong>Shift Not Started:</strong>{' '}
+                    {isSalesExecutiveRole(currentUser?.roleCategory) && activeWorkingMode === 'IN_HOUSE'
+                      ? 'Please Check In to record your store shift attendance today.'
+                      : 'Please Check In with GPS before logging or completing field visits today.'}
                   </span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -486,14 +581,16 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     <LogIn className="w-3.5 h-3.5" />
                     {checkingShiftGps ? 'Capturing GPS...' : 'Check In Now'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setShiftBannerDismissed(true)}
-                    aria-label="Dismiss shift reminder"
-                    className="p-1 rounded-md text-amber-700 hover:bg-amber-100"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  {!isSalesExecutiveRole(currentUser?.roleCategory) && (
+                    <button
+                      type="button"
+                      onClick={() => setShiftBannerDismissed(true)}
+                      aria-label="Dismiss shift reminder"
+                      className="p-1 rounded-md text-amber-700 hover:bg-amber-100"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             )}
