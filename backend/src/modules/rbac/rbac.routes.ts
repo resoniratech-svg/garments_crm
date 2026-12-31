@@ -37,7 +37,7 @@ router.get("/roles", requirePermission("roles:read"), async (_req, res, next) =>
     const ctx = getRequiredTenantContext();
     const roles = await prisma.role.findMany({
       where: { tenantId: ctx.tenantId },
-      orderBy: [{ isSystemRole: "desc" }, { code: "asc" }],
+      orderBy: [{ createdAt: "desc" }],
       select: {
         id: true,
         code: true,

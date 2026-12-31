@@ -251,7 +251,7 @@ router.get("/sales", requirePermission("pos:read"), async (req, res, next) => {
     const [items, total] = await Promise.all([
       prisma.storeSale.findMany({
         where,
-        orderBy: { saleDate: "desc" },
+        orderBy: [{ saleDate: "desc" }, { createdAt: "desc" }],
         skip: (page - 1) * pageSize,
         take: pageSize,
         select: storeSaleSelectFields,

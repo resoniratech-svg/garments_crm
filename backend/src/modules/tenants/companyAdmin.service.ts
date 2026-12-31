@@ -635,7 +635,7 @@ export async function listAdminManagement(actor: TenantRequestContext) {
       tenantId,
       userRoles: { some: { role: { code: "COMPANY_ADMIN" } } },
     },
-    orderBy: [{ createdAt: "asc" }],
+    orderBy: [{ createdAt: "desc" }],
     select: {
       id: true,
       employeeCode: true,

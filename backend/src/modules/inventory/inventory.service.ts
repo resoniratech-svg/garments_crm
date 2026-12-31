@@ -1569,7 +1569,7 @@ export async function listStockMovements(
     includePosted
       ? prisma.stockMovement.findMany({
           where,
-          orderBy: [{ occurredAt: "desc" }],
+          orderBy: [{ occurredAt: "desc" }, { createdAt: "desc" }],
           skip: (page - 1) * pageSize,
           take: pageSize,
           include: {

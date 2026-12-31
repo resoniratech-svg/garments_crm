@@ -17,7 +17,7 @@ function assertPlatformSuperAdmin(actor: PlatformRequestContext, action: string)
 
 export async function listPlatformAdmins() {
   const admins = await prisma.platformAdmin.findMany({
-    orderBy: [{ createdAt: "asc" }],
+    orderBy: [{ createdAt: "desc" }],
     select: {
       id: true,
       fullName: true,

@@ -953,7 +953,7 @@ export async function getCustomerById(
   ] = await Promise.all([
     prisma.customerContact.findMany({
       where: { tenantId, customerId },
-      orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+      orderBy: [{ isPrimary: "desc" }, { createdAt: "desc" }],
     }),
     prisma.customerNote.findMany({
       where: { tenantId, customerId },
@@ -988,7 +988,7 @@ export async function getCustomerById(
       : [],
     prisma.crmFollowUp.findMany({
       where: { tenantId, customerId },
-      orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
+      orderBy: [{ createdAt: "desc" }],
       include: {
         assignedEmployee: { select: { id: true, firstName: true, lastName: true } },
       },
@@ -1005,7 +1005,7 @@ export async function getCustomerById(
       canReadSales
         ? prisma.quotation.findMany({
             where: { tenantId, customerId },
-            orderBy: { quotationDate: "desc" },
+            orderBy: [{ quotationDate: "desc" }, { createdAt: "desc" }],
             take: 25,
             select: {
               id: true,
@@ -1021,7 +1021,7 @@ export async function getCustomerById(
       canReadSales
         ? prisma.salesOrder.findMany({
             where: { tenantId, customerId },
-            orderBy: { orderDate: "desc" },
+            orderBy: [{ orderDate: "desc" }, { createdAt: "desc" }],
             take: 25,
             select: {
               id: true,
@@ -1036,7 +1036,7 @@ export async function getCustomerById(
       canReadBilling
         ? prisma.invoice.findMany({
             where: { tenantId, customerId },
-            orderBy: { issueDate: "desc" },
+            orderBy: [{ issueDate: "desc" }, { createdAt: "desc" }],
             take: 25,
             select: {
               id: true,
@@ -1054,7 +1054,7 @@ export async function getCustomerById(
       canReadBilling
         ? prisma.payment.findMany({
             where: { tenantId, customerId },
-            orderBy: { paymentDate: "desc" },
+            orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }],
             take: 25,
             select: {
               id: true,
@@ -1836,7 +1836,7 @@ export async function removeCustomerContact(
 
   const contacts = await prisma.customerContact.findMany({
     where: { tenantId, customerId, customer: scopeWhere },
-    orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+    orderBy: [{ isPrimary: "desc" }, { createdAt: "desc" }],
   });
 
   if (contacts.length === 0) {
@@ -2084,6 +2084,7 @@ export async function getCustomerLedger(
     customerCode: string;
     date: string;
     sortTime: number;
+    createdMs: number;
     type: "Invoice" | "Payment" | "Credit Note";
     reference: string;
     notes: string;
@@ -2102,6 +2103,7 @@ export async function getCustomerLedger(
       customerCode: cust?.code ?? "",
       date: inv.issueDate.toISOString().slice(0, 10),
       sortTime: inv.issueDate.getTime() || inv.createdAt.getTime(),
+      createdMs: inv.createdAt.getTime(),
       type: "Invoice",
       reference: inv.invoiceNumber,
       notes: inv.notes || "Posted sales invoice",
@@ -2119,6 +2121,7 @@ export async function getCustomerLedger(
       customerCode: cust?.code ?? "",
       date: pay.paymentDate.toISOString().slice(0, 10),
       sortTime: pay.paymentDate.getTime() || pay.createdAt.getTime(),
+      createdMs: pay.createdAt.getTime(),
       type: "Payment",
       reference: pay.paymentNumber,
       notes: pay.remarks || `Payment received (${pay.paymentMethod})`,
@@ -2137,6 +2140,7 @@ export async function getCustomerLedger(
       customerCode: cust?.code ?? "",
       date: cn.issueDate.toISOString().slice(0, 10),
       sortTime: cn.issueDate.getTime() || cn.createdAt.getTime(),
+      createdMs: cn.createdAt.getTime(),
       type: "Credit Note",
       reference: cn.creditNoteNumber,
       notes: cn.reason,
@@ -2145,13 +2149,13 @@ export async function getCustomerLedger(
     });
   }
 
-  raw.sort((a, b) => a.sortTime - b.sortTime);
+  raw.sort((a, b) => a.sortTime - b.sortTime || a.createdMs - b.createdMs);
 
   let runningBalance = 0;
   let totalDebit = 0;
   let totalCredit = 0;
 
-  const entries = raw.map(({ sortTime: _sortTime, ...entry }) => {
+  const entries = raw.map(({ sortTime: _sortTime, createdMs: _createdMs, ...entry }) => {
     runningBalance = Number((runningBalance + entry.debit - entry.credit).toFixed(2));
     totalDebit = Number((totalDebit + entry.debit).toFixed(2));
     totalCredit = Number((totalCredit + entry.credit).toFixed(2));

@@ -352,9 +352,22 @@ export async function listUnifiedCalendarEvents(
     });
   }
 
+  const seenCalendarTaskSignatures = new Set<string>();
   for (const t of tasks) {
     const dueIso = toIsoDateString(t.dueDate);
     const time = t.dueTime && /^\d{2}:\d{2}$/.test(t.dueTime) ? t.dueTime : "17:00";
+    const taskSig = [
+      t.title.trim().toLowerCase(),
+      t.assigneeId,
+      dueIso,
+      time,
+      t.priority,
+      t.status,
+      t.customerId ?? "",
+    ].join("|");
+    if (seenCalendarTaskSignatures.has(taskSig)) continue;
+    seenCalendarTaskSignatures.add(taskSig);
+
     const startTs = new Date(`${dueIso}T${time}:00.000Z`);
     const durMins = Math.max(15, t.expectedMinutes ?? 30);
     const endTs = new Date(startTs.getTime() + durMins * 60 * 1000);

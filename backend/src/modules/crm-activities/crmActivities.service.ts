@@ -605,7 +605,7 @@ export async function listFollowUps(
   const [items, total] = await Promise.all([
     prisma.crmFollowUp.findMany({
       where,
-      orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
+      orderBy: [{ createdAt: "desc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,
       select: followUpSelectFields,

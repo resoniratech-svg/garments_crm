@@ -322,7 +322,7 @@ export async function listBranches(
           }
         : {}),
     },
-    orderBy: [{ isHeadOffice: "desc" }, { branchCode: "asc" }],
+    orderBy: [{ createdAt: "desc" }],
     select: branchSelect,
   });
   return rows.map(formatBranch);
@@ -528,7 +528,7 @@ export async function listStores(
           }
         : {}),
     },
-    orderBy: [{ storeCode: "asc" }],
+    orderBy: [{ createdAt: "desc" }],
     select: storeSelect,
   });
   return rows.map(formatStore);
@@ -703,7 +703,7 @@ export async function listWarehouses(
           }
         : {}),
     },
-    orderBy: [{ warehouseCode: "asc" }],
+    orderBy: [{ createdAt: "desc" }],
     select: warehouseSelect,
   });
   return rows.map(formatWarehouse);

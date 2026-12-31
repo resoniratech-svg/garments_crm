@@ -113,7 +113,7 @@ export async function listTenantTeams(
           }
         : {}),
     },
-    orderBy: [{ name: "asc" }],
+    orderBy: [{ createdAt: "desc" }],
     select: teamSelectFields,
   });
 

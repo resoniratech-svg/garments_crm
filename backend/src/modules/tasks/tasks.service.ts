@@ -328,7 +328,7 @@ export async function listTasks(
   const [items, total] = await Promise.all([
     prisma.task.findMany({
       where,
-      orderBy: [{ dueDate: "asc" }, { createdAt: "desc" }],
+      orderBy: [{ createdAt: "desc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,
       select: taskSelectFields,

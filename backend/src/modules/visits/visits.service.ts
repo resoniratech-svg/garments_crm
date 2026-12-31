@@ -537,7 +537,7 @@ export async function listFieldVisits(
   const [items, total] = await Promise.all([
     prisma.fieldVisit.findMany({
       where,
-      orderBy: [{ plannedDate: "desc" }, { createdAt: "desc" }],
+      orderBy: [{ createdAt: "desc" }],
       skip: (page - 1) * pageSize,
       take: pageSize,
       select: visitSelectFields,

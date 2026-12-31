@@ -84,7 +84,7 @@ export async function listCategories(
 
   return prisma.productCategory.findMany({
     where,
-    orderBy: [{ name: "asc" }],
+    orderBy: [{ createdAt: "desc" }],
     select: {
       id: true,
       parentCategoryId: true,
@@ -312,7 +312,7 @@ export async function listAttributes(
 
   return prisma.productAttribute.findMany({
     where,
-    orderBy: [{ name: "asc" }],
+    orderBy: [{ createdAt: "desc" }],
     select: {
       id: true,
       categoryId: true,
