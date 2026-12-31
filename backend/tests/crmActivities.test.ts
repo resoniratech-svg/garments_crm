@@ -395,6 +395,28 @@ describe("CRM & Activities — Calls, Follow-ups, Calendar, Tasks, Attendance, V
     assert.equal(mgrSelfTask.status, 201);
     const mgrTaskId = mgrSelfTask.body.data[0].id as string;
 
+    // Calendar shows assigned tasks with priority, and Sales Executive stays locked to My schedule
+    const execCalTasks = await request(app)
+      .get(`/api/v1/calendar/events?startDate=${dueStr}&endDate=${dueStr}&scope=company`)
+      .set("Authorization", `Bearer ${salesExecToken}`);
+    assert.equal(execCalTasks.status, 200);
+    const execTaskEvents = execCalTasks.body.data.items.filter(
+      (ev: { source: string }) => ev.source === "TASK"
+    );
+    assert.equal(execTaskEvents.length, 1);
+    assert.equal(execTaskEvents[0].id, execTaskId);
+    assert.equal(execTaskEvents[0].priority, "HIGH");
+    assert.equal(execTaskEvents[0].employeeId, salesExecUserId);
+
+    const mgrCalTasks = await request(app)
+      .get(`/api/v1/calendar/events?startDate=${dueStr}&endDate=${dueStr}&scope=company`)
+      .set("Authorization", `Bearer ${salesManagerToken}`);
+    assert.equal(mgrCalTasks.status, 200);
+    const mgrTaskEvents = mgrCalTasks.body.data.items.filter(
+      (ev: { source: string }) => ev.source === "TASK"
+    );
+    assert.equal(mgrTaskEvents.length, 3);
+
     // Sales Exec completes own task
     const progRes = await request(app)
       .patch(`/api/v1/tasks/${execTaskId}/progress`)

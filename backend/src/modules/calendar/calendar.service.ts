@@ -65,10 +65,30 @@ function buildMeetingDates(startAtIso: string, endAtIso: string) {
   return { startAt, endAt };
 }
 
+const EXECUTIVE_ONLY_ROLE_CODES = new Set([
+  "SALES_EXECUTIVE",
+  "FIELD_EXECUTIVE",
+  "STORE_EXECUTIVE",
+  "STORE_SALES_EXECUTIVE",
+  "EMPLOYEE",
+]);
+
+function isExecutiveOnlyActor(actor: TenantRequestContext): boolean {
+  return (
+    actor.roleCodes.length > 0 &&
+    actor.roleCodes.every((code) => EXECUTIVE_ONLY_ROLE_CODES.has(code))
+  );
+}
+
 async function resolveScopeOwnerIds(
   actor: TenantRequestContext,
   requestedScope?: "my" | "direct_reports" | "company"
 ): Promise<{ allTenant: boolean; ownerIds: string[]; branchIds?: string[] }> {
+  // Executive roles (Field / Store Executive) are strictly locked to their own schedule ("My schedule").
+  if (isExecutiveOnlyActor(actor)) {
+    return { allTenant: false, ownerIds: [actor.userId] };
+  }
+
   const access = await resolveModuleScopeAccess(actor, "calendar", ["crm"]);
 
   if (requestedScope === "my") {
@@ -76,11 +96,12 @@ async function resolveScopeOwnerIds(
   }
 
   if (requestedScope === "direct_reports") {
-    if (access.level === "OWN") {
-      return { allTenant: false, ownerIds: [actor.userId] };
-    }
     const directIds = await getDirectReportUserIds(actor.tenantId, actor.userId);
     return { allTenant: false, ownerIds: [actor.userId, ...directIds] };
+  }
+
+  if (requestedScope === "company") {
+    return { allTenant: true, ownerIds: [] };
   }
 
   if (access.level === "COMPANY") {
@@ -174,20 +195,20 @@ export async function listUnifiedCalendarEvents(
         lead: { select: { id: true, leadName: true } },
       },
     }),
-    actor.permissions.has("tasks:read")
-      ? prisma.task.findMany({
-          where: {
-            tenantId,
-            dueDate: { gte: startDate, lte: endDate },
-            ...(ownerFilter("assigneeId", "branchId") as Prisma.TaskWhereInput),
-          },
-          include: {
-            assignee: { select: { id: true, firstName: true, lastName: true } },
-            customer: { select: { id: true, businessName: true } },
-            lead: { select: { id: true, leadName: true } },
-          },
-        })
-      : [],
+    prisma.task.findMany({
+      where: {
+        tenantId,
+        dueDate: { gte: startDate, lte: endDate },
+        ...(actor.permissions.has("tasks:read")
+          ? (ownerFilter("assigneeId", "branchId") as Prisma.TaskWhereInput)
+          : { assigneeId: actor.userId }),
+      },
+      include: {
+        assignee: { select: { id: true, firstName: true, lastName: true } },
+        customer: { select: { id: true, businessName: true } },
+        lead: { select: { id: true, leadName: true } },
+      },
+    }),
     actor.permissions.has("visits:read")
       ? prisma.fieldVisit.findMany({
           where: {
@@ -235,6 +256,7 @@ export async function listUnifiedCalendarEvents(
     leadName: string | null;
     location: string | null;
     status: string;
+    priority: "HIGH" | "MEDIUM" | "LOW" | null;
     outcome: string | null;
     reminderMinutes: number | null;
     linkedTaskId: string | null;
@@ -262,6 +284,7 @@ export async function listUnifiedCalendarEvents(
       leadName: m.lead?.leadName ?? null,
       location: m.location,
       status: m.status,
+      priority: null,
       outcome: m.outcome,
       reminderMinutes: m.reminderMinutes,
       linkedTaskId: m.linkedTaskId,
@@ -288,6 +311,7 @@ export async function listUnifiedCalendarEvents(
       leadName: ce.lead?.leadName ?? null,
       location: ce.location,
       status: ce.status,
+      priority: null,
       outcome: ce.outcome,
       reminderMinutes: ce.reminderMinutes,
       linkedTaskId: ce.linkedTaskId,
@@ -319,6 +343,7 @@ export async function listUnifiedCalendarEvents(
       location: null,
       status:
         fu.status === "PENDING" && dueIso < todayIso ? "OVERDUE" : fu.status,
+      priority: null,
       outcome: fu.completionNotes,
       reminderMinutes: null,
       linkedTaskId: null,
@@ -331,7 +356,8 @@ export async function listUnifiedCalendarEvents(
     const dueIso = toIsoDateString(t.dueDate);
     const time = t.dueTime && /^\d{2}:\d{2}$/.test(t.dueTime) ? t.dueTime : "17:00";
     const startTs = new Date(`${dueIso}T${time}:00.000Z`);
-    const endTs = new Date(startTs.getTime() + 30 * 60 * 1000);
+    const durMins = Math.max(15, t.expectedMinutes ?? 30);
+    const endTs = new Date(startTs.getTime() + durMins * 60 * 1000);
     events.push({
       id: t.id,
       source: "TASK",
@@ -350,8 +376,9 @@ export async function listUnifiedCalendarEvents(
       location: null,
       status:
         t.status !== "COMPLETED" && dueIso < todayIso ? "OVERDUE" : t.status,
+      priority: t.priority,
       outcome: t.completionRemarks,
-      reminderMinutes: null,
+      reminderMinutes: t.reminderSet ? 15 : null,
       linkedTaskId: t.id,
       hasConflict: false,
       conflictWith: [],
@@ -380,6 +407,7 @@ export async function listUnifiedCalendarEvents(
       leadName: v.lead?.leadName ?? null,
       location: null,
       status: v.status === "PLANNED" && dIso < todayIso ? "MISSED" : v.status,
+      priority: null,
       outcome: v.outcome,
       reminderMinutes: null,
       linkedTaskId: v.linkedTaskId ?? null,
@@ -408,6 +436,7 @@ export async function listUnifiedCalendarEvents(
       leadName: null,
       location: null,
       status: l.status,
+      priority: null,
       outcome: null,
       reminderMinutes: null,
       linkedTaskId: null,
