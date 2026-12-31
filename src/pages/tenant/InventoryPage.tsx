@@ -50,10 +50,11 @@ import {
 } from '@/services/catalogInventoryMapper';
 import {
   type BackendStorePayload,
-  type BackendUserPayload,
   type BackendWarehousePayload,
+  type UsersListResponse,
   backendStoreToOrgStore,
   backendWarehouseToOrgWarehouse,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import {
   Button,
@@ -131,9 +132,7 @@ export const InventoryPage: React.FC = () => {
         ),
         apiRequest<BackendWarehousePayload[]>('/warehouses').catch(() => []),
         apiRequest<BackendStorePayload[]>('/stores').catch(() => []),
-        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-          items: [],
-        })),
+        apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
         apiRequest<{ items: BackendStockTransferPayload[] }>('/inventory/transfers?pageSize=100').catch(
           () => ({ items: [] })
         ),
@@ -145,7 +144,7 @@ export const InventoryPage: React.FC = () => {
       setWarehouses((whRes ?? []).map(backendWarehouseToOrgWarehouse));
       setStores((stRes ?? []).map(backendStoreToOrgStore));
       setEmployees(
-        (userRes.items ?? []).map((u) => ({
+        unwrapUsersList(userRes).map((u) => ({
           id: u.id,
           name: `${u.firstName} ${u.lastName}`.trim(),
           designation: u.designation || u.roleLabel || 'Staff',

@@ -63,6 +63,8 @@ import {
   backendUserToEmployeeRecord,
   BackendWarehousePayload,
   backendWarehouseToOrgWarehouse,
+  unwrapUsersList,
+  UsersListResponse,
 } from '@/services/rbacMapper';
 import {
   BackendDispatchPayload,
@@ -215,7 +217,7 @@ export const TenantDashboardPage: React.FC = () => {
       can('inventory', 'view') ? apiRequest<{ items: BackendStockMovementPayload[] }>('/inventory/movements?pageSize=100') : Promise.resolve({ items: [] }),
       can('sales_targets', 'view') ? apiRequest<{ items: BackendTargetPayload[] }>('/targets?pageSize=100') : Promise.resolve({ items: [] }),
       can('sales_targets', 'view') ? apiRequest<BackendTargetSettingsPayload>('/targets/settings') : Promise.resolve(null),
-      can('employees', 'view') ? apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100') : Promise.resolve({ items: [] }),
+      can('employees', 'view') ? apiRequest<UsersListResponse>('/users?pageSize=100') : Promise.resolve([]),
       can('pos_billing', 'view') || can('sales_history', 'view') ? apiRequest<{ items: BackendStoreSalePayload[] }>('/pos/sales?pageSize=100') : Promise.resolve({ items: [] }),
       can('returns_exchanges', 'view') ? apiRequest<{ items: BackendReturnPayload[] }>('/returns?pageSize=100') : Promise.resolve({ items: [] }),
       can('customers', 'view') ? apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100') : Promise.resolve({ items: [] }),
@@ -236,7 +238,7 @@ export const TenantDashboardPage: React.FC = () => {
     if (movR.status === 'fulfilled') setMovements((movR.value.items ?? []).map(backendMovementToFrontend));
     if (tgtR.status === 'fulfilled') setTargets((tgtR.value.items ?? []).map(backendTargetToFrontend));
     if (tgtSetR.status === 'fulfilled' && tgtSetR.value) setTargetSettings(backendTargetSettingsToFrontend(tgtSetR.value));
-    if (empR.status === 'fulfilled') setEmployees((empR.value.items ?? []).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
+    if (empR.status === 'fulfilled') setEmployees(unwrapUsersList(empR.value).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
     if (posR.status === 'fulfilled') setPosSales((posR.value.items ?? []).map(backendStoreSaleToFrontend));
     if (retR.status === 'fulfilled') setStoreReturns((retR.value.items ?? []).map(backendReturnToFrontend));
     if (custR.status === 'fulfilled') setTenantCustomers((custR.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));

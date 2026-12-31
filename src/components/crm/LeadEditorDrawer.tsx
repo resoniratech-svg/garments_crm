@@ -3,9 +3,10 @@ import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   filterSalesAssignableEmployees,
   isSalesAssignableRoleCategory,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import { LeadRecord } from '@/types/erp';
 import { Button, Drawer, ModalActions, ModalCancelButton } from '@/components/ui/primitives';
@@ -97,10 +98,10 @@ export const LeadEditorDrawer: React.FC<LeadEditorDrawerProps> = ({
       setNotes('');
     }
 
-    apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100')
+    apiRequest<UsersListResponse>('/users?pageSize=100')
       .then((res) => {
         if (!active) return;
-        const emps = filterSalesAssignableEmployees(res.items ?? []);
+        const emps = filterSalesAssignableEmployees(unwrapUsersList(res));
         if (
           lead?.assignedEmployeeId &&
           !emps.some((e) => e.id === lead.assignedEmployeeId)

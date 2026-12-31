@@ -30,7 +30,12 @@ import {
   BackendStockBalancePayload,
   backendBalanceToFrontend,
 } from '@/services/catalogInventoryMapper';
-import { BackendUserPayload, backendUserToEmployeeRecord } from '@/services/rbacMapper';
+import {
+  BackendUserPayload,
+  backendUserToEmployeeRecord,
+  unwrapUsersList,
+  UsersListResponse,
+} from '@/services/rbacMapper';
 import {
   BackendAttendancePayload,
   backendAttendanceToFrontend,
@@ -115,8 +120,8 @@ export const ReportsPage: React.FC = () => {
         ? apiRequest<BackendTargetSettingsPayload>('/targets/settings')
         : Promise.resolve(null),
       can('employees', 'view')
-        ? apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100')
-        : Promise.resolve({ items: [] }),
+        ? apiRequest<UsersListResponse>('/users?pageSize=100')
+        : Promise.resolve([]),
       can('tasks', 'view')
         ? apiRequest<{ items: BackendTaskPayload[] }>('/tasks?pageSize=100')
         : Promise.resolve({ items: [] }),
@@ -142,7 +147,7 @@ export const ReportsPage: React.FC = () => {
       setTargetBasisFilter(mapped.basis);
     }
     if (uR.status === 'fulfilled') {
-      setEmployees((uR.value.items ?? []).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
+      setEmployees(unwrapUsersList(uR.value).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
     }
     if (tkR.status === 'fulfilled') setTasks((tkR.value.items ?? []).map(backendTaskToFrontend));
     if (cR.status === 'fulfilled') setCalls((cR.value.items ?? []).map(backendCallToFrontend));

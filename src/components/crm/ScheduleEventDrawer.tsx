@@ -10,8 +10,9 @@ import {
   backendLeadToFrontend,
 } from '@/services/crmMapper';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   filterSalesExecutiveEmployees,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import { CustomerRecord, LeadRecord, ScheduleEventType, TaskPriority } from '@/types/erp';
 import { getTodayIsoDate } from '@/utils/gps';
@@ -150,15 +151,13 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
       apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
         items: [],
       })),
-      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-        items: [],
-      })),
+      apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
       apiRequest<Array<{ id: string; name: string }>>('/calendar/event-types').catch(() => []),
     ]).then(([custRes, leadRes, userRes, typesRes]) => {
       if (!active) return;
       setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
       setLeads((leadRes.items ?? []).map(backendLeadToFrontend));
-      const emps = filterSalesExecutiveEmployees(userRes.items ?? []);
+      const emps = filterSalesExecutiveEmployees(unwrapUsersList(userRes));
       setAssignableEmployees(emps);
       const preferred =
         defaultEmployeeId && emps.some((e) => e.id === defaultEmployeeId)

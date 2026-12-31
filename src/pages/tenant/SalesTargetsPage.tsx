@@ -50,6 +50,8 @@ import {
   backendStoreToOrgStore,
   BackendUserPayload,
   backendUserToEmployeeRecord,
+  unwrapUsersList,
+  UsersListResponse,
 } from '@/services/rbacMapper';
 import { getTenantTodayDate } from '@/utils/date';
 import {
@@ -175,8 +177,8 @@ export const SalesTargetsPage: React.FC = () => {
       const [tRes, sRes, uRes, stRes] = await Promise.allSettled([
         apiRequest<{ items: BackendTargetPayload[] }>('/targets?pageSize=100'),
         apiRequest<BackendTargetSettingsPayload>('/targets/settings'),
-        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100'),
-        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+        apiRequest<UsersListResponse>('/users?pageSize=100'),
+        apiRequest<BackendStorePayload[] | { items?: BackendStorePayload[] }>('/stores?pageSize=100'),
       ]);
       if (tRes.status === 'fulfilled') {
         setAllTargets((tRes.value.items ?? []).map(backendTargetToFrontend));
@@ -187,10 +189,11 @@ export const SalesTargetsPage: React.FC = () => {
         setCompBasis(mappedSettings.basis);
       }
       if (uRes.status === 'fulfilled') {
-        setEmployees((uRes.value.items ?? []).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
+        setEmployees(unwrapUsersList(uRes.value).map((u: BackendUserPayload) => backendUserToEmployeeRecord(u)));
       }
       if (stRes.status === 'fulfilled') {
-        setStores((stRes.value.items ?? []).map(backendStoreToOrgStore));
+        const storeList = Array.isArray(stRes.value) ? stRes.value : (stRes.value.items ?? []);
+        setStores(storeList.map(backendStoreToOrgStore));
       }
     } catch (err) {
       addToast({

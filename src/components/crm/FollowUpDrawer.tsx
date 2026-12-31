@@ -3,7 +3,7 @@ import { Bell, CalendarPlus, CheckCircle2 } from 'lucide-react';
 import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { type BackendUserPayload } from '@/services/rbacMapper';
+import { type UsersListResponse, unwrapUsersList } from '@/services/rbacMapper';
 import { CrmActivityRecord } from '@/types/erp';
 import { Button, Drawer, ModalActions, ModalCancelButton } from '@/components/ui/primitives';
 
@@ -58,10 +58,10 @@ export const ScheduleFollowUpDrawer: React.FC<ScheduleFollowUpDrawerProps> = ({
     setNotes('');
     setReminderSet(true);
 
-    apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100')
+    apiRequest<UsersListResponse>('/users?pageSize=100')
       .then((res) => {
         if (!active) return;
-        const emps = (res.items ?? [])
+        const emps = unwrapUsersList(res)
           .filter((u) => u.status === 'ACTIVE')
           .map((u) => ({
             id: u.id,

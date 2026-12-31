@@ -26,9 +26,10 @@ import {
 } from '@/services/crmMapper';
 import {
   type BackendTeamPayload,
-  type BackendUserPayload,
+  type UsersListResponse,
   backendTeamToTeamRecord,
   backendUserToEmployeeRecord,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import { getTodayIsoDate } from '@/utils/gps';
 import {
@@ -109,9 +110,7 @@ export const TasksPage: React.FC = () => {
     try {
       const [taskRes, userRes, teamRes, custRes] = await Promise.all([
         apiRequest<{ items: BackendTaskPayload[] }>('/tasks?pageSize=100'),
-        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-          items: [] as BackendUserPayload[],
-        })),
+        apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
         apiRequest<{ items: BackendTeamPayload[] }>('/teams').catch(() => ({
           items: [] as BackendTeamPayload[],
         })),
@@ -134,7 +133,7 @@ export const TasksPage: React.FC = () => {
         }))
       );
 
-      const mappedEmps = (userRes.items ?? []).map((u) => backendUserToEmployeeRecord(u));
+      const mappedEmps = unwrapUsersList(userRes).map((u) => backendUserToEmployeeRecord(u));
       if (mappedEmps.length === 0 && user) {
         mappedEmps.push(userAccountToEmployeeFallback(user));
       }

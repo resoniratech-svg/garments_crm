@@ -29,9 +29,10 @@ import {
   backendCustomerToFrontend,
 } from '@/services/crmMapper';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   canScheduleCalendarEvents,
   to10DigitPhone,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import { getTodayIsoDate } from '@/utils/gps';
 import {
@@ -257,9 +258,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
     try {
       const [detail, userRes] = await Promise.all([
         apiRequest<BackendCustomerFullDetail>(`/customers/${customerId}`),
-        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-          items: [],
-        })),
+        apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
       ]);
 
       const mapped = backendCustomerToFrontend(detail);
@@ -277,7 +276,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
           : null
       );
 
-      const emps = (userRes.items ?? [])
+      const emps = unwrapUsersList(userRes)
         .filter((u) => u.status === 'ACTIVE')
         .map((u) => ({
           id: u.id,

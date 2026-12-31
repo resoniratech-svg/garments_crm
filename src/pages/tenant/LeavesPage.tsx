@@ -19,8 +19,9 @@ import {
   userAccountToEmployeeFallback,
 } from '@/services/crmMapper';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   backendUserToEmployeeRecord,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import { getTodayIsoDate } from '@/utils/gps';
 import {
@@ -104,15 +105,13 @@ export const LeavesPage: React.FC = () => {
     try {
       const [leaveRes, userRes, taskRes] = await Promise.all([
         apiRequest<{ items: BackendLeavePayload[] }>('/leaves?pageSize=100'),
-        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-          items: [] as BackendUserPayload[],
-        })),
+        apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
         apiRequest<{ items: BackendTaskPayload[] }>('/tasks?pageSize=100').catch(() => ({
           items: [] as BackendTaskPayload[],
         })),
       ]);
       setScopedLeaves((leaveRes.items ?? []).map(backendLeaveToFrontend));
-      const emps = (userRes.items ?? []).map((u) => backendUserToEmployeeRecord(u));
+      const emps = unwrapUsersList(userRes).map((u) => backendUserToEmployeeRecord(u));
       if (emps.length === 0 && user) emps.push(userAccountToEmployeeFallback(user));
       setEmployees(emps);
       setAllTasks((taskRes.items ?? []).map(backendTaskToFrontend));

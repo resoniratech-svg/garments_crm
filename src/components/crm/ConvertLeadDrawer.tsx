@@ -8,9 +8,10 @@ import {
   backendCustomerToFrontend,
 } from '@/services/crmMapper';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   filterSalesAssignableEmployees,
   isSalesAssignableRoleCategory,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import {
   CustomerRecord,
@@ -81,13 +82,11 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({
       apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
         items: [],
       })),
-      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-        items: [],
-      })),
+      apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
     ]).then(([custRes, userRes]) => {
       if (!active) return;
       setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
-      const emps = filterSalesAssignableEmployees(userRes.items ?? []);
+      const emps = filterSalesAssignableEmployees(unwrapUsersList(userRes));
       if (
         lead.assignedEmployeeId &&
         !emps.some((e) => e.id === lead.assignedEmployeeId)

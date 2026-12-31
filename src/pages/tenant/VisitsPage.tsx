@@ -42,8 +42,9 @@ import {
   userAccountToEmployeeFallback,
 } from '@/services/crmMapper';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   backendUserToEmployeeRecord,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import {
   AttendanceRecord,
@@ -262,16 +263,14 @@ export const VisitsPage: React.FC = () => {
         apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
           items: [] as BackendLeadPayload[],
         })),
-        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-          items: [] as BackendUserPayload[],
-        })),
+        apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
       ]);
 
       setScopedVisits((visRes.items ?? []).map(backendVisitToFrontend));
       setAllAttendance((attRes.items ?? []).map(backendAttendanceToFrontend));
       setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
       setLeads((leadRes.items ?? []).map(backendLeadToFrontend));
-      const emps = (userRes.items ?? []).map((u) => backendUserToEmployeeRecord(u));
+      const emps = unwrapUsersList(userRes).map((u) => backendUserToEmployeeRecord(u));
       if (emps.length === 0 && user) emps.push(userAccountToEmployeeFallback(user));
       setEmployees(emps);
     } catch (err) {

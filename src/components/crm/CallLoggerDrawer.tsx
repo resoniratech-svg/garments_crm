@@ -22,8 +22,9 @@ import {
   backendLeadToFrontend,
 } from '@/services/crmMapper';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   to10DigitPhone,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import { Button, Drawer, ModalActions, ModalCancelButton, StatusPill } from '@/components/ui/primitives';
 import { cn } from '@/components/branding/Logos';
@@ -130,15 +131,13 @@ export const CallLoggerDrawer: React.FC<CallLoggerDrawerProps> = ({
         apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
           items: [],
         })),
-        apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-          items: [],
-        })),
+        apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
       ]);
       if (!active) return;
 
       const mappedLeads = (leadRes.items ?? []).map(backendLeadToFrontend);
       const mappedCusts = (custRes.items ?? []).map(backendCustomerToFrontend);
-      const mappedEmps = (empRes.items ?? [])
+      const mappedEmps = unwrapUsersList(empRes)
         .filter((u) => u.status === 'ACTIVE')
         .map((u) => ({
           id: u.id,

@@ -17,7 +17,7 @@ import {
   backendCustomerToFrontend,
   backendLeadToFrontend,
 } from '@/services/crmMapper';
-import { type BackendUserPayload, to10DigitPhone } from '@/services/rbacMapper';
+import { type UsersListResponse, to10DigitPhone, unwrapUsersList } from '@/services/rbacMapper';
 import {
   CustomerCategory,
   CustomerRecord,
@@ -120,14 +120,12 @@ export const ContactImportModal: React.FC<ContactImportModalProps> = ({
       apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
         items: [],
       })),
-      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-        items: [],
-      })),
+      apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
     ]).then(([custRes, leadRes, userRes]) => {
       if (!active) return;
       setExistingCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
       setExistingLeads((leadRes.items ?? []).map(backendLeadToFrontend));
-      const emps = (userRes.items ?? [])
+      const emps = unwrapUsersList(userRes)
         .filter((u) => u.status === 'ACTIVE')
         .map((u) => ({
           id: u.id,

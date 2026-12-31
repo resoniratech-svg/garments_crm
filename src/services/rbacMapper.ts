@@ -916,3 +916,15 @@ export function filterSalesExecutiveEmployees(
 ): Array<{ id: string; name: string; roleLabel: string }> {
   return mapUsersByRoleCodes(users, SALES_EXECUTIVE_ROLE_CODES);
 }
+
+export type UsersListResponse =
+  | BackendUserPayload[]
+  | { items?: BackendUserPayload[] }
+  | null
+  | undefined;
+
+export function unwrapUsersList(res: UsersListResponse): BackendUserPayload[] {
+  if (Array.isArray(res)) return res;
+  if (res && Array.isArray(res.items)) return res.items;
+  return [];
+}

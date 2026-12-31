@@ -12,8 +12,9 @@ import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   canScheduleCalendarEvents,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import { getTodayIsoDate } from '@/utils/gps';
 import { CrmActivityRecord, CrmActivityType, CustomerRecord } from '@/types/erp';
@@ -110,12 +111,10 @@ export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
   const loadCustomerDetails = useCallback(async (cust: CustomerRecord) => {
     const [detail, userRes] = await Promise.all([
       apiRequest<BackendCustomerDetailModalPayload>(`/customers/${cust.id}`).catch(() => null),
-      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-        items: [],
-      })),
+      apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
     ]);
 
-    const emps = (userRes.items ?? [])
+    const emps = unwrapUsersList(userRes)
       .filter((u) => u.status === 'ACTIVE')
       .map((u) => ({
         id: u.id,

@@ -10,8 +10,9 @@ import {
   backendLeadToFrontend,
 } from '@/services/crmMapper';
 import {
-  type BackendUserPayload,
+  type UsersListResponse,
   to10DigitPhone,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import {
   CustomerRecord,
@@ -144,14 +145,12 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
       apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
         items: [],
       })),
-      apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
-        items: [],
-      })),
+      apiRequest<UsersListResponse>('/users?pageSize=100').catch(() => []),
     ]).then(([custRes, leadRes, userRes]) => {
       if (!active) return;
       setAllCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
       setAllLeads((leadRes.items ?? []).map(backendLeadToFrontend));
-      const emps = (userRes.items ?? [])
+      const emps = unwrapUsersList(userRes)
         .filter((u) => u.status === 'ACTIVE')
         .map((u) => ({
           id: u.id,

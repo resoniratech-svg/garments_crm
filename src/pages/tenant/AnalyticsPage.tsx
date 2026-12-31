@@ -24,6 +24,8 @@ import {
 import {
   BackendWarehousePayload,
   backendWarehouseToOrgWarehouse,
+  unwrapUsersList,
+  UsersListResponse,
 } from '@/services/rbacMapper';
 import type { OrgWarehouse, StockBalanceRecord } from '@/types/erp';
 import {
@@ -88,8 +90,8 @@ export const AnalyticsPage: React.FC = () => {
           ? apiRequest<{ pagination?: { total: number }; items?: unknown[] }>('/tasks?pageSize=1')
           : Promise.resolve<{ pagination?: { total: number }; items?: unknown[] }>({ pagination: { total: 0 }, items: [] }),
         can('employees', 'view')
-          ? apiRequest<{ pagination?: { total: number }; items?: unknown[] }>('/users?pageSize=1')
-          : Promise.resolve<{ pagination?: { total: number }; items?: unknown[] }>({ pagination: { total: 0 }, items: [] }),
+          ? apiRequest<UsersListResponse>('/users?pageSize=100')
+          : Promise.resolve<UsersListResponse>([]),
       ]);
 
       if (aRes.status === 'fulfilled') setAnalytics(aRes.value);
@@ -103,7 +105,12 @@ export const AnalyticsPage: React.FC = () => {
         setTasksCount(tRes.value.pagination?.total ?? tRes.value.items?.length ?? 0);
       }
       if (uRes.status === 'fulfilled') {
-        setStaffCount(uRes.value.pagination?.total ?? uRes.value.items?.length ?? 0);
+        const usersVal = uRes.value;
+        setStaffCount(
+          Array.isArray(usersVal)
+            ? usersVal.length
+            : unwrapUsersList(usersVal).length
+        );
       }
     } catch (err) {
       addToast({
