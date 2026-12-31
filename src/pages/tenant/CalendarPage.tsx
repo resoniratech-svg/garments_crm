@@ -293,7 +293,7 @@ export const CalendarPage: React.FC = () => {
     const rangeEnd = shiftIsoDate(mLast > wLast ? mLast : wLast, 1);
     try {
       const [evRes, leadRes, custRes, typesRes] = await Promise.all([
-        apiRequest<{ events: BackendCalendarEventPayload[] }>(
+        apiRequest<{ items?: BackendCalendarEventPayload[]; events?: BackendCalendarEventPayload[] }>(
           `/calendar/events?startDate=${rangeStart}&endDate=${rangeEnd}&scope=${effectiveScope}`
         ),
         apiRequest<{ items: BackendLeadPayload[] }>('/leads?pageSize=100').catch(() => ({
@@ -304,7 +304,7 @@ export const CalendarPage: React.FC = () => {
         })),
         apiRequest<Array<{ id: string; name: string }>>('/calendar/event-types').catch(() => []),
       ]);
-      setBackendEvents(evRes.events ?? []);
+      setBackendEvents(evRes.items ?? evRes.events ?? []);
       setAllLeads((leadRes.items ?? []).map(backendLeadToFrontend));
       setAllCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
       setCustomEventTypes((typesRes ?? []).map((t) => t.name).filter(Boolean));
