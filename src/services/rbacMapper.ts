@@ -859,6 +859,13 @@ export const SALES_ASSIGNABLE_ROLE_CODES = new Set([
   'STORE_SALES_EXECUTIVE',
 ]);
 
+export const SALES_EXECUTIVE_ROLE_CODES = new Set([
+  'SALES_EXECUTIVE',
+  'FIELD_EXECUTIVE',
+  'STORE_EXECUTIVE',
+  'STORE_SALES_EXECUTIVE',
+]);
+
 export const SALES_ASSIGNABLE_ROLE_CATEGORIES = new Set<RoleCategory>([
   'sales_manager',
   'field_sales_executive',
@@ -869,8 +876,17 @@ export function isSalesAssignableRoleCategory(category?: RoleCategory | null): b
   return Boolean(category && SALES_ASSIGNABLE_ROLE_CATEGORIES.has(category));
 }
 
-export function filterSalesAssignableEmployees(
-  users: BackendUserPayload[]
+export function canScheduleCalendarEvents(
+  category?: RoleCategory | null,
+  hasCalendarCreatePermission?: boolean
+): boolean {
+  if (!hasCalendarCreatePermission) return false;
+  return category !== 'field_sales_executive' && category !== 'store_sales_executive';
+}
+
+function mapUsersByRoleCodes(
+  users: BackendUserPayload[],
+  allowedRoleCodes: Set<string>
 ): Array<{ id: string; name: string; roleLabel: string }> {
   return users
     .filter((u) => {
@@ -880,11 +896,23 @@ export function filterSalesAssignableEmployees(
         ...(u.assignedRoles?.map((c) => c.toUpperCase()) ?? []),
         ...(u.roleCode ? [u.roleCode.toUpperCase()] : []),
       ];
-      return codes.some((code) => SALES_ASSIGNABLE_ROLE_CODES.has(code));
+      return codes.some((code) => allowedRoleCodes.has(code));
     })
     .map((u) => ({
       id: u.id,
       name: `${u.firstName} ${u.lastName}`.trim() || u.name,
       roleLabel: u.roleLabel || u.roles?.[0]?.name || 'Sales Staff',
     }));
+}
+
+export function filterSalesAssignableEmployees(
+  users: BackendUserPayload[]
+): Array<{ id: string; name: string; roleLabel: string }> {
+  return mapUsersByRoleCodes(users, SALES_ASSIGNABLE_ROLE_CODES);
+}
+
+export function filterSalesExecutiveEmployees(
+  users: BackendUserPayload[]
+): Array<{ id: string; name: string; roleLabel: string }> {
+  return mapUsersByRoleCodes(users, SALES_EXECUTIVE_ROLE_CODES);
 }

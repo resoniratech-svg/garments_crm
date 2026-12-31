@@ -9,7 +9,10 @@ import {
   backendCustomerToFrontend,
   backendLeadToFrontend,
 } from '@/services/crmMapper';
-import { type BackendUserPayload } from '@/services/rbacMapper';
+import {
+  type BackendUserPayload,
+  filterSalesExecutiveEmployees,
+} from '@/services/rbacMapper';
 import { CustomerRecord, LeadRecord, ScheduleEventType, TaskPriority } from '@/types/erp';
 import { getTodayIsoDate } from '@/utils/gps';
 import { addMinutesToTime } from '@/data/crmOpsData';
@@ -77,9 +80,14 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
   const [assignableEmployees, setAssignableEmployees] = useState<
     Array<{ id: string; name: string; roleLabel: string }>
   >([]);
+  const [customEventTypes, setCustomEventTypes] = useState<string[]>([]);
+  const [isOtherType, setIsOtherType] = useState(false);
+  const [customTypeDraft, setCustomTypeDraft] = useState('');
+  const [customTypeError, setCustomTypeError] = useState('');
+  const [addingCustomType, setAddingCustomType] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const [eventType, setEventType] = useState<ScheduleEventType>(defaultEventType);
+  const [eventType, setEventType] = useState<string>(defaultEventType);
   const [title, setTitle] = useState('');
   const [selectedEntity, setSelectedEntity] = useState(
     defaultCustomerId ? `cust:${defaultCustomerId}` : ''
@@ -96,19 +104,33 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
   const [attendeesInput, setAttendeesInput] = useState('');
 
   const availableTypes = useMemo(() => {
-    return SCHEDULABLE_EVENT_TYPES.filter((t) => {
+    const builtIn = SCHEDULABLE_EVENT_TYPES.filter((t) => {
       if (t === 'Task deadline') return can('tasks', 'create') || can('calendar', 'create');
       return true;
     });
-  }, [can]);
+    const seen = new Set(builtIn.map((t) => t.toLowerCase()));
+    const extras: string[] = [];
+    for (const ct of customEventTypes) {
+      const trimmed = ct.trim();
+      if (!trimmed) continue;
+      if (!seen.has(trimmed.toLowerCase())) {
+        seen.add(trimmed.toLowerCase());
+        extras.push(trimmed);
+      }
+    }
+    return [...builtIn, ...extras];
+  }, [can, customEventTypes]);
 
   useEffect(() => {
     if (!open || !user) return;
     let active = true;
     setEventType(defaultEventType);
+    setIsOtherType(false);
+    setCustomTypeDraft('');
+    setCustomTypeError('');
     setTitle('');
     setSelectedEntity(defaultCustomerId ? `cust:${defaultCustomerId}` : '');
-    setEmployeeId(defaultEmployeeId || user.id);
+    setEmployeeId('');
     setDate(defaultDate || getTodayIsoDate());
     setStartTime('14:00');
     setDurationMinutes(defaultEventType === 'Follow-up' || defaultEventType === 'Call-back' ? 30 : 45);
@@ -131,22 +153,19 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
       apiRequest<{ items: BackendUserPayload[] }>('/users?pageSize=100').catch(() => ({
         items: [],
       })),
-    ]).then(([custRes, leadRes, userRes]) => {
+      apiRequest<Array<{ id: string; name: string }>>('/calendar/event-types').catch(() => []),
+    ]).then(([custRes, leadRes, userRes, typesRes]) => {
       if (!active) return;
       setCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
       setLeads((leadRes.items ?? []).map(backendLeadToFrontend));
-      const emps = (userRes.items ?? [])
-        .filter((u) => u.status === 'ACTIVE')
-        .map((u) => ({
-          id: u.id,
-          name: `${u.firstName} ${u.lastName}`.trim(),
-          roleLabel: u.roleLabel || u.designation || 'Staff',
-        }));
-      if (emps.length === 0) {
-        emps.push({ id: user.id, name: user.name, roleLabel: user.roleLabel || 'Staff' });
-      }
+      const emps = filterSalesExecutiveEmployees(userRes.items ?? []);
       setAssignableEmployees(emps);
-      setEmployeeId((prev) => prev || defaultEmployeeId || user.id);
+      const preferred =
+        defaultEmployeeId && emps.some((e) => e.id === defaultEmployeeId)
+          ? defaultEmployeeId
+          : emps[0]?.id || '';
+      setEmployeeId(preferred);
+      setCustomEventTypes((typesRes ?? []).map((t) => t.name).filter(Boolean));
     });
 
     return () => {
@@ -155,13 +174,60 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
   }, [open, defaultEventType, defaultCustomerId, defaultEmployeeId, defaultDate, user]);
 
   const showLocation =
-    eventType === 'Customer meeting' ||
-    eventType === 'Sales appointment' ||
-    eventType === 'Field visit';
+    isOtherType ||
+    (eventType !== 'Follow-up' && eventType !== 'Call-back' && eventType !== 'Task deadline');
+
+  const handleAddCustomEventType = async (): Promise<string | null> => {
+    const trimmed = customTypeDraft.trim();
+    if (!trimmed) {
+      setCustomTypeError('Enter a new event type name');
+      return null;
+    }
+    setAddingCustomType(true);
+    setCustomTypeError('');
+    try {
+      const created = await apiRequest<{ id: string; name: string }>('/calendar/event-types', {
+        method: 'POST',
+        body: { name: trimmed },
+      });
+      const resolvedName = created.name || trimmed;
+      setCustomEventTypes((prev) =>
+        prev.some((p) => p.toLowerCase() === resolvedName.toLowerCase())
+          ? prev
+          : [...prev, resolvedName]
+      );
+      setEventType(resolvedName);
+      setIsOtherType(false);
+      setCustomTypeDraft('');
+      addToast({ title: `Added "${resolvedName}" to Event Types`, tone: 'success' });
+      return resolvedName;
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Unable to add event type.';
+      setCustomTypeError(msg);
+      return null;
+    } finally {
+      setAddingCustomType(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !date || !employeeId) return;
+    if (!title.trim() || !date) return;
+    if (!employeeId) {
+      addToast({
+        title: 'Assigned Employee required',
+        description: 'Please select a Field Executive or Store Executive.',
+        tone: 'error',
+      });
+      return;
+    }
+
+    let resolvedType = eventType;
+    if (isOtherType) {
+      const added = await handleAddCustomEventType();
+      if (!added) return;
+      resolvedType = added;
+    }
 
     const resolvedCustomerId = selectedEntity.startsWith('cust:')
       ? selectedEntity.slice(5)
@@ -172,15 +238,41 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
 
     const startDateObj = new Date(`${date}T${startTime}:00`);
     const endDateObj = new Date(startDateObj.getTime() + durationMinutes * 60000);
+    const browserTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const isBuiltIn = (SCHEDULABLE_EVENT_TYPES as string[]).includes(resolvedType);
+    const typedBuiltIn = resolvedType as ScheduleEventType;
 
     setSaving(true);
     try {
+      const payload =
+        resolvedType === 'Customer meeting'
+          ? {
+              kind: 'MEETING' as const,
+              eventType: 'MEETING' as const,
+              meetingType: 'IN_PERSON' as const,
+            }
+          : resolvedType === 'Sales appointment'
+          ? {
+              kind: 'EVENT' as const,
+              eventType: 'MEETING' as const,
+              customEventType: 'Sales appointment',
+            }
+          : isBuiltIn
+          ? {
+              kind: KIND_MAP[typedBuiltIn],
+              eventType: EVENT_TYPE_MAP[typedBuiltIn],
+              ...(typedBuiltIn === 'Field visit' ? { meetingType: 'SITE_VISIT' as const } : {}),
+            }
+          : {
+              kind: 'EVENT' as const,
+              eventType: 'OTHER' as const,
+              customEventType: resolvedType,
+            };
+
       await apiRequest('/calendar/events', {
         method: 'POST',
         body: {
-          kind: KIND_MAP[eventType],
-          eventType: EVENT_TYPE_MAP[eventType],
-          meetingType: eventType === 'Field visit' ? 'SITE_VISIT' : 'IN_PERSON',
+          ...payload,
           title: title.trim(),
           description: notes.trim() || null,
           agenda: notes.trim() || null,
@@ -189,6 +281,7 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
           leadId: resolvedLeadId,
           startAt: startDateObj.toISOString(),
           endAt: endDateObj.toISOString(),
+          timezone: browserTimezone,
           location: showLocation ? location.trim() || null : null,
           reminderMinutes: reminderMinutes > 0 ? reminderMinutes : null,
         },
@@ -220,11 +313,18 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Event Type</label>
             <select
-              value={eventType}
+              value={isOtherType ? '__OTHER__' : eventType}
               onChange={(e) => {
-                const next = e.target.value as ScheduleEventType;
-                setEventType(next);
-                if (next === 'Field visit' && location === 'Online Conference Room') {
+                const val = e.target.value;
+                if (val === '__OTHER__') {
+                  setIsOtherType(true);
+                  setCustomTypeError('');
+                  return;
+                }
+                setIsOtherType(false);
+                setCustomTypeError('');
+                setEventType(val);
+                if (val === 'Field visit' && location === 'Online Conference Room') {
                   setLocation('Customer Site');
                 }
               }}
@@ -235,20 +335,55 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
                   {t}
                 </option>
               ))}
+              <option value="__OTHER__">Other</option>
             </select>
+            {isOtherType && (
+              <div className="mt-2 space-y-1">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={customTypeDraft}
+                    onChange={(e) => {
+                      setCustomTypeDraft(e.target.value);
+                      if (customTypeError && e.target.value.trim()) setCustomTypeError('');
+                    }}
+                    placeholder="Enter new event type"
+                    className="flex-1 h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={addingCustomType || !customTypeDraft.trim()}
+                    onClick={handleAddCustomEventType}
+                    className="h-9 shrink-0"
+                  >
+                    {addingCustomType ? 'Adding...' : 'Add'}
+                  </Button>
+                </div>
+                {customTypeError && (
+                  <p className="text-xs text-rose-600">{customTypeError}</p>
+                )}
+              </div>
+            )}
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">Assigned Employee</label>
             <select
+              required
               value={employeeId}
               onChange={(e) => setEmployeeId(e.target.value)}
               className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
             >
-              {assignableEmployees.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.name} ({emp.roleLabel})
-                </option>
-              ))}
+              {assignableEmployees.length === 0 ? (
+                <option value="">No Field / Store Executive found</option>
+              ) : (
+                assignableEmployees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.name} ({emp.roleLabel})
+                  </option>
+                ))
+              )}
             </select>
           </div>
         </div>
@@ -260,7 +395,7 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder={`e.g. ${eventType} — Proposal & Contract Alignment`}
+            placeholder={`e.g. ${isOtherType && customTypeDraft.trim() ? customTypeDraft.trim() : eventType} — Proposal & Contract Alignment`}
             className="w-full h-9 px-3 rounded-lg border border-slate-200"
           />
         </div>
@@ -419,8 +554,10 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
 
         <ModalActions>
           <ModalCancelButton />
-          <Button type="submit" disabled={saving}>
-            {saving ? 'Scheduling...' : `Save ${eventType}`}
+          <Button type="submit" disabled={saving || addingCustomType || assignableEmployees.length === 0}>
+            {saving
+              ? 'Scheduling...'
+              : `Save ${isOtherType && customTypeDraft.trim() ? customTypeDraft.trim() : eventType}`}
           </Button>
         </ModalActions>
       </form>

@@ -11,7 +11,10 @@ import {
 import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
-import { type BackendUserPayload } from '@/services/rbacMapper';
+import {
+  type BackendUserPayload,
+  canScheduleCalendarEvents,
+} from '@/services/rbacMapper';
 import { getTodayIsoDate } from '@/utils/gps';
 import { CrmActivityRecord, CrmActivityType, CustomerRecord } from '@/types/erp';
 import { ScheduleEventDrawer } from '@/components/crm/ScheduleEventDrawer';
@@ -269,7 +272,7 @@ export const CustomerViewModal: React.FC<CustomerViewModalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  {can('calendar', 'create') && (
+                  {canScheduleCalendarEvents(user?.roleCategory, can('calendar', 'create')) && (
                     <Button
                       size="sm"
                       variant="outline"

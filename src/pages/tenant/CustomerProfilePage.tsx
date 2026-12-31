@@ -28,7 +28,11 @@ import {
   type BackendCustomerPayload,
   backendCustomerToFrontend,
 } from '@/services/crmMapper';
-import { type BackendUserPayload, to10DigitPhone } from '@/services/rbacMapper';
+import {
+  type BackendUserPayload,
+  canScheduleCalendarEvents,
+  to10DigitPhone,
+} from '@/services/rbacMapper';
 import { getTodayIsoDate } from '@/utils/gps';
 import {
   CrmActivityRecord,
@@ -702,7 +706,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
-            {can('calendar', 'create') && (
+            {canScheduleCalendarEvents(user.roleCategory, can('calendar', 'create')) && (
               <Button size="sm" variant="outline" onClick={() => openScheduleForm('Customer meeting')}>
                 <Calendar className="w-3.5 h-3.5" />
                 Schedule meeting
@@ -762,7 +766,7 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
                   Call
                 </Button>
               )}
-              {can('calendar', 'create') && (
+              {canScheduleCalendarEvents(user.roleCategory, can('calendar', 'create')) && (
                 <Button size="sm" variant="outline" onClick={() => openScheduleForm('Customer meeting')}>
                   <Calendar className="w-3.5 h-3.5" />
                   Schedule meeting

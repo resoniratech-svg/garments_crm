@@ -28,6 +28,7 @@ import {
   backendCustomerToFrontend,
   backendLeadToFrontend,
 } from '@/services/crmMapper';
+import { canScheduleCalendarEvents } from '@/services/rbacMapper';
 import { CustomerRecord, LeadRecord, ScheduleEventType, TaskPriority } from '@/types/erp';
 import { ScheduleEventDrawer } from '@/components/crm/ScheduleEventDrawer';
 import { LeadViewModal } from '@/components/crm/LeadViewModal';
@@ -79,7 +80,7 @@ interface UnifiedCalendarEvent {
   backendSource: BackendCalendarEventPayload['source'];
   source: 'activity' | 'task';
   isLeave?: boolean;
-  eventType: ScheduleEventType | 'On Leave';
+  eventType: string;
   title: string;
   description: string;
   date: string;
@@ -158,6 +159,23 @@ const EVENT_TYPE_STYLES: Record<
   },
 };
 
+const CUSTOM_EVENT_STYLE = {
+  chipClass: 'bg-purple-50 text-purple-700 border-purple-200',
+  cardClass: 'bg-purple-50/70 border-purple-200 hover:border-purple-300',
+  pillTone: 'accent' as const,
+  icon: <CalendarIcon className="w-3.5 h-3.5 text-purple-600 shrink-0" />,
+};
+
+function getEventTypeStyle(eventType: string) {
+  return EVENT_TYPE_STYLES[eventType as keyof typeof EVENT_TYPE_STYLES] ?? CUSTOM_EVENT_STYLE;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const formatLocalYmd = (dt: Date) =>
+  `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+const formatLocalHm = (dt: Date) =>
+  `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+
 const ALL_EVENT_TYPES: ScheduleEventType[] = [
   'Customer meeting',
   'Sales appointment',
@@ -181,6 +199,7 @@ export const CalendarPage: React.FC = () => {
   const addToast = useAppStore((s) => s.addToast);
 
   const [backendEvents, setBackendEvents] = useState<BackendCalendarEventPayload[]>([]);
+  const [customEventTypes, setCustomEventTypes] = useState<string[]>([]);
   const [allLeads, setAllLeads] = useState<LeadRecord[]>([]);
   const [allCustomers, setAllCustomers] = useState<CustomerRecord[]>([]);
   const [savingAction, setSavingAction] = useState(false);
@@ -265,12 +284,15 @@ export const CalendarPage: React.FC = () => {
 
   const loadCalendarData = useCallback(async () => {
     if (!canViewCalendar) return;
-    const rangeStart = monthDays[0] < weekDates[0] ? monthDays[0] : weekDates[0];
+    const rangeStart = shiftIsoDate(
+      monthDays[0] < weekDates[0] ? monthDays[0] : weekDates[0],
+      -1
+    );
     const mLast = monthDays[monthDays.length - 1];
     const wLast = weekDates[weekDates.length - 1];
-    const rangeEnd = mLast > wLast ? mLast : wLast;
+    const rangeEnd = shiftIsoDate(mLast > wLast ? mLast : wLast, 1);
     try {
-      const [evRes, leadRes, custRes] = await Promise.all([
+      const [evRes, leadRes, custRes, typesRes] = await Promise.all([
         apiRequest<{ events: BackendCalendarEventPayload[] }>(
           `/calendar/events?startDate=${rangeStart}&endDate=${rangeEnd}&scope=${effectiveScope}`
         ),
@@ -280,10 +302,12 @@ export const CalendarPage: React.FC = () => {
         apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100').catch(() => ({
           items: [],
         })),
+        apiRequest<Array<{ id: string; name: string }>>('/calendar/event-types').catch(() => []),
       ]);
       setBackendEvents(evRes.events ?? []);
       setAllLeads((leadRes.items ?? []).map(backendLeadToFrontend));
       setAllCustomers((custRes.items ?? []).map(backendCustomerToFrontend));
+      setCustomEventTypes((typesRes ?? []).map((t) => t.name).filter(Boolean));
     } catch (err) {
       addToast({
         title: 'Failed to load calendar',
@@ -298,9 +322,11 @@ export const CalendarPage: React.FC = () => {
   }, [loadCalendarData]);
 
   const scopeAuthorizedEvents = useMemo<UnifiedCalendarEvent[]>(() => {
-    const mapBackendType = (e: BackendCalendarEventPayload): ScheduleEventType | 'On Leave' => {
+    const mapBackendType = (e: BackendCalendarEventPayload): string => {
       if (e.source === 'LEAVE' || e.eventType === 'On Leave') return 'On Leave';
-      if (e.source === 'TASK' || e.eventType === 'Task deadline') return 'Task deadline';
+      if (e.source === 'TASK' || e.eventType === 'Task deadline' || e.eventType === 'TASK') {
+        return 'Task deadline';
+      }
       if (e.source === 'FIELD_VISIT' || e.eventType === 'Field visit' || e.eventType === 'FIELD_VISIT') {
         return 'Field visit';
       }
@@ -309,7 +335,15 @@ export const CalendarPage: React.FC = () => {
       }
       if (e.eventType === 'CALL_BACK' || e.eventType === 'Call-back') return 'Call-back';
       if (e.eventType === 'Sales appointment') return 'Sales appointment';
-      return 'Customer meeting';
+      if (
+        e.eventType === 'Customer meeting' ||
+        e.eventType === 'MEETING' ||
+        e.eventType === 'PERSONAL' ||
+        e.eventType === 'COMPANY'
+      ) {
+        return 'Customer meeting';
+      }
+      return e.eventType || 'Customer meeting';
     };
 
     const mapBackendStatus = (st: string): UnifiedCalendarEvent['status'] => {
@@ -325,6 +359,7 @@ export const CalendarPage: React.FC = () => {
       .map((e) => {
         const startDt = new Date(e.startAt);
         const endDt = new Date(e.endAt);
+        const useLocalTimed = e.source === 'MEETING' || e.source === 'CALENDAR_EVENT';
         const durMins = Math.max(
           15,
           Math.round((endDt.getTime() - startDt.getTime()) / 60000) || 30
@@ -337,9 +372,15 @@ export const CalendarPage: React.FC = () => {
           eventType: mapBackendType(e),
           title: e.title,
           description: e.description ?? '',
-          date: e.date,
-          startTime: e.startAt.slice(11, 16),
-          endTime: e.endAt.slice(11, 16),
+          date: useLocalTimed && !Number.isNaN(startDt.getTime()) ? formatLocalYmd(startDt) : e.date,
+          startTime:
+            useLocalTimed && !Number.isNaN(startDt.getTime())
+              ? formatLocalHm(startDt)
+              : e.startAt.slice(11, 16),
+          endTime:
+            useLocalTimed && !Number.isNaN(endDt.getTime())
+              ? formatLocalHm(endDt)
+              : e.endAt.slice(11, 16),
           durationMinutes: durMins,
           customerId: e.customerId ?? undefined,
           leadId: e.leadId ?? undefined,
@@ -359,6 +400,19 @@ export const CalendarPage: React.FC = () => {
         a.date !== b.date ? a.date.localeCompare(b.date) : a.startTime.localeCompare(b.startTime)
       );
   }, [backendEvents]);
+
+  const filterEventTypeOptions = useMemo(() => {
+    const base: string[] = [...ALL_EVENT_TYPES];
+    const seen = new Set(base.map((t) => t.toLowerCase()));
+    for (const ct of [...customEventTypes, ...scopeAuthorizedEvents.map((ev) => ev.eventType)]) {
+      if (!ct || ct === 'On Leave') continue;
+      if (!seen.has(ct.toLowerCase())) {
+        seen.add(ct.toLowerCase());
+        base.push(ct);
+      }
+    }
+    return base;
+  }, [customEventTypes, scopeAuthorizedEvents]);
 
   const filteredEvents = useMemo(() => {
     return scopeAuthorizedEvents.filter((ev) => {
@@ -492,8 +546,10 @@ export const CalendarPage: React.FC = () => {
     );
   }
 
-  const canCreateSchedule =
-    can('calendar', 'create') || can('calls', 'create') || can('tasks', 'create');
+  const canCreateSchedule = canScheduleCalendarEvents(
+    user.roleCategory,
+    can('calendar', 'create')
+  );
 
   const canEditSelectedEvent =
     selectedEvent &&
@@ -537,7 +593,7 @@ export const CalendarPage: React.FC = () => {
   };
 
   const renderEventChip = (ev: UnifiedCalendarEvent, compact = false) => {
-    const st = EVENT_TYPE_STYLES[ev.eventType] ?? EVENT_TYPE_STYLES['Task deadline'];
+    const st = getEventTypeStyle(ev.eventType);
     const isMuted = ev.status === 'Cancelled' || ev.status === 'Completed';
     return (
       <button
@@ -635,7 +691,7 @@ export const CalendarPage: React.FC = () => {
         onNavigate={(to) => navigate(to)}
         actions={
           canCreateSchedule ? (
-            <Button size="sm" onClick={() => openNewEvent(user.id, selectedDate)}>
+            <Button size="sm" onClick={() => openNewEvent(undefined, selectedDate)}>
               <Plus className="w-3.5 h-3.5" />
               Schedule Event
             </Button>
@@ -772,7 +828,7 @@ export const CalendarPage: React.FC = () => {
                 className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-[13.5px] text-slate-800"
               >
                 <option value="all">All Event Types</option>
-                {ALL_EVENT_TYPES.map((t) => (
+                {filterEventTypeOptions.map((t) => (
                   <option key={t} value={t}>
                     {t}
                   </option>
@@ -829,7 +885,11 @@ export const CalendarPage: React.FC = () => {
                   <EmptyState
                     icon={<CalendarIcon className="w-6 h-6" />}
                     title="No events on this day"
-                    description="Use Schedule Event above to add a meeting, follow-up, appointment, or visit."
+                    description={
+                      canCreateSchedule
+                        ? 'Use Schedule Event above to add a meeting, follow-up, appointment, or visit.'
+                        : 'No scheduled tasks or events assigned for this date.'
+                    }
                   />
                 ) : (
                   filteredEvents
@@ -937,7 +997,7 @@ export const CalendarPage: React.FC = () => {
                               }}
                               className={cn(
                                 'w-full text-left block px-1.5 py-1 rounded border text-[10px] hover:brightness-95 transition-all',
-                                EVENT_TYPE_STYLES[ev.eventType].chipClass
+                                getEventTypeStyle(ev.eventType).chipClass
                               )}
                             >
                               <span className="block font-semibold truncate">
@@ -1008,10 +1068,10 @@ export const CalendarPage: React.FC = () => {
                   <span
                     className={cn(
                       'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border',
-                      EVENT_TYPE_STYLES[selectedEvent.eventType].chipClass
+                      getEventTypeStyle(selectedEvent.eventType).chipClass
                     )}
                   >
-                    {EVENT_TYPE_STYLES[selectedEvent.eventType].icon}
+                    {getEventTypeStyle(selectedEvent.eventType).icon}
                     {selectedEvent.eventType}
                   </span>
                   {selectedEvent.priority && (
