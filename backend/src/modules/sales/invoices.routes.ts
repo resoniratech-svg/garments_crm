@@ -152,7 +152,7 @@ router.use(requireAnyPermission(["billing:read", "invoices:read"]));
 router.get("/", async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
-    const scope = await resolveModuleScopeAccess(ctx, "billing", ["sales"]);
+    const scope = await resolveModuleScopeAccess(ctx, "billing", ["invoices", "sales"]);
     const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", ctx);
     const q = typeof req.query.q === "string" ? req.query.q.trim() : undefined;
     const status =
@@ -216,7 +216,7 @@ router.get("/", async (req, res, next) => {
 
 router.post(
   "/",
-  requirePermission("billing:create"),
+  requireAnyPermission(["billing:create", "invoices:create"]),
   validateBody(createInvoiceSchema),
   async (req, res, next) => {
     try {
@@ -477,7 +477,7 @@ router.post(
 router.get("/:invoiceId", async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
-    const scope = await resolveModuleScopeAccess(ctx, "billing", ["sales"]);
+    const scope = await resolveModuleScopeAccess(ctx, "billing", ["invoices", "sales"]);
     const scopeWhere = buildScopedWhere(scope, "createdByUserId", "branchId", ctx);
     const invoiceId = uuidSchema.parse(req.params.invoiceId);
 

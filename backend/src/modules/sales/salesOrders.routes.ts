@@ -92,7 +92,7 @@ router.get("/", requireAnyPermission(["sales:read", "sales_orders:read"]), async
 
 router.post(
   "/",
-  requirePermission("sales:create"),
+  requireAnyPermission(["sales:create", "sales_orders:create"]),
   validateBody(createOrderSchema),
   async (req, res, next) => {
     try {
@@ -116,7 +116,7 @@ router.get("/:orderId", requireAnyPermission(["sales:read", "sales_orders:read"]
   }
 });
 
-router.post("/:orderId/confirm", requirePermission("sales:update"), async (req, res, next) => {
+router.post("/:orderId/confirm", requireAnyPermission(["sales:update", "sales_orders:update"]), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
     const orderId = uuidSchema.parse(req.params.orderId);
@@ -145,7 +145,7 @@ router.post(
 
 router.post(
   "/:orderId/cancel",
-  requirePermission("sales:update"),
+  requireAnyPermission(["sales:update", "sales_orders:update"]),
   validateBody(cancelOrderSchema),
   async (req, res, next) => {
     try {

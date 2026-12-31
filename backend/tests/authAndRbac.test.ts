@@ -360,7 +360,23 @@ describe("8-Login Multi-Tenant Authentication & RBAC", () => {
       200
     );
     assert.equal(
+      (await request(app).get("/api/v1/calendar/events").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+    assert.equal(
       (await request(app).get("/api/v1/quotations").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/sales-orders").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/invoices").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      200
+    );
+    assert.equal(
+      (await request(app).get("/api/v1/payments").set("Authorization", `Bearer ${storeExecToken}`)).status,
       200
     );
     assert.equal(
@@ -375,14 +391,33 @@ describe("8-Login Multi-Tenant Authentication & RBAC", () => {
       (await request(app).get("/api/v1/stores").set("Authorization", `Bearer ${storeExecToken}`)).status,
       200
     );
+    assert.equal(
+      (
+        await request(app)
+          .post("/api/v1/attendance/check-in")
+          .set("Authorization", `Bearer ${storeExecToken}`)
+          .send({ locationStatus: "OFFICE_TERMINAL" })
+      ).status,
+      201
+    );
 
-    // Disallowed modules for Store Executive (Leads, Sales Orders, Dispatch, Daily Closing, Employees)
+    // Disallowed modules & actions for Store Executive (Leads, Calendar Create, Dispatch, Daily Closing, Employees)
     assert.equal(
       (await request(app).get("/api/v1/leads").set("Authorization", `Bearer ${storeExecToken}`)).status,
       403
     );
     assert.equal(
-      (await request(app).get("/api/v1/sales-orders").set("Authorization", `Bearer ${storeExecToken}`)).status,
+      (
+        await request(app)
+          .post("/api/v1/calendar/events")
+          .set("Authorization", `Bearer ${storeExecToken}`)
+          .send({
+            kind: "MEETING",
+            title: "Blocked Store Exec Schedule",
+            startAt: "2026-12-31T10:00:00.000Z",
+            endAt: "2026-12-31T10:30:00.000Z",
+          })
+      ).status,
       403
     );
     assert.equal(

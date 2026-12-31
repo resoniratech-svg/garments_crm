@@ -147,7 +147,7 @@ function formatDispatch(d: SelectedDispatch) {
 
 router.use(authenticateTenant);
 // SALES_MANAGER (via sales:approve) & admins/inventory managers (via inventory:create/approve) can view dispatches; SALES_EXECUTIVE cannot
-router.use(requireAnyPermission(["sales:approve", "inventory:create", "inventory:approve"]));
+router.use(requireAnyPermission(["sales:approve", "dispatches:read", "inventory:create", "inventory:approve"]));
 
 router.get("/", async (req, res, next) => {
   try {

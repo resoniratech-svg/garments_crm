@@ -6,7 +6,7 @@ import { getRequiredTenantContext } from "../../context/requestContext.js";
 import { BadRequestError } from "../../lib/errors.js";
 import { prisma } from "../../lib/prisma.js";
 import { uuidSchema, validateBody } from "../../lib/validation.js";
-import { authenticateTenant, requirePermission } from "../../middleware/auth.js";
+import { authenticateTenant, requireAnyPermission } from "../../middleware/auth.js";
 import {
   buildScopedWhere,
   nextTenantDocumentSequence,
@@ -121,10 +121,10 @@ function formatPayment(p: SelectedPayment) {
 
 router.use(authenticateTenant);
 
-router.get("/", requirePermission("billing:read"), async (req, res, next) => {
+router.get("/", requireAnyPermission(["billing:read", "payments:read"]), async (req, res, next) => {
   try {
     const ctx = getRequiredTenantContext();
-    const scope = await resolveModuleScopeAccess(ctx, "billing", ["sales"]);
+    const scope = await resolveModuleScopeAccess(ctx, "billing", ["payments", "sales"]);
     const scopeWhere = buildScopedWhere(scope, "receivedByUserId", "branchId", ctx);
     const q = typeof req.query.q === "string" ? req.query.q.trim() : undefined;
     const customerId =
@@ -186,7 +186,7 @@ router.get("/", requirePermission("billing:read"), async (req, res, next) => {
 
 router.post(
   "/",
-  requirePermission("billing:create"),
+  requireAnyPermission(["billing:create", "payments:create"]),
   validateBody(createPaymentSchema),
   async (req, res, next) => {
     try {
