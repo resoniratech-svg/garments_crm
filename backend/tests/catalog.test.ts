@@ -463,7 +463,7 @@ describe("Product Catalogue Module — Categories, Attributes, Variants, Opening
       .set("Authorization", `Bearer ${superAdminToken}`);
     assert.equal(storeBalancesRes.status, 200);
     assert.equal(storeBalancesRes.body.data.items.length, 1);
-    assert.equal(storeBalancesRes.body.data.items[0].sku, `DUP-${runSuffix}-MUS`);
+    assert.equal(storeBalancesRes.body.data.items[0].sku, `DUP-${runSuffix.toUpperCase()}-MUS`);
     assert.equal(storeBalancesRes.body.data.items[0].storeId, storeId);
     assert.equal(storeBalancesRes.body.data.items[0].onHand, 18);
 
@@ -496,8 +496,94 @@ describe("Product Catalogue Module — Categories, Attributes, Variants, Opening
     assert.ok(
       whBalancesRes.body.data.items.some(
         (b: { sku: string; onHand: number; warehouseId: string | null }) =>
-          b.sku === `STL-${runSuffix}-IVR` && b.onHand === 0 && b.warehouseId === warehouseId
+          b.sku === `STL-${runSuffix.toUpperCase()}-IVR` && b.onHand === 0 && b.warehouseId === warehouseId
       )
     );
+
+    // Second store + Store Executive assigned ONLY to Store 1 (storeId)
+    const store2Res = await request(app)
+      .post("/api/v1/stores")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({ name: "Branch Store Two", branchId });
+    assert.equal(store2Res.status, 201);
+    const store2Id = store2Res.body.data.id as string;
+
+    const store2ProdRes = await request(app)
+      .post("/api/v1/catalog/products")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        name: "Store Two Exclusive Kurti",
+        code: `KRT2-${runSuffix}`,
+        categoryId: activeCatId,
+        attributes: { Fabric: "Rayon" },
+        openingLocation: { storeId: store2Id },
+        variants: [
+          {
+            sku: `KRT2-${runSuffix}-RED`,
+            colour: "Red",
+            sellingPrice: 1299,
+            openingStock: 12,
+          },
+        ],
+      });
+    assert.equal(store2ProdRes.status, 201);
+    const store2ProdId = store2ProdRes.body.data.id as string;
+
+    const seStoreEmail = `store-exec-${runSuffix}@example.invalid`;
+    const createStoreExec = await request(app)
+      .post("/api/v1/users")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        fullName: "Store One Exec",
+        email: seStoreEmail,
+        phone: "0911112299",
+        password: TEST_PASS,
+        branchId,
+        storeId,
+        authorizedStoreIds: [storeId],
+        authorizedWorkingModes: ["IN_HOUSE"],
+        defaultWorkingMode: "IN_HOUSE",
+        roleCodes: ["STORE_EXECUTIVE"],
+      });
+    assert.equal(createStoreExec.status, 201);
+
+    const seStoreLogin = await request(app)
+      .post("/api/v1/auth/login")
+      .send({
+        email: seStoreEmail,
+        password: TEST_PASS,
+        tenantSlug: `cat-alpha-${runSuffix}`,
+      });
+    assert.equal(seStoreLogin.status, 200);
+    const seStoreToken = seStoreLogin.body.data.tokens.accessToken as string;
+
+    const seStoresRes = await request(app)
+      .get("/api/v1/stores")
+      .set("Authorization", `Bearer ${seStoreToken}`);
+    assert.equal(seStoresRes.status, 200);
+    assert.equal(seStoresRes.body.data.length, 1);
+    assert.equal(seStoresRes.body.data[0].id, storeId);
+
+    const seCatalogRes = await request(app)
+      .get("/api/v1/catalog/products?pageSize=100")
+      .set("Authorization", `Bearer ${seStoreToken}`);
+    assert.equal(seCatalogRes.status, 200);
+    assert.equal(seCatalogRes.body.data.items.length, 1);
+    assert.equal(seCatalogRes.body.data.items[0].id, noSizeRes.body.data.id);
+    assert.equal(seCatalogRes.body.data.items[0].totalAvailableStock, 18);
+
+    // Other store's product is hidden (404) from Store 1 Executive
+    const seOtherProdRes = await request(app)
+      .get(`/api/v1/catalog/products/${store2ProdId}`)
+      .set("Authorization", `Bearer ${seStoreToken}`);
+    assert.equal(seOtherProdRes.status, 404);
+
+    // Inventory balances for Store 1 Executive show ONLY Store 1 stock
+    const seInvRes = await request(app)
+      .get("/api/v1/inventory/balances?pageSize=100")
+      .set("Authorization", `Bearer ${seStoreToken}`);
+    assert.equal(seInvRes.status, 200);
+    assert.equal(seInvRes.body.data.items.length, 1);
+    assert.equal(seInvRes.body.data.items[0].storeId, storeId);
   });
 });

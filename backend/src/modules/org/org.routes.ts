@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { getRequiredTenantContext } from "../../context/requestContext.js";
+import { prisma } from "../../lib/prisma.js";
 import {
   emailSchema,
   optionalPhoneSchema,
@@ -307,6 +308,22 @@ router.get(
     const status =
       typeof req.query.status === "string" ? locationStatusSchema.parse(req.query.status) : undefined;
     const data = await listStores(ctx.tenantId, { branchId, status, q });
+    if (ctx.roleCodes.includes("STORE_EXECUTIVE") && !ctx.roleCodes.includes("COMPANY_SUPER_ADMIN")) {
+      const [actor, assignments] = await Promise.all([
+        prisma.user.findUnique({
+          where: { tenantId_id: { tenantId: ctx.tenantId, id: ctx.userId } },
+          select: { storeId: true },
+        }),
+        prisma.userStoreAssignment.findMany({
+          where: { tenantId: ctx.tenantId, userId: ctx.userId },
+          select: { storeId: true },
+        }),
+      ]);
+      const allowed = new Set<string>(assignments.map((a) => a.storeId));
+      if (actor?.storeId) allowed.add(actor.storeId);
+      res.status(200).json({ success: true, data: data.filter((s) => allowed.has(s.id)) });
+      return;
+    }
     res.status(200).json({ success: true, data });
   } catch (err) {
     next(err);
@@ -415,6 +432,10 @@ router.get(
       typeof req.query.branchId === "string" ? uuidSchema.parse(req.query.branchId) : undefined;
     const status =
       typeof req.query.status === "string" ? locationStatusSchema.parse(req.query.status) : undefined;
+    if (ctx.roleCodes.includes("STORE_EXECUTIVE") && !ctx.roleCodes.includes("COMPANY_SUPER_ADMIN")) {
+      res.status(200).json({ success: true, data: [] });
+      return;
+    }
     const data = await listWarehouses(ctx.tenantId, { branchId, status, q });
     res.status(200).json({ success: true, data });
   } catch (err) {

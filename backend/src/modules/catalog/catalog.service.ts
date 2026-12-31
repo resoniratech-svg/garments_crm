@@ -52,6 +52,44 @@ export function resolveCatalogFieldAccess(ctx: TenantRequestContext): CatalogFie
   return { canViewCostPrice, canEditCostPrice, canViewMargins };
 }
 
+async function resolveCatalogStoreScope(ctx: TenantRequestContext): Promise<string[] | null> {
+  if (ctx.roleCodes.includes("COMPANY_SUPER_ADMIN")) {
+    return null;
+  }
+
+  const isStoreExec = ctx.roleCodes.includes("STORE_EXECUTIVE");
+  const relevantScopes = ctx.dataScopes.filter(
+    (s) => s.module === "*" || s.module === "catalog" || s.module === "inventory"
+  );
+  const hasCompanyScope = relevantScopes.some((s) => s.scopeType === "COMPANY");
+  const hasStoreScope = relevantScopes.some((s) => s.scopeType === "STORE");
+
+  if (!isStoreExec && (hasCompanyScope || !hasStoreScope)) {
+    return null;
+  }
+
+  const [actor, storeAssignments] = await Promise.all([
+    prisma.user.findUnique({
+      where: { tenantId_id: { tenantId: ctx.tenantId, id: ctx.userId } },
+      select: { storeId: true },
+    }),
+    prisma.userStoreAssignment.findMany({
+      where: { tenantId: ctx.tenantId, userId: ctx.userId },
+      select: { storeId: true },
+    }),
+  ]);
+
+  const storeIds = new Set<string>();
+  storeAssignments.forEach((sa) => storeIds.add(sa.storeId));
+  if (actor?.storeId) storeIds.add(actor.storeId);
+  for (const sc of ctx.dataScopes) {
+    if (sc.scopeType === "STORE" && sc.scopeReferenceId) {
+      storeIds.add(sc.scopeReferenceId);
+    }
+  }
+  return Array.from(storeIds);
+}
+
 function makeShortCode(input: string, prefix: string): string {
   const cleaned = input
     .trim()
@@ -828,10 +866,28 @@ export async function listProducts(
   } = {}
 ) {
   const access = resolveCatalogFieldAccess(ctx);
+  const scopedStoreIds = await resolveCatalogStoreScope(ctx);
   const page = Math.max(1, filters.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, filters.pageSize ?? 25));
 
+  if (scopedStoreIds !== null && scopedStoreIds.length === 0) {
+    return {
+      items: [],
+      fieldAccess: access,
+      pagination: { page, pageSize, total: 0, totalPages: 1 },
+    };
+  }
+
   const where: Prisma.ProductWhereInput = { tenantId: ctx.tenantId };
+  if (scopedStoreIds !== null) {
+    where.variants = {
+      some: {
+        stockBalances: {
+          some: { storeId: { in: scopedStoreIds } },
+        },
+      },
+    };
+  }
 
   if (filters.categoryId && filters.categoryId !== "all") {
     where.categoryId = filters.categoryId;
@@ -846,23 +902,31 @@ export async function listProducts(
 
   const q = filters.q?.trim();
   if (q) {
-    where.OR = [
-      { productName: { contains: q, mode: "insensitive" } },
-      { productCode: { contains: q, mode: "insensitive" } },
-      { modelCode: { contains: q, mode: "insensitive" } },
-      { brand: { contains: q, mode: "insensitive" } },
-      { category: { is: { name: { contains: q, mode: "insensitive" } } } },
+    where.AND = [
+      ...(Array.isArray(where.AND) ? where.AND : []),
       {
-        variants: {
-          some: {
-            OR: [
-              { sku: { contains: q, mode: "insensitive" } },
-              { barcode: { contains: q, mode: "insensitive" } },
-              { colour: { contains: q, mode: "insensitive" } },
-              { size: { contains: q, mode: "insensitive" } },
-            ],
+        OR: [
+          { productName: { contains: q, mode: "insensitive" } },
+          { productCode: { contains: q, mode: "insensitive" } },
+          { modelCode: { contains: q, mode: "insensitive" } },
+          { brand: { contains: q, mode: "insensitive" } },
+          { category: { is: { name: { contains: q, mode: "insensitive" } } } },
+          {
+            variants: {
+              some: {
+                ...(scopedStoreIds !== null
+                  ? { stockBalances: { some: { storeId: { in: scopedStoreIds } } } }
+                  : {}),
+                OR: [
+                  { sku: { contains: q, mode: "insensitive" } },
+                  { barcode: { contains: q, mode: "insensitive" } },
+                  { colour: { contains: q, mode: "insensitive" } },
+                  { size: { contains: q, mode: "insensitive" } },
+                ],
+              },
+            },
           },
-        },
+        ],
       },
     ];
   }
@@ -882,6 +946,9 @@ export async function listProducts(
           select: { id: true, tenantFileId: true },
         },
         variants: {
+          ...(scopedStoreIds !== null
+            ? { where: { stockBalances: { some: { storeId: { in: scopedStoreIds } } } } }
+            : {}),
           orderBy: [{ createdAt: "asc" }],
           include: {
             qrIdentities: {
@@ -890,6 +957,7 @@ export async function listProducts(
               select: { id: true, qrToken: true, status: true },
             },
             stockBalances: {
+              ...(scopedStoreIds !== null ? { where: { storeId: { in: scopedStoreIds } } } : {}),
               select: { availableQuantity: true, onHandQuantity: true },
             },
           },
@@ -954,6 +1022,11 @@ export async function listProducts(
 
 export async function getProductById(ctx: TenantRequestContext, productId: string) {
   const access = resolveCatalogFieldAccess(ctx);
+  const scopedStoreIds = await resolveCatalogStoreScope(ctx);
+  if (scopedStoreIds !== null && scopedStoreIds.length === 0) {
+    throw new NotFoundError("Product not found");
+  }
+
   const product = await prisma.product.findUnique({
     where: { tenantId_id: { tenantId: ctx.tenantId, id: productId } },
     include: {
@@ -971,6 +1044,9 @@ export async function getProductById(ctx: TenantRequestContext, productId: strin
         },
       },
       variants: {
+        ...(scopedStoreIds !== null
+          ? { where: { stockBalances: { some: { storeId: { in: scopedStoreIds } } } } }
+          : {}),
         orderBy: [{ createdAt: "asc" }],
         include: {
           qrIdentities: {
@@ -979,6 +1055,7 @@ export async function getProductById(ctx: TenantRequestContext, productId: strin
             select: { id: true, qrToken: true, status: true },
           },
           stockBalances: {
+            ...(scopedStoreIds !== null ? { where: { storeId: { in: scopedStoreIds } } } : {}),
             select: {
               warehouseId: true,
               storeId: true,
@@ -991,7 +1068,7 @@ export async function getProductById(ctx: TenantRequestContext, productId: strin
     },
   });
 
-  if (!product) {
+  if (!product || (scopedStoreIds !== null && product.variants.length === 0)) {
     throw new NotFoundError("Product not found");
   }
 
@@ -1723,6 +1800,10 @@ export async function lookupByQrOrCode(ctx: TenantRequestContext, rawCode: strin
     throw new BadRequestError("Scan code is required");
   }
   const access = resolveCatalogFieldAccess(ctx);
+  const scopedStoreIds = await resolveCatalogStoreScope(ctx);
+  if (scopedStoreIds !== null && scopedStoreIds.length === 0) {
+    throw new NotFoundError("No matching product variant found in your assigned store");
+  }
 
   // 1. Check active opaque QR identity
   const qrMatch = await prisma.qRIdentity.findFirst({
@@ -1739,6 +1820,9 @@ export async function lookupByQrOrCode(ctx: TenantRequestContext, rawCode: strin
   const variant = await prisma.productVariant.findFirst({
     where: {
       tenantId: ctx.tenantId,
+      ...(scopedStoreIds !== null
+        ? { stockBalances: { some: { storeId: { in: scopedStoreIds } } } }
+        : {}),
       ...(qrMatch?.productVariantId
         ? { id: qrMatch.productVariantId }
         : {
@@ -1765,6 +1849,7 @@ export async function lookupByQrOrCode(ctx: TenantRequestContext, rawCode: strin
         select: { id: true, qrToken: true, status: true },
       },
       stockBalances: {
+        ...(scopedStoreIds !== null ? { where: { storeId: { in: scopedStoreIds } } } : {}),
         select: { availableQuantity: true, onHandQuantity: true },
       },
     },

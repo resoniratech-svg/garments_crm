@@ -46,6 +46,29 @@ async function resolveScopedLocations(ctx: TenantRequestContext): Promise<Scoped
     return { isCompanyWide: true, warehouseIds: new Set(), storeIds: new Set() };
   }
 
+  const isStoreExec = ctx.roleCodes.includes("STORE_EXECUTIVE");
+  if (isStoreExec) {
+    const [actor, storeAssignments] = await Promise.all([
+      prisma.user.findUnique({
+        where: { tenantId_id: { tenantId: ctx.tenantId, id: ctx.userId } },
+        select: { storeId: true },
+      }),
+      prisma.userStoreAssignment.findMany({
+        where: { tenantId: ctx.tenantId, userId: ctx.userId },
+        select: { storeId: true },
+      }),
+    ]);
+    const storeIds = new Set<string>();
+    storeAssignments.forEach((sa) => storeIds.add(sa.storeId));
+    if (actor?.storeId) storeIds.add(actor.storeId);
+    for (const sc of ctx.dataScopes) {
+      if (sc.scopeType === "STORE" && sc.scopeReferenceId) {
+        storeIds.add(sc.scopeReferenceId);
+      }
+    }
+    return { isCompanyWide: false, warehouseIds: new Set(), storeIds };
+  }
+
   const relevantScopes = ctx.dataScopes.filter(
     (s) => s.module === "*" || s.module === "inventory"
   );
