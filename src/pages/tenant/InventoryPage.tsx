@@ -823,25 +823,15 @@ export const InventoryPage: React.FC = () => {
             onChange={(e) => setWhFilter(e.target.value)}
             className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
           >
-            <option value="all">All Locations (Warehouses & Stores)</option>
-            {warehouses.length > 0 && (
-              <optgroup label="Warehouses">
-                {warehouses.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name} ({w.code})
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {stores.length > 0 && (
-              <optgroup label="Stores">
-                {stores.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.code})
-                  </option>
-                ))}
-              </optgroup>
-            )}
+            <option value="all">All Locations</option>
+            {[
+              ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
+              ...stores.map((s) => ({ id: s.id, name: s.name, kind: 'Store' as const })),
+            ].map((loc) => (
+              <option key={loc.id} value={loc.id}>
+                {loc.name} - {loc.kind}
+              </option>
+            ))}
           </select>
         </CardContent>
       </Card>
@@ -1435,24 +1425,11 @@ export const InventoryPage: React.FC = () => {
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
                 >
                   <option value="">Select Warehouse or Store...</option>
-                  {activeWarehouses.length > 0 && (
-                    <optgroup label="Warehouses">
-                      {activeWarehouses.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.name} ({w.code})
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {activeStores.length > 0 && (
-                    <optgroup label="Stores">
-                      {activeStores.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} ({s.code})
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
+                  {allLocations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name} - {loc.kind}
+                    </option>
+                  ))}
                 </select>
               </div>
 

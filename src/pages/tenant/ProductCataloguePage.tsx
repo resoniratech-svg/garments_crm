@@ -2199,24 +2199,11 @@ export const ProductCataloguePage: React.FC = () => {
                               className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800 font-medium"
                             >
                               <option value="">Select Warehouse or Store...</option>
-                              {activeWarehouses.length > 0 && (
-                                <optgroup label="Warehouses">
-                                  {activeWarehouses.map((w) => (
-                                    <option key={w.id} value={w.id}>
-                                      {w.name} ({w.code})
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              )}
-                              {activeStores.length > 0 && (
-                                <optgroup label="Stores">
-                                  {activeStores.map((s) => (
-                                    <option key={s.id} value={s.id}>
-                                      {s.name} ({s.code})
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              )}
+                              {openingLocations.map((loc) => (
+                                <option key={loc.id} value={loc.id}>
+                                  {loc.name} - {loc.kind}
+                                </option>
+                              ))}
                             </select>
                             {openingLocations.length === 0 && (
                               <span className="text-[11px] text-amber-700">
