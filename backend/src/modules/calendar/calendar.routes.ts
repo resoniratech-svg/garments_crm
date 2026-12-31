@@ -4,7 +4,9 @@ import { getRequiredTenantContext } from "../../context/requestContext.js";
 import { uuidSchema, validateBody } from "../../lib/validation.js";
 import { authenticateTenant, requirePermission } from "../../middleware/auth.js";
 import {
+  createCalendarEventType,
   createCalendarItem,
+  listCalendarEventTypes,
   listUnifiedCalendarEvents,
   listUserReminders,
   transitionCalendarItem,
@@ -19,8 +21,9 @@ const createCalendarSchema = z.object({
   description: z.string().trim().max(2000).nullable().optional(),
   meetingType: z.enum(["IN_PERSON", "PHONE", "VIDEO", "SITE_VISIT"]).optional(),
   eventType: z
-    .enum(["PERSONAL", "COMPANY", "MEETING", "TASK", "FOLLOW_UP", "CALL_BACK", "FIELD_VISIT"])
+    .enum(["PERSONAL", "COMPANY", "MEETING", "TASK", "FOLLOW_UP", "CALL_BACK", "FIELD_VISIT", "OTHER"])
     .optional(),
+  customEventType: z.string().trim().max(80).nullable().optional(),
   visibility: z.enum(["PRIVATE", "TEAM_SHARED", "COMPANY"]).optional(),
   ownerUserId: uuidSchema.optional(),
   customerId: uuidSchema.nullable().optional(),
@@ -51,12 +54,41 @@ const cancelSchema = z.object({
   reason: z.string().trim().max(1000).optional(),
 });
 
+const createCalendarEventTypeSchema = z.object({
+  name: z.string().trim().min(1, "Event type name is required").max(80),
+});
+
 const sourceParamSchema = z.preprocess(
   (v) => (typeof v === "string" ? v.trim().toUpperCase() : v),
   z.enum(["MEETING", "CALENDAR_EVENT"])
 );
 
 router.use(authenticateTenant);
+
+router.get("/event-types", requirePermission("calendar:read"), async (_req, res, next) => {
+  try {
+    const ctx = getRequiredTenantContext();
+    const data = await listCalendarEventTypes(ctx);
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  "/event-types",
+  requirePermission("calendar:create"),
+  validateBody(createCalendarEventTypeSchema),
+  async (req, res, next) => {
+    try {
+      const ctx = getRequiredTenantContext();
+      const data = await createCalendarEventType(ctx, req.body.name);
+      res.status(201).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 router.get("/events", requirePermission("calendar:read"), async (req, res, next) => {
   try {

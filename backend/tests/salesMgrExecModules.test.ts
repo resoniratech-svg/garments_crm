@@ -722,10 +722,11 @@ describe("Sales Manager & Sales Executive Modules — Targets, Route Tracker, Qu
 
     const mtRes = await request(app)
       .post("/api/v1/calendar/events")
-      .set("Authorization", `Bearer ${salesExecToken}`)
+      .set("Authorization", `Bearer ${salesManagerToken}`)
       .send({
         kind: "MEETING",
         title: "Pricing Review Meeting",
+        ownerUserId: salesExecUserId,
         customerId,
         startAt: `${visitDate}T11:00:00.000Z`,
         endAt: `${visitDate}T11:45:00.000Z`,
@@ -736,10 +737,11 @@ describe("Sales Manager & Sales Executive Modules — Targets, Route Tracker, Qu
 
     const evRes = await request(app)
       .post("/api/v1/calendar/events")
-      .set("Authorization", `Bearer ${salesExecToken}`)
+      .set("Authorization", `Bearer ${salesManagerToken}`)
       .send({
         kind: "EVENT",
         title: "Follow-up Reminder Block",
+        ownerUserId: salesExecUserId,
         customerId,
         startAt: `${visitDate}T14:00:00.000Z`,
         endAt: `${visitDate}T14:30:00.000Z`,

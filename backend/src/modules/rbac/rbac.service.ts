@@ -346,7 +346,17 @@ export function assertRoleAssignmentAllowed(
     throw new ForbiddenError("Only a Company Super Admin can create or assign the COMPANY_ADMIN role");
   }
 
-  const missingPerms = targetRolePermissionCodes.filter((code) => !actorPermissions.has(code));
+  // A Company Admin may provision the built-in Sales Manager role even when not personally granted calendar scheduling.
+  const roleAssignmentExemptions =
+    actorRoleCodes.includes("COMPANY_ADMIN") &&
+    targetRoleCodes.length > 0 &&
+    targetRoleCodes.every((code) => code === "SALES_MANAGER")
+      ? new Set(["calendar:create"])
+      : null;
+
+  const missingPerms = targetRolePermissionCodes.filter(
+    (code) => !actorPermissions.has(code) && !roleAssignmentExemptions?.has(code)
+  );
   if (missingPerms.length > 0) {
     throw new ForbiddenError(
       "Cannot assign a role containing permissions you do not hold",

@@ -362,6 +362,7 @@ model Tenant {
   meetingAttendees       MeetingAttendee[]
   calendarEvents         CalendarEvent[]
   calendarEventAttendees CalendarEventAttendee[]
+  calendarEventTypes     CalendarEventTypeOption[]
   reminders              Reminder[]
   salesTargets           SalesTarget[]
   salesTargetSettings    SalesTargetSetting?
@@ -611,6 +612,7 @@ model User {
   ownedCalendarEvents      CalendarEvent[]          @relation("CalendarEventOwner")
   createdCalendarEvents    CalendarEvent[]          @relation("CalendarEventCreator")
   calendarEventAttendances CalendarEventAttendee[]
+  createdCalendarEventTypes CalendarEventTypeOption[] @relation("CalendarEventTypeCreator")
   reminders                Reminder[]
   createdSalesTargets      SalesTarget[]            @relation("SalesTargetCreator")
   approvedSalesTargets     SalesTarget[]            @relation("SalesTargetApprover")
@@ -1344,6 +1346,7 @@ enum CalendarEventType {
   FOLLOW_UP
   CALL_BACK
   FIELD_VISIT
+  OTHER
 }
 
 enum CalendarVisibility {
@@ -1481,6 +1484,7 @@ model CalendarEvent {
   title            String              @db.VarChar(200)
   description      String?             @db.Text
   eventType        CalendarEventType   @default(PERSONAL) @map("event_type")
+  customEventType  String?             @map("custom_event_type") @db.VarChar(80)
   visibility       CalendarVisibility  @default(PRIVATE)
   ownerUserId      String              @map("owner_user_id") @db.Uuid
   customerId       String?             @map("customer_id") @db.Uuid
@@ -1520,6 +1524,21 @@ model CalendarEvent {
   @@index([tenantId, leadId])
   @@index([tenantId, sourceType, sourceId])
   @@map("calendar_events")
+}
+
+model CalendarEventTypeOption {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  name            String   @db.VarChar(80)
+  createdByUserId String?  @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdByUser User?  @relation("CalendarEventTypeCreator", fields: [tenantId, createdByUserId], references: [tenantId, id], onDelete: SetNull)
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("calendar_event_types")
 }
 
 model CalendarEventAttendee {

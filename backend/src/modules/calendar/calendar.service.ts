@@ -37,6 +37,7 @@ export interface CreateCalendarItemInput {
   description?: string | null;
   meetingType?: MeetingType;
   eventType?: CalendarEventType;
+  customEventType?: string | null;
   visibility?: CalendarVisibility;
   ownerUserId?: string;
   customerId?: string | null;
@@ -273,7 +274,7 @@ export async function listUnifiedCalendarEvents(
     events.push({
       id: ce.id,
       source: "CALENDAR_EVENT",
-      eventType: ce.eventType,
+      eventType: ce.customEventType?.trim() || ce.eventType,
       title: ce.title,
       description: ce.description,
       date: toIsoDateString(ce.startAt),
@@ -572,9 +573,12 @@ export async function createCalendarItem(
   }
 
   // Create CalendarEvent (or if kind === FIELD_VISIT / TASK create CalendarEvent + optional reminder)
+  const customEventType = input.customEventType?.trim() || null;
   const eventType: CalendarEventType =
     input.eventType ??
-    (kind === "FOLLOW_UP"
+    (customEventType
+      ? "OTHER"
+      : kind === "FOLLOW_UP"
       ? "FOLLOW_UP"
       : kind === "CALL_BACK"
       ? "CALL_BACK"
@@ -585,6 +589,25 @@ export async function createCalendarItem(
       : "PERSONAL");
 
   const ce = await prisma.$transaction(async (tx) => {
+    if (customEventType) {
+      const existingType = await tx.calendarEventTypeOption.findFirst({
+        where: {
+          tenantId,
+          name: { equals: customEventType, mode: "insensitive" },
+        },
+        select: { id: true },
+      });
+      if (!existingType) {
+        await tx.calendarEventTypeOption.create({
+          data: {
+            tenantId,
+            name: customEventType,
+            createdByUserId: actor.userId,
+          },
+        });
+      }
+    }
+
     let sourceType: string | null = null;
     let sourceId: string | null = null;
 
@@ -621,6 +644,7 @@ export async function createCalendarItem(
         title: input.title.trim(),
         description: input.description?.trim() || null,
         eventType,
+        customEventType,
         visibility: input.visibility ?? "PRIVATE",
         ownerUserId,
         customerId: input.customerId ?? null,
@@ -680,6 +704,7 @@ export async function createCalendarItem(
         newValues: {
           title: createdEvent.title,
           eventType,
+          customEventType,
           startAt: createdEvent.startAt,
           endAt: createdEvent.endAt,
         } as Prisma.InputJsonValue,
@@ -691,6 +716,46 @@ export async function createCalendarItem(
   });
 
   return { source: "CALENDAR_EVENT" as const, ...ce };
+}
+
+export async function listCalendarEventTypes(actor: TenantRequestContext) {
+  return prisma.calendarEventTypeOption.findMany({
+    where: { tenantId: actor.tenantId },
+    orderBy: { name: "asc" },
+    select: {
+      id: true,
+      name: true,
+      createdAt: true,
+    },
+  });
+}
+
+export async function createCalendarEventType(
+  actor: TenantRequestContext,
+  rawName: string
+) {
+  const name = rawName.trim();
+  if (!name) {
+    throw new BadRequestError("Event type name is required");
+  }
+  const existing = await prisma.calendarEventTypeOption.findFirst({
+    where: {
+      tenantId: actor.tenantId,
+      name: { equals: name, mode: "insensitive" },
+    },
+    select: { id: true, name: true, createdAt: true },
+  });
+  if (existing) {
+    return existing;
+  }
+  return prisma.calendarEventTypeOption.create({
+    data: {
+      tenantId: actor.tenantId,
+      name,
+      createdByUserId: actor.userId,
+    },
+    select: { id: true, name: true, createdAt: true },
+  });
 }
 
 export async function transitionCalendarItem(

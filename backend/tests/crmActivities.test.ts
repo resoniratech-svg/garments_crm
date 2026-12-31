@@ -257,17 +257,56 @@ describe("CRM & Activities — Calls, Follow-ups, Calendar, Tasks, Attendance, V
     assert.equal(empCallDenied.status, 403);
   });
 
-  it("Supports Unified Calendar (Meetings, Events, Reminders, Conflict Detection & Reschedule/Complete)", async () => {
+  it("Supports Unified Calendar (Meetings, Events, Custom Event Types, Reminders, Conflict Detection & Reschedule/Complete)", async () => {
     const dayStr = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
-    // Schedule two overlapping meetings for salesExec on dayStr -> conflict detection
-    const m1 = await request(app)
+    // Field Executive and default Company Admin cannot schedule calendar events
+    const execScheduleDenied = await request(app)
       .post("/api/v1/calendar/events")
       .set("Authorization", `Bearer ${salesExecToken}`)
       .send({
         kind: "MEETING",
+        title: "Unauthorized Exec Schedule",
+        startAt: `${dayStr}T09:00:00.000Z`,
+        endAt: `${dayStr}T09:30:00.000Z`,
+      });
+    assert.equal(execScheduleDenied.status, 403);
+
+    const adminDefaultDenied = await request(app)
+      .post("/api/v1/calendar/events")
+      .set("Authorization", `Bearer ${companyAdminToken}`)
+      .send({
+        kind: "MEETING",
+        title: "Default Admin Schedule Denied",
+        startAt: `${dayStr}T09:00:00.000Z`,
+        endAt: `${dayStr}T09:30:00.000Z`,
+      });
+    assert.equal(adminDefaultDenied.status, 403);
+
+    // Sales Manager adds a custom event type and schedules overlapping items for Field Executive
+    const customTypeRes = await request(app)
+      .post("/api/v1/calendar/event-types")
+      .set("Authorization", `Bearer ${salesManagerToken}`)
+      .send({ name: "Garment Sample Trial" });
+    assert.equal(customTypeRes.status, 201);
+    assert.equal(customTypeRes.body.data.name, "Garment Sample Trial");
+
+    const typesList = await request(app)
+      .get("/api/v1/calendar/event-types")
+      .set("Authorization", `Bearer ${salesExecToken}`);
+    assert.equal(typesList.status, 200);
+    assert.ok(
+      typesList.body.data.some((t: { name: string }) => t.name === "Garment Sample Trial")
+    );
+
+    const m1 = await request(app)
+      .post("/api/v1/calendar/events")
+      .set("Authorization", `Bearer ${salesManagerToken}`)
+      .send({
+        kind: "MEETING",
         title: "Metro Mart Line Sheet Review",
         meetingType: "IN_PERSON",
+        ownerUserId: salesExecUserId,
         customerId,
         startAt: `${dayStr}T10:00:00.000Z`,
         endAt: `${dayStr}T11:00:00.000Z`,
@@ -279,10 +318,12 @@ describe("CRM & Activities — Calls, Follow-ups, Calendar, Tasks, Attendance, V
 
     const e2 = await request(app)
       .post("/api/v1/calendar/events")
-      .set("Authorization", `Bearer ${salesExecToken}`)
+      .set("Authorization", `Bearer ${salesManagerToken}`)
       .send({
         kind: "EVENT",
-        eventType: "PERSONAL",
+        eventType: "OTHER",
+        customEventType: "Garment Sample Trial",
+        ownerUserId: salesExecUserId,
         title: "Internal Pricing Prep",
         startAt: `${dayStr}T10:30:00.000Z`,
         endAt: `${dayStr}T11:30:00.000Z`,
@@ -295,6 +336,11 @@ describe("CRM & Activities — Calls, Follow-ups, Calendar, Tasks, Attendance, V
     assert.equal(calFeed.status, 200);
     assert.ok(calFeed.body.data.items.length >= 2);
     assert.ok(calFeed.body.data.summary.conflicts >= 2);
+    assert.ok(
+      calFeed.body.data.items.some(
+        (ev: { eventType: string }) => ev.eventType === "Garment Sample Trial"
+      )
+    );
 
     // Reschedule meeting to clear conflict
     const resched = await request(app)
