@@ -87,10 +87,12 @@ export const CustomerLedgerPage: React.FC = () => {
 
   const filteredWithRunningBalance = useMemo(() => {
     let running = 0;
-    return entries.map((e) => {
-      running += e.debit - e.credit;
-      return { ...e, runningBalance: running };
-    });
+    return entries
+      .map((e) => {
+        running += e.debit - e.credit;
+        return { ...e, runningBalance: running };
+      })
+      .reverse();
   }, [entries]);
 
   if (!tenant) return null;

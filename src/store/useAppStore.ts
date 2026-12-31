@@ -2582,7 +2582,7 @@ export const useAppStore = create<AppState>()(
       const t = s.tenants[tid];
       if (!t) return s;
       const nextBranches = isNew
-        ? [...t.branches, branch]
+        ? [branch, ...t.branches]
         : t.branches.map((b) => (b.id === branch.id ? branch : b));
       return {
         tenants: { ...s.tenants, [tid]: { ...t, branches: nextBranches } },
@@ -4985,7 +4985,7 @@ export const useAppStore = create<AppState>()(
       return {
         tenantAttributes: {
           ...s.tenantAttributes,
-          [tid]: isNew ? [...list, attr] : list.map((a) => (a.id === attr.id ? attr : a)),
+          [tid]: isNew ? [attr, ...list] : list.map((a) => (a.id === attr.id ? attr : a)),
         },
       };
     });

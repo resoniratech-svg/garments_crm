@@ -427,7 +427,7 @@ export const ProductCataloguePage: React.FC = () => {
         },
       });
       const mapped = backendCategoryToFrontend(created);
-      setCategories((prev) => [...prev, mapped]);
+      setCategories((prev) => [mapped, ...prev]);
       if (draft) {
         setDraft({
           ...draft,
@@ -1616,8 +1616,8 @@ export const ProductCataloguePage: React.FC = () => {
                                 }
                               );
                               setAllAttributes((prev) => [
-                                ...prev,
                                 backendAttributeToFrontend(created),
+                                ...prev,
                               ]);
                             }
                             setAttrVal(trimmed);
