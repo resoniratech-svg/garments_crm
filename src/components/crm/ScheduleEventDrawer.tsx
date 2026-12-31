@@ -408,24 +408,26 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
             className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white disabled:bg-slate-100 disabled:text-slate-600"
           >
             <option value="">Internal / No Specific Customer</option>
-            <optgroup label="Customers">
-              {customers.map((c) => (
-                <option key={c.id} value={`cust:${c.id}`}>
-                  {c.businessName} ({c.contactPerson})
+            {[
+              ...customers.map((c) => ({
+                value: `cust:${c.id}`,
+                label: c.contactPerson
+                  ? `${c.businessName} (${c.contactPerson}) - Customer`
+                  : `${c.businessName} - Customer`,
+              })),
+              ...leads
+                .filter((l) => l.status !== 'Converted')
+                .map((l) => ({
+                  value: `lead:${l.id}`,
+                  label: `${l.companyName ? `${l.leadName} (${l.companyName})` : l.leadName} - Lead`,
+                })),
+            ]
+              .sort((a, b) => a.label.localeCompare(b.label))
+              .map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
-            </optgroup>
-            {leads.filter((l) => l.status !== 'Converted').length > 0 && (
-              <optgroup label="Leads">
-                {leads
-                  .filter((l) => l.status !== 'Converted')
-                  .map((l) => (
-                    <option key={l.id} value={`lead:${l.id}`}>
-                      {l.companyName ? `${l.leadName} (${l.companyName})` : l.leadName}
-                    </option>
-                  ))}
-              </optgroup>
-            )}
           </select>
         </div>
 
