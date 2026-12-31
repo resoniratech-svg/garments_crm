@@ -2029,6 +2029,7 @@ export async function createStockTransfer(
     remarks?: string | null;
     requiresApproval?: boolean;
     saveAsDraft?: boolean;
+    completeImmediately?: boolean;
     items: Array<{ productVariantId: string; quantity: number }>;
   }
 ) {
@@ -2047,12 +2048,12 @@ export async function createStockTransfer(
 
   const variants = await prisma.productVariant.findMany({
     where: { tenantId: ctx.tenantId, id: { in: Array.from(seenVars) } },
-    select: { id: true, sku: true },
+    select: { id: true, sku: true, purchasePrice: true },
   });
   if (variants.length !== seenVars.size) {
     throw new BadRequestError("One or more variants do not belong to this company");
   }
-  const skuMap = new Map(variants.map((v) => [v.id, v.sku]));
+  const variantMap = new Map(variants.map((v) => [v.id, v]));
 
   return prisma.$transaction(async (tx) => {
     const src = await resolveValidatedLocation(tx, ctx.tenantId, {
@@ -2076,6 +2077,10 @@ export async function createStockTransfer(
     }
 
     // Validate available stock at source
+    const sourceBalances = new Map<
+      string,
+      { id: string; onHandQuantity: unknown; availableQuantity: unknown; reservedQuantity: unknown; damagedQuantity: unknown; version: number }
+    >();
     for (const item of input.items) {
       const bal = await tx.stockBalance.findFirst({
         where: {
@@ -2084,22 +2089,35 @@ export async function createStockTransfer(
           warehouseId: src.warehouseId,
           storeId: src.storeId,
         },
-        select: { availableQuantity: true },
+        select: {
+          id: true,
+          onHandQuantity: true,
+          availableQuantity: true,
+          reservedQuantity: true,
+          damagedQuantity: true,
+          version: true,
+        },
       });
       const available = bal ? Number(bal.availableQuantity) : 0;
-      if (item.quantity > available) {
+      if (!bal || item.quantity > available) {
+        const sku = variantMap.get(item.productVariantId)?.sku ?? item.productVariantId;
         throw new BadRequestError(
-          `SKU ${skuMap.get(item.productVariantId)}: requested ${item.quantity} exceeds available stock (${available}) at ${src.name}`
+          `SKU ${sku}: requested ${item.quantity} exceeds available stock (${available}) at ${src.name}`
         );
       }
+      sourceBalances.set(item.productVariantId, bal);
     }
 
+    const now = new Date();
+    const isDirectComplete = Boolean(input.completeImmediately) && !input.saveAsDraft;
     const isSuperAdmin = ctx.roleCodes.includes("COMPANY_SUPER_ADMIN");
     const needsApproval = input.requiresApproval ?? true;
 
     // Rule 2: Non-Super-Admin cannot auto-approve their own transfer when approval is required
     let status: StockTransferStatus = "DRAFT";
-    if (!input.saveAsDraft) {
+    if (isDirectComplete) {
+      status = "RECEIVED";
+    } else if (!input.saveAsDraft) {
       status = !needsApproval && (isSuperAdmin || ctx.permissions.has("inventory:approve"))
         ? "APPROVED"
         : "REQUESTED";
@@ -2121,7 +2139,7 @@ export async function createStockTransfer(
         destinationWarehouseId: dst.warehouseId,
         destinationStoreId: dst.storeId,
         status,
-        transferDate: input.transferDate ? new Date(input.transferDate) : new Date(),
+        transferDate: input.transferDate ? new Date(input.transferDate) : now,
         expectedArrivalDate: input.expectedArrivalDate ? new Date(input.expectedArrivalDate) : null,
         dispatchMode: input.dispatchMode ?? null,
         customDispatchMode: input.customDispatchMode?.trim() || null,
@@ -2132,7 +2150,14 @@ export async function createStockTransfer(
         reason: input.reason?.trim() || "Store Replenishment",
         remarks: input.remarks?.trim() || null,
         requestedByUserId: ctx.userId,
-        ...(status === "APPROVED" ? { approvedByUserId: ctx.userId } : {}),
+        ...(status === "APPROVED" || isDirectComplete ? { approvedByUserId: ctx.userId } : {}),
+        ...(isDirectComplete
+          ? {
+              dispatchedByUserId: ctx.userId,
+              dispatchedAt: now,
+              receivedAt: now,
+            }
+          : {}),
       },
     });
 
@@ -2142,8 +2167,109 @@ export async function createStockTransfer(
         stockTransferId: created.id,
         productVariantId: i.productVariantId,
         requestedQuantity: i.quantity,
+        ...(isDirectComplete
+          ? { dispatchedQuantity: i.quantity, receivedQuantity: i.quantity }
+          : {}),
       })),
     });
+
+    if (isDirectComplete) {
+      for (const item of input.items) {
+        const variant = variantMap.get(item.productVariantId)!;
+        const unitCost = Number(variant.purchasePrice);
+        const srcBal = sourceBalances.get(item.productVariantId)!;
+        const srcBeforeOnHand = Number(srcBal.onHandQuantity);
+        const srcAfterOnHand = srcBeforeOnHand - item.quantity;
+        const srcAfterAvail = computeAvailable(
+          srcAfterOnHand,
+          Number(srcBal.reservedQuantity),
+          Number(srcBal.damagedQuantity)
+        );
+
+        const srcLock = await tx.stockBalance.updateMany({
+          where: { id: srcBal.id, version: srcBal.version },
+          data: {
+            onHandQuantity: srcAfterOnHand,
+            availableQuantity: srcAfterAvail,
+            version: { increment: 1 },
+          },
+        });
+        if (srcLock.count === 0) {
+          throw new ConflictError("Concurrent stock update detected; please retry");
+        }
+
+        await tx.stockMovement.create({
+          data: {
+            tenantId: ctx.tenantId,
+            productVariantId: item.productVariantId,
+            warehouseId: src.warehouseId,
+            storeId: src.storeId,
+            movementType: "TRANSFER_OUT",
+            quantity: item.quantity,
+            quantityBefore: srcBeforeOnHand,
+            quantityAfter: srcAfterOnHand,
+            unitCost,
+            sourceDocumentType: "STOCK_TRANSFER",
+            sourceDocumentId: created.id,
+            referenceNumber: created.transferNumber,
+            reason: created.reason ?? "Stock Transfer Out",
+            remarks: created.remarks,
+            metadata: { transferNumber: created.transferNumber, availableAfter: srcAfterAvail },
+            performedByUserId: ctx.userId,
+            occurredAt: now,
+          },
+        });
+
+        const dstBal = await getOrCreateStockBalance(
+          tx,
+          ctx.tenantId,
+          item.productVariantId,
+          dst.warehouseId,
+          dst.storeId
+        );
+        const dstBeforeOnHand = Number(dstBal.onHandQuantity);
+        const dstAfterOnHand = dstBeforeOnHand + item.quantity;
+        const dstAfterAvail = computeAvailable(
+          dstAfterOnHand,
+          Number(dstBal.reservedQuantity),
+          Number(dstBal.damagedQuantity)
+        );
+
+        const dstLock = await tx.stockBalance.updateMany({
+          where: { id: dstBal.id, version: dstBal.version },
+          data: {
+            onHandQuantity: dstAfterOnHand,
+            availableQuantity: dstAfterAvail,
+            version: { increment: 1 },
+          },
+        });
+        if (dstLock.count === 0) {
+          throw new ConflictError("Concurrent stock update detected; please retry");
+        }
+
+        await tx.stockMovement.create({
+          data: {
+            tenantId: ctx.tenantId,
+            productVariantId: item.productVariantId,
+            warehouseId: dst.warehouseId,
+            storeId: dst.storeId,
+            movementType: "TRANSFER_IN",
+            quantity: item.quantity,
+            quantityBefore: dstBeforeOnHand,
+            quantityAfter: dstAfterOnHand,
+            unitCost,
+            sourceDocumentType: "STOCK_TRANSFER",
+            sourceDocumentId: created.id,
+            referenceNumber: created.transferNumber,
+            reason: created.reason ?? "Stock Transfer Receipt",
+            remarks: created.remarks,
+            metadata: { transferNumber: created.transferNumber, availableAfter: dstAfterAvail },
+            performedByUserId: ctx.userId,
+            occurredAt: now,
+          },
+        });
+      }
+    }
 
     await tx.tenantAuditLog.create({
       data: {

@@ -210,4 +210,45 @@ describe("Stage 3 Backend — Label Print History, Attribute Update & Transfer T
     assert.equal(trf.driverName, "Suresh Driver");
     assert.equal(trf.driverPhone, "9876501122");
   });
+
+  it("Completes a Stock Transfer directly as RECEIVED when completeImmediately is true", async () => {
+    const beforeWh = await request(app)
+      .get(`/api/v1/inventory/balances?locationId=${warehouseId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(beforeWh.status, 200);
+    const whBeforeQty = beforeWh.body.data.items.find(
+      (b: { variantId: string }) => b.variantId === variantId
+    ).available;
+
+    const directTrf = await request(app)
+      .post("/api/v1/inventory/transfers")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        sourceWarehouseId: warehouseId,
+        destinationStoreId: storeId,
+        reason: "Direct Store Stock Move",
+        completeImmediately: true,
+        items: [{ productVariantId: variantId, quantity: 5 }],
+      });
+    assert.equal(directTrf.status, 201);
+    assert.equal(directTrf.body.data.status, "RECEIVED");
+
+    const afterWh = await request(app)
+      .get(`/api/v1/inventory/balances?locationId=${warehouseId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    const afterStore = await request(app)
+      .get(`/api/v1/inventory/balances?locationId=${storeId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(afterWh.status, 200);
+    assert.equal(afterStore.status, 200);
+
+    const whAfterQty = afterWh.body.data.items.find(
+      (b: { variantId: string }) => b.variantId === variantId
+    ).available;
+    const storeAfterQty = afterStore.body.data.items.find(
+      (b: { variantId: string }) => b.variantId === variantId
+    ).available;
+    assert.equal(whAfterQty, whBeforeQty - 5);
+    assert.equal(storeAfterQty, 5);
+  });
 });

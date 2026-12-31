@@ -146,6 +146,7 @@ const createTransferSchema = z.object({
   remarks: z.string().trim().max(1000).nullable().optional(),
   requiresApproval: z.boolean().optional(),
   saveAsDraft: z.boolean().optional(),
+  completeImmediately: z.boolean().optional(),
   items: z
     .array(
       z.object({
