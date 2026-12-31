@@ -68,12 +68,20 @@ export const QuotationsPage: React.FC = () => {
   const [stores, setStores] = useState<OrgStore[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
+  const activeWarehouses = useMemo(
+    () => warehouses.filter((w) => w.status === 'active'),
+    [warehouses]
+  );
+  const activeStores = useMemo(
+    () => stores.filter((st) => st.status === 'active'),
+    [stores]
+  );
   const allLocations = useMemo(
     () => [
-      ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
-      ...stores.map((st) => ({ id: st.id, name: st.name, kind: 'Store' as const })),
+      ...activeWarehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
+      ...activeStores.map((st) => ({ id: st.id, name: st.name, kind: 'Store' as const })),
     ],
-    [warehouses, stores]
+    [activeWarehouses, activeStores]
   );
 
   const [statusFilter, setStatusFilter] = useState<'all' | QuotationStatus>('all');
@@ -100,8 +108,8 @@ export const QuotationsPage: React.FC = () => {
         apiRequest<{ items: BackendQuotationPayload[] }>('/quotations?pageSize=100'),
         apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
         apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
-        apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100'),
-        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+        apiRequest<BackendWarehousePayload[] | { items?: BackendWarehousePayload[] }>('/warehouses'),
+        apiRequest<BackendStorePayload[] | { items?: BackendStorePayload[] }>('/stores'),
       ]);
       if (qRes.status === 'fulfilled') {
         setQuotations((qRes.value.items ?? []).map(backendQuotationToFrontend));
@@ -113,10 +121,12 @@ export const QuotationsPage: React.FC = () => {
         setProducts((pRes.value.items ?? []).map((p: BackendProductPayload) => backendProductToFrontend(p)));
       }
       if (wRes.status === 'fulfilled') {
-        setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+        const wItems = Array.isArray(wRes.value) ? wRes.value : wRes.value.items ?? [];
+        setWarehouses(wItems.map(backendWarehouseToOrgWarehouse));
       }
       if (sRes.status === 'fulfilled') {
-        setStores((sRes.value.items ?? []).map(backendStoreToOrgStore));
+        const sItems = Array.isArray(sRes.value) ? sRes.value : sRes.value.items ?? [];
+        setStores(sItems.map(backendStoreToOrgStore));
       }
     } catch (err) {
       addToast({
@@ -371,7 +381,7 @@ export const QuotationsPage: React.FC = () => {
               <option value="all">All Warehouses &amp; Stores</option>
               {allLocations.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {w.kind === 'Store' ? `${w.name} (Store)` : w.name}
+                  {w.name} - {w.kind}
                 </option>
               ))}
             </select>
@@ -482,9 +492,10 @@ export const QuotationsPage: React.FC = () => {
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Fulfilment Warehouse *</label>
               <select value={whId} onChange={(e) => setWhId(e.target.value)} className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white">
+                {allLocations.length === 0 && <option value="">Select Warehouse or Store...</option>}
                 {allLocations.map((w) => (
                   <option key={w.id} value={w.id}>
-                    {w.kind === 'Store' ? `${w.name} (Store)` : w.name}
+                    {w.name} - {w.kind}
                   </option>
                 ))}
               </select>

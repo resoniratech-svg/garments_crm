@@ -84,8 +84,8 @@ export const AnalyticsPage: React.FC = () => {
           ? apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100')
           : Promise.resolve({ items: [] }),
         can('inventory', 'view')
-          ? apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100')
-          : Promise.resolve({ items: [] }),
+          ? apiRequest<BackendWarehousePayload[] | { items?: BackendWarehousePayload[] }>('/warehouses')
+          : Promise.resolve<BackendWarehousePayload[]>([]),
         can('tasks', 'view')
           ? apiRequest<{ pagination?: { total: number }; items?: unknown[] }>('/tasks?pageSize=1')
           : Promise.resolve<{ pagination?: { total: number }; items?: unknown[] }>({ pagination: { total: 0 }, items: [] }),
@@ -99,7 +99,8 @@ export const AnalyticsPage: React.FC = () => {
         setBalances((bRes.value.items ?? []).map(backendBalanceToFrontend));
       }
       if (wRes.status === 'fulfilled') {
-        setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+        const wItems = Array.isArray(wRes.value) ? wRes.value : wRes.value.items ?? [];
+        setWarehouses(wItems.map(backendWarehouseToOrgWarehouse));
       }
       if (tRes.status === 'fulfilled') {
         setTasksCount(tRes.value.pagination?.total ?? tRes.value.items?.length ?? 0);

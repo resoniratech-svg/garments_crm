@@ -109,15 +109,16 @@ export const PosBillingPage: React.FC = () => {
     if (!canViewPos) return;
     try {
       const [sRes, pRes, catRes, cRes, bRes, wRes] = await Promise.allSettled([
-        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+        apiRequest<BackendStorePayload[] | { items?: BackendStorePayload[] }>('/stores'),
         apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
-        apiRequest<{ items: BackendCategoryPayload[] }>('/catalog/categories?pageSize=100'),
+        apiRequest<BackendCategoryPayload[] | { items?: BackendCategoryPayload[] }>('/catalog/categories?status=ALL'),
         apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
         apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100'),
         apiRequest<{ balances: Record<string, number> }>('/pos/store-credits'),
       ]);
       if (sRes.status === 'fulfilled') {
-        const list = (sRes.value.items ?? []).map(backendStoreToOrgStore);
+        const sItems = Array.isArray(sRes.value) ? sRes.value : sRes.value.items ?? [];
+        const list = sItems.map(backendStoreToOrgStore);
         setStores(list);
         setStoreId((prev) => prev || list[0]?.id || '');
       }
@@ -125,7 +126,8 @@ export const PosBillingPage: React.FC = () => {
         setProducts((pRes.value.items ?? []).map((p: BackendProductPayload) => backendProductToFrontend(p)));
       }
       if (catRes.status === 'fulfilled') {
-        setCategories((catRes.value.items ?? []).map(backendCategoryToFrontend));
+        const catItems = Array.isArray(catRes.value) ? catRes.value : catRes.value.items ?? [];
+        setCategories(catItems.map(backendCategoryToFrontend));
       }
       if (cRes.status === 'fulfilled') {
         setCustomers((cRes.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));

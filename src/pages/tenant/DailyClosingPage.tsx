@@ -47,11 +47,12 @@ export const DailyClosingPage: React.FC = () => {
     if (!canViewClosings) return;
     try {
       const [sRes, cRes] = await Promise.allSettled([
-        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+        apiRequest<BackendStorePayload[] | { items?: BackendStorePayload[] }>('/stores'),
         apiRequest<{ items: BackendDailyClosingPayload[] }>('/closings?pageSize=100'),
       ]);
       if (sRes.status === 'fulfilled') {
-        const list = (sRes.value.items ?? []).map(backendStoreToOrgStore);
+        const sItems = Array.isArray(sRes.value) ? sRes.value : sRes.value.items ?? [];
+        const list = sItems.map(backendStoreToOrgStore);
         setStores(list);
         setStoreId((prev) => prev || list[0]?.id || '');
       }

@@ -62,7 +62,7 @@ export const DispatchPage: React.FC = () => {
       const [oRes, dRes, wRes] = await Promise.allSettled([
         apiRequest<{ items: BackendSalesOrderPayload[] }>('/sales-orders?pageSize=100'),
         apiRequest<{ items: BackendDispatchPayload[] }>('/dispatches?pageSize=100'),
-        apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100'),
+        apiRequest<BackendWarehousePayload[] | { items?: BackendWarehousePayload[] }>('/warehouses'),
       ]);
       if (oRes.status === 'fulfilled') {
         setOrders((oRes.value.items ?? []).map(backendSalesOrderToFrontend));
@@ -71,7 +71,8 @@ export const DispatchPage: React.FC = () => {
         setDispatches((dRes.value.items ?? []).map(backendDispatchToFrontend));
       }
       if (wRes.status === 'fulfilled') {
-        setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+        const wItems = Array.isArray(wRes.value) ? wRes.value : wRes.value.items ?? [];
+        setWarehouses(wItems.map(backendWarehouseToOrgWarehouse));
       }
     } catch (err) {
       addToast({

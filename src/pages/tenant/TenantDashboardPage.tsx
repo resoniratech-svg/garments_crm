@@ -212,7 +212,7 @@ export const TenantDashboardPage: React.FC = () => {
     ] = await Promise.allSettled([
       apiRequest<BackendDashboardOverview>(`/dashboard${branchParam}`),
       can('tasks', 'view') ? apiRequest<{ items: BackendTaskPayload[] }>('/tasks?pageSize=100') : Promise.resolve({ items: [] }),
-      can('inventory', 'view') || can('warehouses', 'view') ? apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100') : Promise.resolve({ items: [] }),
+      can('inventory', 'view') || can('warehouses', 'view') ? apiRequest<BackendWarehousePayload[] | { items?: BackendWarehousePayload[] }>('/warehouses') : Promise.resolve<BackendWarehousePayload[]>([]),
       can('inventory', 'view') ? apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100') : Promise.resolve({ items: [] }),
       can('inventory', 'view') ? apiRequest<{ items: BackendStockMovementPayload[] }>('/inventory/movements?pageSize=100') : Promise.resolve({ items: [] }),
       can('sales_targets', 'view') ? apiRequest<{ items: BackendTargetPayload[] }>('/targets?pageSize=100') : Promise.resolve({ items: [] }),
@@ -233,7 +233,10 @@ export const TenantDashboardPage: React.FC = () => {
 
     if (dashR.status === 'fulfilled') setBackendOverview(dashR.value);
     if (tasksR.status === 'fulfilled') setTenantTasks((tasksR.value.items ?? []).map(backendTaskToFrontend));
-    if (whR.status === 'fulfilled') setWarehouses((whR.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+    if (whR.status === 'fulfilled') {
+      const whItems = Array.isArray(whR.value) ? whR.value : whR.value.items ?? [];
+      setWarehouses(whItems.map(backendWarehouseToOrgWarehouse));
+    }
     if (balR.status === 'fulfilled') setStockBalances((balR.value.items ?? []).map(backendBalanceToFrontend));
     if (movR.status === 'fulfilled') setMovements((movR.value.items ?? []).map(backendMovementToFrontend));
     if (tgtR.status === 'fulfilled') setTargets((tgtR.value.items ?? []).map(backendTargetToFrontend));
