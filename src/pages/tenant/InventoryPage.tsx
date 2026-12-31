@@ -305,13 +305,40 @@ export const InventoryPage: React.FC = () => {
     [scopedReorders]
   );
 
+  const isStoreRestricted =
+    user?.roleCategory === 'store_sales_executive' ||
+    user?.permissions.modules.inventory?.scope === 'store';
+  const authorizedStoreIds = useMemo(() => {
+    if (!user || !isStoreRestricted) return null;
+    const ids = new Set<string>(user.authorizedStoreIds ?? []);
+    if ((user as { storeId?: string }).storeId) {
+      ids.add((user as { storeId?: string }).storeId!);
+    }
+    return ids;
+  }, [user, isStoreRestricted]);
+
   const activeWarehouses = useMemo(
-    () => warehouses.filter((w) => w.status === 'active'),
-    [warehouses]
+    () =>
+      isStoreRestricted
+        ? []
+        : warehouses.filter((w) => w.status === 'active'),
+    [warehouses, isStoreRestricted]
   );
   const activeStores = useMemo(
-    () => stores.filter((s) => s.status === 'active'),
-    [stores]
+    () =>
+      stores.filter(
+        (s) => s.status === 'active' && (!authorizedStoreIds || authorizedStoreIds.has(s.id))
+      ),
+    [stores, authorizedStoreIds]
+  );
+  const filterWarehouses = useMemo(
+    () => (isStoreRestricted ? [] : warehouses),
+    [warehouses, isStoreRestricted]
+  );
+  const filterStores = useMemo(
+    () =>
+      stores.filter((s) => !authorizedStoreIds || authorizedStoreIds.has(s.id)),
+    [stores, authorizedStoreIds]
   );
   const allLocations = useMemo(
     () => [
@@ -825,8 +852,8 @@ export const InventoryPage: React.FC = () => {
           >
             <option value="all">All Locations</option>
             {[
-              ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
-              ...stores.map((s) => ({ id: s.id, name: s.name, kind: 'Store' as const })),
+              ...filterWarehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
+              ...filterStores.map((s) => ({ id: s.id, name: s.name, kind: 'Store' as const })),
             ].map((loc) => (
               <option key={loc.id} value={loc.id}>
                 {loc.name} - {loc.kind}

@@ -113,7 +113,7 @@ export const PosBillingPage: React.FC = () => {
         apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
         apiRequest<BackendCategoryPayload[] | { items?: BackendCategoryPayload[] }>('/catalog/categories?status=ALL'),
         apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
-        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100'),
+        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=500'),
         apiRequest<{ balances: Record<string, number> }>('/pos/store-credits'),
       ]);
       if (sRes.status === 'fulfilled') {
@@ -161,7 +161,13 @@ export const PosBillingPage: React.FC = () => {
 
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const storeVariantIds = new Set(
+      balances
+        .filter((b) => effectiveStoreId && b.warehouseId === effectiveStoreId)
+        .map((b) => b.variantId)
+    );
     return flatVariants.filter(({ product, variant }) => {
+      if (!effectiveStoreId || !storeVariantIds.has(variant.id)) return false;
       if (catFilter !== 'all' && product.categoryId !== catFilter) return false;
       if (q) {
         const hay = `${product.name} ${variant.sku} ${product.brand} ${Object.values(variant.attributes).join(' ')}`.toLowerCase();
@@ -169,7 +175,7 @@ export const PosBillingPage: React.FC = () => {
       }
       return true;
     });
-  }, [flatVariants, catFilter, search]);
+  }, [flatVariants, balances, effectiveStoreId, catFilter, search]);
 
   if (!tenant || !user) return null;
 
@@ -245,6 +251,17 @@ export const PosBillingPage: React.FC = () => {
         title: 'Scan failed — Item not found in tenant',
         description: `"${code}" did not match any SKU in ${tenant.name}.`,
         tone: 'error',
+      });
+      return;
+    }
+    const avail = getAvailableForVariant(match.variant.id);
+    if (avail <= 0) {
+      const storeLabel =
+        permittedStores.find((s) => s.id === effectiveStoreId)?.name ?? 'this store';
+      addToast({
+        title: `${match.variant.sku} unavailable in ${storeLabel}`,
+        description: 'No available stock for this SKU in the selected store.',
+        tone: 'warning',
       });
       return;
     }
@@ -440,13 +457,13 @@ export const PosBillingPage: React.FC = () => {
                     {c.name}
                   </button>
                 ))}
-                {flatVariants[0] && (
+                {filteredCatalog[0] && (
                   <button
                     type="button"
-                    onClick={() => handleScan(flatVariants[0].variant.qrCodeValue)}
+                    onClick={() => handleScan(filteredCatalog[0].variant.qrCodeValue)}
                     className="ml-auto px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700"
                   >
-                    Quick Scan: {flatVariants[0].variant.sku}
+                    Quick Scan: {filteredCatalog[0].variant.sku}
                   </button>
                 )}
               </div>
