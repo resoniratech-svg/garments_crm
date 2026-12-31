@@ -72,11 +72,7 @@ const TRANSFER_REASONS = [
 ];
 
 const TRANSFER_STATUSES: TransferStatus[] = [
-  'Draft',
-  'Pending Approval',
-  'Approved',
-  'Dispatched',
-  'In Transit',
+  'Received',
   'Cancelled',
 ];
 
@@ -158,7 +154,6 @@ export const TransfersPage: React.FC = () => {
   const [transferDate, setTransferDate] = useState(getTodayIsoDate);
   const [expectedArrivalDate, setExpectedArrivalDate] = useState('');
   const [reason, setReason] = useState(TRANSFER_REASONS[0]);
-  const [requiresApproval, setRequiresApproval] = useState(true);
   const [notes, setNotes] = useState('');
   const [skuSearch, setSkuSearch] = useState('');
   const [selectedVarId, setSelectedVarId] = useState('');
@@ -518,7 +513,6 @@ export const TransfersPage: React.FC = () => {
     setSelectedVarId(firstBal?.variantId ?? '');
     setAddQty(5);
     setDraftItems([]);
-    setRequiresApproval(true);
     setNotes('');
     setFormError(null);
     setCreateOpen(true);
@@ -556,7 +550,7 @@ export const TransfersPage: React.FC = () => {
     ]);
   };
 
-  const submitTransferForm = async (saveAsDraft: boolean) => {
+  const submitTransferForm = async () => {
     setFormError(null);
     if (!sourceWhId || !destWhId) {
       setFormError('Select both source and destination locations.');
@@ -605,8 +599,9 @@ export const TransfersPage: React.FC = () => {
           expectedArrivalDate: expectedArrivalDate || undefined,
           reason: reason || undefined,
           remarks: notes.trim() || undefined,
-          requiresApproval,
-          saveAsDraft,
+          requiresApproval: false,
+          saveAsDraft: false,
+          completeImmediately: true,
           items: itemsToSubmit.map((i) => ({
             productVariantId: i.variantId,
             quantity: i.quantity,
@@ -616,7 +611,7 @@ export const TransfersPage: React.FC = () => {
       await loadTransfersData();
       setCreateOpen(false);
       addToast({
-        title: saveAsDraft ? 'Transfer draft saved' : 'Stock transfer created',
+        title: 'Stock transfer completed & received',
         tone: 'success',
       });
     } catch (err) {
@@ -641,7 +636,7 @@ export const TransfersPage: React.FC = () => {
       <PageHeader
         breadcrumbs={[{ label: 'Products & Inventory' }, { label: 'Transfers' }]}
         title="Inter-Warehouse & Store Transfers"
-        description={`Controlled multi-SKU transfer workflow in ${tenant.name}: Draft → Approval → Dispatch → Destination Receipt.`}
+        description={`Record inter-warehouse and store stock transfers in ${tenant.name} directly as Received.`}
         onNavigate={(to) => navigate(to)}
         actions={
           canCreate && (
@@ -1209,18 +1204,6 @@ export const TransfersPage: React.FC = () => {
             )}
           </div>
 
-          <label className="flex items-center justify-between p-3 rounded-xl border border-slate-200 cursor-pointer">
-            <span className="font-medium text-slate-800">
-              Requires manager approval before dispatch
-            </span>
-            <input
-              type="checkbox"
-              checked={requiresApproval}
-              onChange={(e) => setRequiresApproval(e.target.checked)}
-              className="rounded border-slate-300 text-accent"
-            />
-          </label>
-
           <div>
             <label className="block font-semibold text-slate-700 mb-1">
               Notes / Instructions (Optional)
@@ -1238,11 +1221,8 @@ export const TransfersPage: React.FC = () => {
             <Button type="button" variant="outline" disabled={saving} onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button type="button" variant="outline" disabled={saving} onClick={() => submitTransferForm(true)}>
-              Save as Draft
-            </Button>
-            <Button type="button" disabled={saving} onClick={() => submitTransferForm(false)}>
-              {saving ? 'Submitting...' : 'Submit Transfer'}
+            <Button type="button" disabled={saving} onClick={submitTransferForm}>
+              {saving ? 'Receiving Transfer...' : 'Complete & Receive Transfer'}
             </Button>
           </div>
         </div>
