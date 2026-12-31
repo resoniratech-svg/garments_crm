@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ChevronDown,
-  ChevronUp,
   ClipboardList,
   Download,
   Eye,
@@ -76,7 +74,6 @@ export const TasksPage: React.FC = () => {
 
   // Short Create Task Drawer
   const [createOpen, setCreateOpen] = useState(false);
-  const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [assignMode, setAssignMode] = useState<'individual' | 'team'>('individual');
   const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [newTask, setNewTask] = useState({
@@ -380,7 +377,6 @@ export const TasksPage: React.FC = () => {
     user;
 
   const openCreate = (presetAssigneeId?: string) => {
-    setShowMoreOptions(false);
     setAssignMode('individual');
     setSelectedTeamId(teamOptions[0]?.id ?? '');
     setNewTask({
@@ -843,49 +839,37 @@ export const TasksPage: React.FC = () => {
             </select>
           </div>
 
-          <button
-            type="button"
-            data-ignore-dirty="true"
-            onClick={() => setShowMoreOptions((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline"
-          >
-            {showMoreOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            More options (Description & Instructions, Attachment, Reminder)
-          </button>
-
-          {showMoreOptions && (
-            <div className="space-y-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Description & Instructions</label>
-                <textarea
-                  rows={3}
-                  value={newTask.description}
-                  onChange={(e) => setNewTask({ ...newTask, description: e.target.value })}
-                  placeholder="Step-by-step instructions or acceptance context..."
-                  className="w-full p-2.5 rounded-lg border border-slate-200 bg-white"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Mock Attachment Filename</label>
-                <input
-                  type="text"
-                  value={newTask.attachmentName}
-                  onChange={(e) => setNewTask({ ...newTask, attachmentName: e.target.value })}
-                  placeholder="e.g. Account-Brief-Q1.pdf"
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                />
-              </div>
-              <label className="flex items-center gap-2 cursor-pointer text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={newTask.reminderSet}
-                  onChange={(e) => setNewTask({ ...newTask, reminderSet: e.target.checked })}
-                  className="rounded border-slate-300 text-accent"
-                />
-                <span>Send due / overdue reminder notification</span>
-              </label>
+          <div className="space-y-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Description & Instructions</label>
+              <textarea
+                rows={3}
+                value={newTask.description}
+                onChange={(e) => setNewTask({ ...newTask, description: e.target.value })}
+                placeholder="Step-by-step instructions or acceptance context..."
+                className="w-full p-2.5 rounded-lg border border-slate-200 bg-white"
+              />
             </div>
-          )}
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Attachment Filename</label>
+              <input
+                type="text"
+                value={newTask.attachmentName}
+                onChange={(e) => setNewTask({ ...newTask, attachmentName: e.target.value })}
+                placeholder="e.g. Account-Brief-Q1.pdf"
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+              />
+            </div>
+            <label className="flex items-center gap-2 cursor-pointer text-slate-700">
+              <input
+                type="checkbox"
+                checked={newTask.reminderSet}
+                onChange={(e) => setNewTask({ ...newTask, reminderSet: e.target.checked })}
+                className="rounded border-slate-300 text-accent"
+              />
+              <span>Send due / overdue reminder notification</span>
+            </label>
+          </div>
 
           <ModalActions>
             <ModalCancelButton />

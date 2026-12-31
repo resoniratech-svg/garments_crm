@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -52,7 +52,6 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
   const [viewingLeadId, setViewingLeadId] = useState<string | null>(null);
 
   const [draft, setDraft] = useState<CustomerRecord | null>(null);
-  const [showAdditional, setShowAdditional] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [customCategoriesByTenant, setCustomCategoriesByTenant] = useState<Record<string, string[]>>({});
   const [addingCustomCategory, setAddingCustomCategory] = useState(false);
@@ -101,20 +100,11 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
     setCustomCategoryInput('');
     setCustomSourceInput('');
     if (editingCustomer) {
-      setShowAdditional(
-        Boolean(
-          editingCustomer.taxId ||
-            editingCustomer.address ||
-            editingCustomer.state ||
-            editingCustomer.notes
-        )
-      );
       setDraft({
         ...editingCustomer,
         phone: to10DigitPhone(editingCustomer.phone),
       });
     } else {
-      setShowAdditional(false);
       setDraft({
         id: 'new',
         code: '',
@@ -663,72 +653,61 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            data-ignore-dirty="true"
-            onClick={() => setShowAdditional((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline"
-          >
-            {showAdditional ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            Address & Tax Details (Optional)
-          </button>
-
-          {showAdditional && (
-            <div className="space-y-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Street Address</label>
-                  <input
-                    type="text"
-                    placeholder="Street, building, area"
-                    value={draft.address}
-                    onChange={(e) => setDraft({ ...draft, address: e.target.value })}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">City</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Bengaluru"
-                    value={draft.city}
-                    onChange={(e) => setDraft({ ...draft, city: e.target.value })}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">State / Region</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Karnataka"
-                    value={draft.state ?? ''}
-                    onChange={(e) => setDraft({ ...draft, state: e.target.value })}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">GSTIN / Tax ID (Optional)</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. 29AABCA1234F1Z5"
-                    value={draft.taxId}
-                    onChange={(e) => setDraft({ ...draft, taxId: e.target.value.toUpperCase() })}
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono uppercase bg-white"
-                  />
-                </div>
+          <div className="space-y-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
+            <p className="text-xs font-semibold text-slate-700">Address & Tax Details (Optional)</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Street Address</label>
+                <input
+                  type="text"
+                  placeholder="Street, building, area"
+                  value={draft.address}
+                  onChange={(e) => setDraft({ ...draft, address: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Notes</label>
-                <textarea
-                  rows={2}
-                  placeholder="Optional account notes or preferences"
-                  value={draft.notes}
-                  onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
-                  className="w-full p-2.5 rounded-lg border border-slate-200 bg-white"
+                <label className="block font-semibold text-slate-700 mb-1">City</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Bengaluru"
+                  value={draft.city}
+                  onChange={(e) => setDraft({ ...draft, city: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">State / Region</label>
+                <input
+                  type="text"
+                  placeholder="e.g. Karnataka"
+                  value={draft.state ?? ''}
+                  onChange={(e) => setDraft({ ...draft, state: e.target.value })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">GSTIN / Tax ID (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="e.g. 29AABCA1234F1Z5"
+                  value={draft.taxId}
+                  onChange={(e) => setDraft({ ...draft, taxId: e.target.value.toUpperCase() })}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono uppercase bg-white"
                 />
               </div>
             </div>
-          )}
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Notes</label>
+              <textarea
+                rows={2}
+                placeholder="Optional account notes or preferences"
+                value={draft.notes}
+                onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                className="w-full p-2.5 rounded-lg border border-slate-200 bg-white"
+              />
+            </div>
+          </div>
 
           <ModalActions>
             <ModalCancelButton />

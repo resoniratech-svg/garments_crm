@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronUp, UserCheck } from 'lucide-react';
+import { AlertTriangle, UserCheck } from 'lucide-react';
 import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -52,7 +52,6 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({
   const [address, setAddress] = useState('');
   const [taxId, setTaxId] = useState('');
   const [notes, setNotes] = useState('');
-  const [showOptional, setShowOptional] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const availableCategories = useMemo(() => {
@@ -75,7 +74,6 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({
     setAddress('');
     setTaxId('');
     setNotes(lead.notes ?? '');
-    setShowOptional(false);
     setFormError(null);
 
     Promise.all([
@@ -294,71 +292,60 @@ export const ConvertLeadDrawer: React.FC<ConvertLeadDrawerProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            data-ignore-dirty="true"
-            onClick={() => setShowOptional((v) => !v)}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline"
-          >
-            {showOptional ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            Address & Tax Details (Optional)
-          </button>
-
-          {showOptional && (
-            <div className="space-y-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Street Address</label>
-                  <input
-                    type="text"
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Street, building, area"
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">City</label>
-                  <input
-                    type="text"
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    placeholder="e.g. Bengaluru"
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">State / Region</label>
-                  <input
-                    type="text"
-                    value={state}
-                    onChange={(e) => setState(e.target.value)}
-                    placeholder="e.g. Karnataka"
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">GSTIN / Tax ID</label>
-                  <input
-                    type="text"
-                    value={taxId}
-                    onChange={(e) => setTaxId(e.target.value.toUpperCase())}
-                    placeholder="e.g. 29AABCA1234F1Z5"
-                    className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono uppercase bg-white"
-                  />
-                </div>
+          <div className="space-y-3 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
+            <p className="text-xs font-semibold text-slate-700">Address & Tax Details (Optional)</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">Street Address</label>
+                <input
+                  type="text"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Street, building, area"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Account Notes</label>
-                <textarea
-                  rows={2}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  className="w-full p-2.5 rounded-lg border border-slate-200 bg-white"
+                <label className="block font-semibold text-slate-700 mb-1">City</label>
+                <input
+                  type="text"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="e.g. Bengaluru"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">State / Region</label>
+                <input
+                  type="text"
+                  value={state}
+                  onChange={(e) => setState(e.target.value)}
+                  placeholder="e.g. Karnataka"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-semibold text-slate-700 mb-1">GSTIN / Tax ID</label>
+                <input
+                  type="text"
+                  value={taxId}
+                  onChange={(e) => setTaxId(e.target.value.toUpperCase())}
+                  placeholder="e.g. 29AABCA1234F1Z5"
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 font-mono uppercase bg-white"
                 />
               </div>
             </div>
-          )}
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Account Notes</label>
+              <textarea
+                rows={2}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full p-2.5 rounded-lg border border-slate-200 bg-white"
+              />
+            </div>
+          </div>
 
           <ModalActions>
             <ModalCancelButton />

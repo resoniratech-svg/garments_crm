@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, ChevronDown, ChevronUp } from 'lucide-react';
+import { Bell } from 'lucide-react';
 import { apiRequest, ApiError } from '@/services/apiClient';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -100,7 +100,6 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
   const [location, setLocation] = useState('Online Conference Room');
   const [notes, setNotes] = useState('');
   const [reminderMinutes, setReminderMinutes] = useState(15);
-  const [showMoreOptions, setShowMoreOptions] = useState(false);
   const [priority, setPriority] = useState<TaskPriority>('Medium');
   const [attendeesInput, setAttendeesInput] = useState('');
 
@@ -140,7 +139,6 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
     );
     setNotes('');
     setReminderMinutes(15);
-    setShowMoreOptions(false);
     setPriority('Medium');
     setAttendeesInput('');
 
@@ -514,44 +512,32 @@ export const ScheduleEventDrawer: React.FC<ScheduleEventDrawerProps> = ({
           </select>
         </div>
 
-        <button
-          type="button"
-          data-ignore-dirty="true"
-          onClick={() => setShowMoreOptions((v) => !v)}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline"
-        >
-          {showMoreOptions ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          More options
-        </button>
-
-        {showMoreOptions && (
-          <div className="space-y-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Priority</label>
-              <select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as TaskPriority)}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-              >
-                <option value="High">High</option>
-                <option value="Medium">Medium</option>
-                <option value="Low">Low</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Additional Attendees (comma-separated)
-              </label>
-              <input
-                type="text"
-                value={attendeesInput}
-                onChange={(e) => setAttendeesInput(e.target.value)}
-                placeholder="e.g. Rajesh Verma, Vikram Deshmukh"
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-              />
-            </div>
+        <div className="space-y-3 p-3 rounded-xl border border-slate-200 bg-slate-50/70">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Priority</label>
+            <select
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as TaskPriority)}
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+            >
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>
           </div>
-        )}
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">
+              Additional Attendees (comma-separated)
+            </label>
+            <input
+              type="text"
+              value={attendeesInput}
+              onChange={(e) => setAttendeesInput(e.target.value)}
+              placeholder="e.g. Rajesh Verma, Vikram Deshmukh"
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+            />
+          </div>
+        </div>
 
         <ModalActions>
           <ModalCancelButton />
