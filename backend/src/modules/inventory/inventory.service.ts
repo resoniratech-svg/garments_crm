@@ -243,7 +243,7 @@ export async function listStockBalances(
   const costAccess = resolveInventoryCostAccess(ctx);
   const scope = await resolveScopedLocations(ctx);
   const page = Math.max(1, filters.page ?? 1);
-  const pageSize = Math.min(100, Math.max(1, filters.pageSize ?? 50));
+  const pageSize = Math.min(500, Math.max(1, filters.pageSize ?? 50));
 
   const where: Prisma.StockBalanceWhereInput = { tenantId: ctx.tenantId };
 

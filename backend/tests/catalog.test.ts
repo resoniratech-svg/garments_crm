@@ -425,4 +425,79 @@ describe("Product Catalogue Module — Categories, Attributes, Variants, Opening
     assert.equal(delOk.status, 200);
     assert.equal(delOk.body.data.deleted, true);
   });
+
+  it("Creates a product without size and assigns opening stock to an existing Store or zero-stock Warehouse", async () => {
+    const storeRes = await request(app)
+      .post("/api/v1/stores")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({ name: "Flagship Retail Store", branchId });
+    assert.equal(storeRes.status, 201);
+    const storeId = storeRes.body.data.id as string;
+
+    const noSizeRes = await request(app)
+      .post("/api/v1/catalog/products")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        name: "Handwoven Silk Dupatta",
+        code: `DUP-${runSuffix}`,
+        categoryId: activeCatId,
+        attributes: { Fabric: "Silk" },
+        openingLocation: { storeId },
+        variants: [
+          {
+            sku: `DUP-${runSuffix}-MUS`,
+            colour: "Mustard",
+            size: null,
+            mrp: 1999,
+            sellingPrice: 1499,
+            purchasePrice: 800,
+            openingStock: 18,
+          },
+        ],
+      });
+    assert.equal(noSizeRes.status, 201);
+    assert.equal(noSizeRes.body.data.variants[0].size, null);
+
+    const storeBalancesRes = await request(app)
+      .get(`/api/v1/inventory/balances?locationId=${storeId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(storeBalancesRes.status, 200);
+    assert.equal(storeBalancesRes.body.data.items.length, 1);
+    assert.equal(storeBalancesRes.body.data.items[0].sku, `DUP-${runSuffix}-MUS`);
+    assert.equal(storeBalancesRes.body.data.items[0].storeId, storeId);
+    assert.equal(storeBalancesRes.body.data.items[0].onHand, 18);
+
+    // Explicit warehouse selection even with 0 opening stock registers row under that warehouse in Inventory
+    const zeroWhProdRes = await request(app)
+      .post("/api/v1/catalog/products")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        name: "Embroidered Stole",
+        code: `STL-${runSuffix}`,
+        categoryId: activeCatId,
+        attributes: { Fabric: "Modal" },
+        openingLocation: { warehouseId },
+        variants: [
+          {
+            sku: `STL-${runSuffix}-IVR`,
+            colour: "Ivory",
+            size: null,
+            sellingPrice: 999,
+            openingStock: 0,
+          },
+        ],
+      });
+    assert.equal(zeroWhProdRes.status, 201);
+
+    const whBalancesRes = await request(app)
+      .get(`/api/v1/inventory/balances?locationId=${warehouseId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(whBalancesRes.status, 200);
+    assert.ok(
+      whBalancesRes.body.data.items.some(
+        (b: { sku: string; onHand: number; warehouseId: string | null }) =>
+          b.sku === `STL-${runSuffix}-IVR` && b.onHand === 0 && b.warehouseId === warehouseId
+      )
+    );
+  });
 });

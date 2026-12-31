@@ -681,14 +681,16 @@ async function postOpeningStockForVariant(
   const afterQty = beforeQty + params.quantity;
 
   if (existing) {
-    await tx.stockBalance.update({
-      where: { id: existing.id },
-      data: {
-        onHandQuantity: afterQty,
-        availableQuantity: Number(existing.availableQuantity) + params.quantity,
-        version: { increment: 1 },
-      },
-    });
+    if (params.quantity > 0) {
+      await tx.stockBalance.update({
+        where: { id: existing.id },
+        data: {
+          onHandQuantity: afterQty,
+          availableQuantity: Number(existing.availableQuantity) + params.quantity,
+          version: { increment: 1 },
+        },
+      });
+    }
   } else {
     await tx.stockBalance.create({
       data: {
@@ -704,24 +706,26 @@ async function postOpeningStockForVariant(
     });
   }
 
-  await tx.stockMovement.create({
-    data: {
-      tenantId: ctx.tenantId,
-      productVariantId: params.productVariantId,
-      warehouseId: params.warehouseId,
-      storeId: params.storeId,
-      movementType: "RECEIPT",
-      quantity: params.quantity,
-      quantityBefore: beforeQty,
-      quantityAfter: afterQty,
-      unitCost: params.unitCost,
-      sourceDocumentType: "OPENING_STOCK",
-      sourceDocumentId: params.productId,
-      reason: "Opening Stock on Product Creation",
-      remarks: `OPEN-${params.productCode}`,
-      performedByUserId: ctx.userId,
-    },
-  });
+  if (params.quantity > 0) {
+    await tx.stockMovement.create({
+      data: {
+        tenantId: ctx.tenantId,
+        productVariantId: params.productVariantId,
+        warehouseId: params.warehouseId,
+        storeId: params.storeId,
+        movementType: "RECEIPT",
+        quantity: params.quantity,
+        quantityBefore: beforeQty,
+        quantityAfter: afterQty,
+        unitCost: params.unitCost,
+        sourceDocumentType: "OPENING_STOCK",
+        sourceDocumentId: params.productId,
+        reason: "Opening Stock on Product Creation",
+        remarks: `OPEN-${params.productCode}`,
+        performedByUserId: ctx.userId,
+      },
+    });
+  }
 }
 
 function formatVariantOutput(
@@ -1127,9 +1131,13 @@ export async function createProduct(ctx: TenantRequestContext, input: CreateProd
   try {
     const productId = await prisma.$transaction(async (tx) => {
       const hasOpening = preparedVariants.some((v) => v.openingStock > 0);
-      const openingLoc = hasOpening
-        ? await resolveOpeningLocation(tx, ctx.tenantId, input.openingLocation)
-        : null;
+      const hasExplicitOpeningLocation = Boolean(
+        input.openingLocation?.warehouseId || input.openingLocation?.storeId
+      );
+      const openingLoc =
+        hasOpening || hasExplicitOpeningLocation
+          ? await resolveOpeningLocation(tx, ctx.tenantId, input.openingLocation)
+          : null;
 
       const product = await tx.product.create({
         data: {
@@ -1180,7 +1188,7 @@ export async function createProduct(ctx: TenantRequestContext, input: CreateProd
           },
         });
 
-        if (v.openingStock > 0 && openingLoc) {
+        if (openingLoc && (v.openingStock > 0 || hasExplicitOpeningLocation)) {
           await postOpeningStockForVariant(tx, ctx, {
             productId: product.id,
             productCode,
@@ -1404,8 +1412,12 @@ export async function updateProduct(
       const newVariantsWithStock = input.variants.filter(
         (v) => (!v.id || !existingById.has(v.id)) && Math.floor(v.openingStock ?? 0) > 0
       );
+      const hasExplicitOpeningLocation = Boolean(
+        input.openingLocation?.warehouseId || input.openingLocation?.storeId
+      );
+      const hasUnsavedVariants = input.variants.some((v) => !v.id || !existingById.has(v.id));
       const openingLoc =
-        newVariantsWithStock.length > 0
+        newVariantsWithStock.length > 0 || (hasUnsavedVariants && hasExplicitOpeningLocation)
           ? await resolveOpeningLocation(tx, ctx.tenantId, input.openingLocation)
           : null;
 
@@ -1491,7 +1503,7 @@ export async function updateProduct(
           });
 
           const openQty = Math.floor(v.openingStock ?? 0);
-          if (openQty > 0 && openingLoc) {
+          if (openingLoc && (openQty > 0 || hasExplicitOpeningLocation)) {
             await postOpeningStockForVariant(tx, ctx, {
               productId,
               productCode: nextCode,
