@@ -116,10 +116,21 @@ export const SalesOrdersPage: React.FC = () => {
   const scopedOrders = useMemo(() => {
     if (!user || !orderScope) return [];
     if (user.roleCategory === 'company_super_admin' || orderScope === 'company') return orders;
-    if (orderScope === 'branch' || orderScope === 'warehouse' || orderScope === 'store') {
+    if (orderScope === 'branch' || orderScope === 'warehouse') {
       return user.branchId
         ? orders.filter((o) => !o.branchId || o.branchId === user.branchId)
         : orders;
+    }
+    if (orderScope === 'store') {
+      const allowedStores =
+        user.authorizedStoreIds && user.authorizedStoreIds.length > 0
+          ? user.authorizedStoreIds
+          : user.defaultStoreId
+          ? [user.defaultStoreId]
+          : [];
+      return orders.filter(
+        (o) => o.ownerId === user.id || (o.storeId && allowedStores.includes(o.storeId))
+      );
     }
     if (orderScope === 'direct_reports') {
       return orders.filter(
@@ -169,7 +180,11 @@ export const SalesOrdersPage: React.FC = () => {
     const firstCust = customers[0];
     setCustId(firstCust?.id ?? '');
     setCustAddress([firstCust?.address, firstCust?.city].filter(Boolean).join(', '));
-    setWhId(warehouses[0]?.id ?? '');
+    setWhId(
+      user?.roleCategory === 'store_sales_executive'
+        ? user.defaultStoreId || stores[0]?.id || warehouses[0]?.id || ''
+        : warehouses[0]?.id ?? ''
+    );
     setDeliveryDate(addDaysIso(tenantToday, 4));
     setPaymentTerms('Net 30 Days');
     setInitialStatus('Draft');
@@ -205,8 +220,8 @@ export const SalesOrdersPage: React.FC = () => {
         apiRequest<{ items: BackendSalesOrderPayload[] }>('/sales-orders?pageSize=100'),
         apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
         apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
-        apiRequest<{ items: BackendWarehousePayload[] }>('/warehouses?pageSize=100'),
-        apiRequest<{ items: BackendStorePayload[] }>('/stores?pageSize=100'),
+        apiRequest<BackendWarehousePayload[] | { items?: BackendWarehousePayload[] }>('/warehouses?pageSize=100'),
+        apiRequest<BackendStorePayload[] | { items?: BackendStorePayload[] }>('/stores?pageSize=100'),
         apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100'),
       ]);
       if (oRes.status === 'fulfilled') {
@@ -219,10 +234,12 @@ export const SalesOrdersPage: React.FC = () => {
         setProducts((pRes.value.items ?? []).map((p: BackendProductPayload) => backendProductToFrontend(p)));
       }
       if (wRes.status === 'fulfilled') {
-        setWarehouses((wRes.value.items ?? []).map(backendWarehouseToOrgWarehouse));
+        const list = Array.isArray(wRes.value) ? wRes.value : (wRes.value.items ?? []);
+        setWarehouses(list.map(backendWarehouseToOrgWarehouse));
       }
       if (sRes.status === 'fulfilled') {
-        setStores((sRes.value.items ?? []).map(backendStoreToOrgStore));
+        const list = Array.isArray(sRes.value) ? sRes.value : (sRes.value.items ?? []);
+        setStores(list.map(backendStoreToOrgStore));
       }
       if (bRes.status === 'fulfilled') {
         setBalances((bRes.value.items ?? []).map(backendBalanceToFrontend));

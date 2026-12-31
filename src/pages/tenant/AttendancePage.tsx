@@ -376,7 +376,10 @@ export const AttendancePage: React.FC = () => {
                   </p>
                 ) : (
                   <p className="text-sm text-slate-700">
-                    You have not checked in yet today ({user.branchName ?? 'HQ'}). Check in with GPS to start field work.
+                    You have not checked in yet today ({user.branchName ?? 'HQ'}).{' '}
+                    {user.roleCategory === 'store_sales_executive'
+                      ? 'Check in with GPS to record your store shift attendance.'
+                      : 'Check in with GPS to start field work.'}
                   </p>
                 )
               ) : (

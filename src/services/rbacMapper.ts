@@ -236,8 +236,10 @@ const BACKEND_MODULE_TO_FRONTEND: Record<string, TenantModuleKey[]> = {
   targets: ['sales_targets'],
   sales: ['quotations', 'sales_orders', 'dispatch'],
   quotations: ['quotations'],
-  sales_orders: ['sales_orders', 'dispatch'],
+  sales_orders: ['sales_orders'],
+  dispatches: ['dispatch'],
   invoices: ['invoices'],
+  payments: ['payments'],
   billing: ['invoices', 'payments', 'returns_exchanges'],
   returns: ['returns_exchanges'],
   reports: ['reports'],
@@ -253,11 +255,14 @@ const GRANULAR_PERM_GRANTS: Record<
   'quotations:read': [{ module: 'quotations', actions: ['view'] }],
   'quotations:create': [{ module: 'quotations', actions: ['create'] }],
   'quotations:update': [{ module: 'quotations', actions: ['edit'] }],
-  'sales_orders:read': [
-    { module: 'sales_orders', actions: ['view'] },
-    { module: 'dispatch', actions: ['view'] },
-  ],
+  'sales_orders:read': [{ module: 'sales_orders', actions: ['view'] }],
+  'sales_orders:create': [{ module: 'sales_orders', actions: ['create'] }],
+  'sales_orders:update': [{ module: 'sales_orders', actions: ['edit'] }],
+  'dispatches:read': [{ module: 'dispatch', actions: ['view'] }],
   'invoices:read': [{ module: 'invoices', actions: ['view'] }],
+  'invoices:create': [{ module: 'invoices', actions: ['create'] }],
+  'payments:read': [{ module: 'payments', actions: ['view'] }],
+  'payments:create': [{ module: 'payments', actions: ['create'] }],
   'returns:read': [{ module: 'returns_exchanges', actions: ['view'] }],
   'returns:create': [{ module: 'returns_exchanges', actions: ['view', 'create'] }],
   'returns:update': [{ module: 'returns_exchanges', actions: ['edit'] }],
@@ -503,7 +508,7 @@ export function profileToBackendPermissions(
       if (!availablePermissionCodes || availablePermissionCodes.has('pos:daily_closing')) codes.add('pos:daily_closing');
       continue;
     }
-    if (feModKey === 'quotations' && !profile.modules.sales_orders && !profile.modules.dispatch && !grant.actions.includes('approve')) {
+    if (feModKey === 'quotations' && !profile.modules.dispatch && !grant.actions.includes('approve')) {
       if (!availablePermissionCodes || availablePermissionCodes.has('quotations:read')) {
         if (grant.actions.includes('view')) codes.add('quotations:read');
         if (grant.actions.includes('create')) codes.add('quotations:create');
@@ -511,15 +516,33 @@ export function profileToBackendPermissions(
         continue;
       }
     }
-    if (feModKey === 'sales_orders' && grant.actions.length === 1 && grant.actions[0] === 'view') {
+    if (feModKey === 'sales_orders' && !profile.modules.dispatch && !grant.actions.includes('approve')) {
       if (!availablePermissionCodes || availablePermissionCodes.has('sales_orders:read')) {
-        codes.add('sales_orders:read');
+        if (grant.actions.includes('view')) codes.add('sales_orders:read');
+        if (grant.actions.includes('create') && (!availablePermissionCodes || availablePermissionCodes.has('sales_orders:create'))) {
+          codes.add('sales_orders:create');
+        }
+        if (grant.actions.includes('edit') && (!availablePermissionCodes || availablePermissionCodes.has('sales_orders:update'))) {
+          codes.add('sales_orders:update');
+        }
         continue;
       }
     }
-    if (feModKey === 'invoices' && grant.actions.length === 1 && grant.actions[0] === 'view') {
+    if (feModKey === 'invoices' && !grant.actions.includes('approve')) {
       if (!availablePermissionCodes || availablePermissionCodes.has('invoices:read')) {
-        codes.add('invoices:read');
+        if (grant.actions.includes('view')) codes.add('invoices:read');
+        if (grant.actions.includes('create') && (!availablePermissionCodes || availablePermissionCodes.has('invoices:create'))) {
+          codes.add('invoices:create');
+        }
+        continue;
+      }
+    }
+    if (feModKey === 'payments' && !grant.actions.includes('approve') && !grant.actions.includes('edit')) {
+      if (!availablePermissionCodes || availablePermissionCodes.has('payments:read')) {
+        if (grant.actions.includes('view')) codes.add('payments:read');
+        if (grant.actions.includes('create') && (!availablePermissionCodes || availablePermissionCodes.has('payments:create'))) {
+          codes.add('payments:create');
+        }
         continue;
       }
     }

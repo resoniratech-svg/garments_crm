@@ -21,6 +21,7 @@ export interface GpsCaptureResult {
  */
 export const FIELD_STAFF_CHECKIN_ROLES: RoleCategory[] = [
   'field_sales_executive',
+  'store_sales_executive',
   'sales_manager',
 ];
 
