@@ -177,6 +177,26 @@ export async function createTasks(
 
     for (const assignee of assignees) {
       await validateOptionalTenantBranch(tenantId, assignee.branchId);
+      const recentDuplicate = await tx.task.findFirst({
+        where: {
+          tenantId,
+          createdByUserId: actor.userId,
+          assigneeId: assignee.id,
+          title: input.title.trim(),
+          dueDate,
+          dueTime,
+          customerId: input.customerId ?? null,
+          status: "PENDING",
+          createdAt: { gte: new Date(Date.now() - 10_000) },
+        },
+        orderBy: { createdAt: "desc" },
+        select: taskSelectFields,
+      });
+      if (recentDuplicate) {
+        results.push(recentDuplicate);
+        continue;
+      }
+
       const taskCode = await nextTenantDocumentSequence(tx, tenantId, "TASK", "TSK-");
 
       const task = await tx.task.create({
