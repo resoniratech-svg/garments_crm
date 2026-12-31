@@ -228,12 +228,30 @@ export const ProductCataloguePage: React.FC = () => {
   const [bulkOpeningStock, setBulkOpeningStock] = useState<number | ''>('');
   const [bulkReorderLevel, setBulkReorderLevel] = useState<number | ''>('');
 
+  const activeWarehouses = useMemo(
+    () => warehouses.filter((w) => w.status === 'active'),
+    [warehouses]
+  );
+  const activeStores = useMemo(
+    () => stores.filter((s) => s.status === 'active'),
+    [stores]
+  );
   const openingLocations = useMemo(
     () => [
-      ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
-      ...stores.map((s) => ({ id: s.id, name: s.name, kind: 'Store' as const })),
+      ...activeWarehouses.map((w) => ({
+        id: w.id,
+        name: w.name,
+        code: w.code,
+        kind: 'Warehouse' as const,
+      })),
+      ...activeStores.map((s) => ({
+        id: s.id,
+        name: s.name,
+        code: s.code,
+        kind: 'Store' as const,
+      })),
     ],
-    [warehouses, stores]
+    [activeWarehouses, activeStores]
   );
 
   const existingSavedVariantIds = useMemo(() => {
@@ -376,15 +394,20 @@ export const ProductCataloguePage: React.FC = () => {
     size: string,
     idx: number
   ): ProductVariant => {
-    const cleanModel = (modelCode || `PRD`).replace(/[^a-zA-Z0-9-]/g, '').toUpperCase();
-    const sku = `${cleanModel}-${shortToken(colour, 3)}-${size.replace(/\s+/g, '').toUpperCase()}`;
+    const cleanModel = (modelCode || 'PRD').replace(/[^a-zA-Z0-9-]/g, '').toUpperCase();
+    const skuParts = [
+      cleanModel,
+      colour ? shortToken(colour, 3) : '',
+      size ? size.replace(/\s+/g, '').toUpperCase() : '',
+    ].filter(Boolean);
+    const sku = skuParts.join('-');
     return {
       id: `${activeTenantId}-var-${Date.now().toString(36)}-${idx}-${Math.floor(Math.random() * 999)}`,
       sku,
       barcodeValue: makeBarcode(idx),
       qrCodeValue: `QR-${tenant.id.toUpperCase()}-${sku}`,
-      colour,
-      size,
+      colour: colour || undefined,
+      size: size || undefined,
       mrp: defaultMrp === '' ? 0 : Number(defaultMrp),
       attributes: {
         ...(colour ? { Colour: colour } : {}),
@@ -447,6 +470,16 @@ export const ProductCataloguePage: React.FC = () => {
     }
   };
 
+  const refreshStockLocations = () => {
+    Promise.all([
+      apiRequest<BackendWarehousePayload[]>('/warehouses').catch(() => null),
+      apiRequest<BackendStorePayload[]>('/stores').catch(() => null),
+    ]).then(([whRes, stRes]) => {
+      if (whRes) setWarehouses(whRes.map(backendWarehouseToOrgWarehouse));
+      if (stRes) setStores(stRes.map(backendStoreToOrgStore));
+    });
+  };
+
   const openCreate = () => {
     setShowManualCategory(false);
     setManualCategoryName('');
@@ -459,18 +492,19 @@ export const ProductCataloguePage: React.FC = () => {
     setSelectedSizes([]);
     setColourSizeMatrix({});
     setQuickColour(PRESET_COLOURS[0]);
-    setQuickSize(STANDARD_SIZES[2] ?? STANDARD_SIZES[0]);
+    setQuickSize('');
     setSizeScale('standard');
     setCustomColourInput('');
     setCustomSizeInput('');
     setDefaultMrp('');
     setDefaultSellingPrice('');
     setDefaultCostPrice('');
-    setOpeningWarehouseId(openingLocations[0]?.id ?? '');
+    setOpeningWarehouseId('');
     setOpeningStockByVariant({});
     setOpeningReorderByVariant({});
     setBulkOpeningStock('');
     setBulkReorderLevel('');
+    refreshStockLocations();
     setDraft({
       id: `${activeTenantId}-prd-${Date.now().toString(36)}`,
       code: nextModel,
@@ -525,18 +559,19 @@ export const ProductCataloguePage: React.FC = () => {
     setSelectedSizes(szs);
     setColourSizeMatrix(initialMatrix);
     setQuickColour(cols[0] ?? PRESET_COLOURS[0]);
-    setQuickSize(szs[0] ?? (usesNumeric ? NUMERIC_SIZES[0] : STANDARD_SIZES[2] ?? STANDARD_SIZES[0]));
+    setQuickSize(szs[0] ?? '');
     setSizeScale(usesNumeric ? 'numeric' : 'standard');
     setCustomColourInput('');
     setCustomSizeInput('');
     setDefaultMrp(firstVar?.mrp ?? firstVar?.sellingPrice ?? '');
     setDefaultSellingPrice(firstVar?.sellingPrice ?? '');
     setDefaultCostPrice(firstVar?.costPrice ?? '');
-    setOpeningWarehouseId(openingLocations[0]?.id ?? '');
+    setOpeningWarehouseId('');
     setOpeningStockByVariant({});
     setOpeningReorderByVariant({});
     setBulkOpeningStock('');
     setBulkReorderLevel('');
+    refreshStockLocations();
     const cloned = JSON.parse(JSON.stringify(p)) as ProductRecord;
     if (!cloned.attributes && firstVar?.attributes) {
       const inherited: Record<string, string> = {};
@@ -646,15 +681,18 @@ export const ProductCataloguePage: React.FC = () => {
     });
   };
 
-  const matrixCombinationCount = useMemo(
-    () =>
-      selectedColours.reduce(
+  const matrixCombinationCount = useMemo(() => {
+    if (selectedColours.length > 0 && selectedSizes.length > 0) {
+      return selectedColours.reduce(
         (sum, col) =>
           sum + (colourSizeMatrix[col]?.filter((s) => selectedSizes.includes(s)).length ?? 0),
         0
-      ),
-    [selectedColours, selectedSizes, colourSizeMatrix]
-  );
+      );
+    }
+    if (selectedColours.length > 0) return selectedColours.length;
+    if (selectedSizes.length > 0) return selectedSizes.length;
+    return 0;
+  }, [selectedColours, selectedSizes, colourSizeMatrix]);
 
   const addCustomColour = () => {
     const val = customColourInput.trim();
@@ -713,11 +751,11 @@ export const ProductCataloguePage: React.FC = () => {
 
   const handleGenerateCombinations = () => {
     if (!draft) return;
-    if (selectedColours.length === 0 || selectedSizes.length === 0) {
-      setFormError('Select at least one colour and one size to generate variants.');
+    if (selectedColours.length === 0 && selectedSizes.length === 0) {
+      setFormError('Select at least one colour (sizes are optional) to generate variants.');
       return;
     }
-    if (matrixCombinationCount === 0) {
+    if (selectedColours.length > 0 && selectedSizes.length > 0 && matrixCombinationCount === 0) {
       setFormError('Select at least one size in the availability matrix to generate variants.');
       return;
     }
@@ -726,21 +764,39 @@ export const ProductCataloguePage: React.FC = () => {
     const nextList = [...draft.variants];
     let addedCount = 0;
 
-    selectedColours.forEach((colour) => {
-      const allowedSizes = selectedSizes.filter((s) =>
-        (colourSizeMatrix[colour] ?? []).includes(s)
-      );
-      allowedSizes.forEach((size) => {
-        const created = appendUniqueVariant(nextList, draft.code, colour, size);
+    if (selectedColours.length > 0 && selectedSizes.length === 0) {
+      selectedColours.forEach((colour) => {
+        const created = appendUniqueVariant(nextList, draft.code, colour, '');
         if (created) {
           nextList.push(created);
           addedCount += 1;
         }
       });
-    });
+    } else if (selectedColours.length === 0 && selectedSizes.length > 0) {
+      selectedSizes.forEach((size) => {
+        const created = appendUniqueVariant(nextList, draft.code, '', size);
+        if (created) {
+          nextList.push(created);
+          addedCount += 1;
+        }
+      });
+    } else {
+      selectedColours.forEach((colour) => {
+        const allowedSizes = selectedSizes.filter((s) =>
+          (colourSizeMatrix[colour] ?? []).includes(s)
+        );
+        allowedSizes.forEach((size) => {
+          const created = appendUniqueVariant(nextList, draft.code, colour, size);
+          if (created) {
+            nextList.push(created);
+            addedCount += 1;
+          }
+        });
+      });
+    }
 
     if (addedCount === 0) {
-      setFormError('All checked colour × size combinations already exist in the variants table.');
+      setFormError('All selected variant combinations already exist in the variants table.');
       return;
     }
 
@@ -751,13 +807,13 @@ export const ProductCataloguePage: React.FC = () => {
     if (!draft) return;
     const col = quickColour.trim();
     const sz = quickSize.trim();
-    if (!col || !sz) {
-      setFormError('Choose both a colour and a size to add a single variant.');
+    if (!col && !sz) {
+      setFormError('Choose at least a colour or a size to add a single variant.');
       return;
     }
     const created = appendUniqueVariant(draft.variants, draft.code, col, sz);
     if (!created) {
-      setFormError(`${col} / ${sz} already exists in the variants table.`);
+      setFormError(`${[col, sz].filter(Boolean).join(' / ') || 'Variant'} already exists in the variants table.`);
       return;
     }
     setFormError(null);
@@ -825,11 +881,21 @@ export const ProductCataloguePage: React.FC = () => {
       seenSkus.add(sku);
     }
 
-    const hasOpeningEntries = draft.variants.some(
-      (v) => (isNew || !existingSavedVariantIds.has(v.id)) && Number(openingStockByVariant[v.id] ?? 0) > 0
-    );
+    const fallbackBulkQty =
+      bulkOpeningStock !== '' ? Math.max(0, Math.floor(Number(bulkOpeningStock))) : 0;
+    const fallbackBulkReorder =
+      bulkReorderLevel !== '' ? Math.max(0, Math.floor(Number(bulkReorderLevel))) : 20;
+
+    const hasOpeningEntries = draft.variants.some((v) => {
+      if (!isNew && existingSavedVariantIds.has(v.id)) return false;
+      const effectiveQty =
+        openingStockByVariant[v.id] !== undefined
+          ? Number(openingStockByVariant[v.id])
+          : fallbackBulkQty;
+      return effectiveQty > 0;
+    });
     if (hasOpeningEntries && !openingWarehouseId) {
-      setFormError('Select a Stock Location (Warehouse / Store) for opening stock.');
+      setFormError('Select a Stock Location (Warehouse or Store) for the entered opening stock.');
       return;
     }
 
@@ -849,10 +915,24 @@ export const ProductCataloguePage: React.FC = () => {
       const size = (v.size ?? v.attributes.Size ?? '').trim() || null;
       const isSavedVariant = !isNew && existingSavedVariantIds.has(v.id);
       const openingQty = !isSavedVariant
-        ? Math.max(0, Math.floor(Number(openingStockByVariant[v.id] ?? 0)))
+        ? Math.max(
+            0,
+            Math.floor(
+              openingStockByVariant[v.id] !== undefined
+                ? Number(openingStockByVariant[v.id])
+                : fallbackBulkQty
+            )
+          )
         : undefined;
       const reorderLevel = !isSavedVariant
-        ? Math.max(0, Math.floor(Number(openingReorderByVariant[v.id] ?? 20)))
+        ? Math.max(
+            0,
+            Math.floor(
+              openingReorderByVariant[v.id] !== undefined
+                ? Number(openingReorderByVariant[v.id])
+                : fallbackBulkReorder
+            )
+          )
         : undefined;
 
       return {
@@ -1857,7 +1937,7 @@ export const ProductCataloguePage: React.FC = () => {
                   <div className="p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-900 text-[13.5px]">
-                        Sizes
+                        Sizes <span className="text-[11px] font-normal text-slate-500">(Optional)</span>
                       </span>
                       <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11.5px]">
                         <button
@@ -2009,7 +2089,8 @@ export const ProductCataloguePage: React.FC = () => {
                   <span className="text-[13px] text-slate-600">
                     <strong className="text-slate-900">
                       {selectedColours.length} colour{selectedColours.length === 1 ? '' : 's'} ·{' '}
-                      {selectedSizes.length} size{selectedSizes.length === 1 ? '' : 's'}
+                      {selectedSizes.length} size{selectedSizes.length === 1 ? '' : 's'}{' '}
+                      <span className="font-normal text-slate-500">(optional)</span>
                     </strong>{' '}
                     →{' '}
                     <strong className="text-accent-fg">
@@ -2042,6 +2123,7 @@ export const ProductCataloguePage: React.FC = () => {
                         onChange={(e) => setQuickColour(e.target.value)}
                         className="h-6 bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
                       >
+                        <option value="">No Colour</option>
                         {Array.from(
                           new Set([
                             ...PRESET_COLOURS,
@@ -2061,6 +2143,7 @@ export const ProductCataloguePage: React.FC = () => {
                         onChange={(e) => setQuickSize(e.target.value)}
                         className="h-6 bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
                       >
+                        <option value="">No Size</option>
                         {Array.from(
                           new Set([
                             ...STANDARD_SIZES,
@@ -2099,16 +2182,15 @@ export const ProductCataloguePage: React.FC = () => {
 
                 {draft.variants.length === 0 ? (
                   <div className="p-4 rounded-xl border border-dashed border-slate-300 text-center text-slate-500 text-xs">
-                    Select colours and sizes above, then click <strong>Generate Variants</strong> to create sellable SKUs.
+                    Select colours (sizes are optional) above, then click <strong>Generate Variants</strong> to create sellable SKUs.
                   </div>
                 ) : (
                   <>
-                    {(isNew || draft.variants.some((v) => !existingSavedVariantIds.has(v.id))) &&
-                      openingLocations.length > 0 && (
+                    {(isNew || draft.variants.some((v) => !existingSavedVariantIds.has(v.id))) && (
                         <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold text-slate-700">
-                              Opening Stock Location:
+                              Stock Location (Warehouse / Store):
                             </span>
                             <select
                               aria-label="Opening Stock Location"
@@ -2116,12 +2198,31 @@ export const ProductCataloguePage: React.FC = () => {
                               onChange={(e) => setOpeningWarehouseId(e.target.value)}
                               className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-800 font-medium"
                             >
-                              {openingLocations.map((loc) => (
-                                <option key={loc.id} value={loc.id}>
-                                  {loc.name} ({loc.kind})
-                                </option>
-                              ))}
+                              <option value="">Select Warehouse or Store...</option>
+                              {activeWarehouses.length > 0 && (
+                                <optgroup label="Warehouses">
+                                  {activeWarehouses.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                      {w.name} ({w.code})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              {activeStores.length > 0 && (
+                                <optgroup label="Stores">
+                                  {activeStores.map((s) => (
+                                    <option key={s.id} value={s.id}>
+                                      {s.name} ({s.code})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
                             </select>
+                            {openingLocations.length === 0 && (
+                              <span className="text-[11px] text-amber-700">
+                                No active warehouses or stores found in Locations.
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-slate-600 font-medium">Default Qty:</span>
@@ -2282,7 +2383,10 @@ export const ProductCataloguePage: React.FC = () => {
                                         type="number"
                                         min={0}
                                         aria-label={`Opening stock for ${v.sku}`}
-                                        value={openingStockByVariant[v.id] ?? 0}
+                                        value={
+                                          openingStockByVariant[v.id] ??
+                                          (bulkOpeningStock !== '' ? bulkOpeningStock : 0)
+                                        }
                                         onChange={(e) =>
                                           setOpeningStockByVariant({
                                             ...openingStockByVariant,
@@ -2301,7 +2405,10 @@ export const ProductCataloguePage: React.FC = () => {
                                         type="number"
                                         min={0}
                                         aria-label={`Reorder level for ${v.sku}`}
-                                        value={openingReorderByVariant[v.id] ?? 20}
+                                        value={
+                                          openingReorderByVariant[v.id] ??
+                                          (bulkReorderLevel !== '' ? bulkReorderLevel : 20)
+                                        }
                                         onChange={(e) =>
                                           setOpeningReorderByVariant({
                                             ...openingReorderByVariant,

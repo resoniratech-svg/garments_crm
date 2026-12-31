@@ -126,7 +126,7 @@ export const InventoryPage: React.FC = () => {
     setLoading(true);
     try {
       const [balRes, prodRes, whRes, stRes, userRes, trfRes] = await Promise.all([
-        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=100'),
+        apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=500'),
         apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100').catch(
           () => ({ items: [] })
         ),
@@ -305,12 +305,20 @@ export const InventoryPage: React.FC = () => {
     [scopedReorders]
   );
 
+  const activeWarehouses = useMemo(
+    () => warehouses.filter((w) => w.status === 'active'),
+    [warehouses]
+  );
+  const activeStores = useMemo(
+    () => stores.filter((s) => s.status === 'active'),
+    [stores]
+  );
   const allLocations = useMemo(
     () => [
-      ...warehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
-      ...stores.map((s) => ({ id: s.id, name: s.name, kind: 'Store' as const })),
+      ...activeWarehouses.map((w) => ({ id: w.id, name: w.name, code: w.code, kind: 'Warehouse' as const })),
+      ...activeStores.map((s) => ({ id: s.id, name: s.name, code: s.code, kind: 'Store' as const })),
     ],
-    [warehouses, stores]
+    [activeWarehouses, activeStores]
   );
 
   const allVariants = useMemo(
@@ -381,8 +389,15 @@ export const InventoryPage: React.FC = () => {
 
   const openOperation = (type: StockMovementType, row?: StockBalanceRecord) => {
     const defaultVarId = row?.variantId ?? allVariants[0]?.variant.id ?? '';
-    const defaultWhId = row?.warehouseId ?? allLocations[0]?.id ?? '';
+    const defaultWhId = row?.warehouseId ?? '';
     const matchedVar = allVariants.find((x) => x.variant.id === defaultVarId)?.variant;
+    Promise.all([
+      apiRequest<BackendWarehousePayload[]>('/warehouses').catch(() => null),
+      apiRequest<BackendStorePayload[]>('/stores').catch(() => null),
+    ]).then(([whRes, stRes]) => {
+      if (whRes) setWarehouses(whRes.map(backendWarehouseToOrgWarehouse));
+      if (stRes) setStores(stRes.map(backendStoreToOrgStore));
+    });
     setOpType(type);
     setOpVariantSearch('');
     setOpVariantId(defaultVarId);
@@ -803,16 +818,30 @@ export const InventoryPage: React.FC = () => {
             />
           </div>
           <select
+            aria-label="Filter by Warehouse or Store"
             value={whFilter}
             onChange={(e) => setWhFilter(e.target.value)}
             className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
           >
-            <option value="all">All Locations</option>
-            {allLocations.map((loc) => (
-              <option key={loc.id} value={loc.id}>
-                {loc.name} ({loc.kind})
-              </option>
-            ))}
+            <option value="all">All Locations (Warehouses & Stores)</option>
+            {warehouses.length > 0 && (
+              <optgroup label="Warehouses">
+                {warehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} ({w.code})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {stores.length > 0 && (
+              <optgroup label="Stores">
+                {stores.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.code})
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </CardContent>
       </Card>
@@ -1405,11 +1434,25 @@ export const InventoryPage: React.FC = () => {
                   }}
                   className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
                 >
-                  {allLocations.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.name} ({loc.kind})
-                    </option>
-                  ))}
+                  <option value="">Select Warehouse or Store...</option>
+                  {activeWarehouses.length > 0 && (
+                    <optgroup label="Warehouses">
+                      {activeWarehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({w.code})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {activeStores.length > 0 && (
+                    <optgroup label="Stores">
+                      {activeStores.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.code})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               </div>
 
