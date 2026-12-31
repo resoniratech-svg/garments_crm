@@ -18,7 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '@/services/apiClient';
-import { useAppStore } from '@/store/useAppStore';
+import { isSalesExecutiveRole, useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { getWeekDatesFor, shiftIsoDate } from '@/data/crmOpsData';
 import { getTodayIsoDate } from '@/utils/gps';
@@ -68,6 +68,7 @@ interface BackendCalendarEventPayload {
   leadName: string | null;
   location: string | null;
   status: string;
+  priority?: 'HIGH' | 'MEDIUM' | 'LOW' | null;
   outcome: string | null;
   reminderMinutes: number | null;
   linkedTaskId: string | null;
@@ -213,16 +214,18 @@ export const CalendarPage: React.FC = () => {
   const [viewMode, setViewMode] = useState<CalendarViewMode>('day');
   const [selectedDate, setSelectedDate] = useState(getTodayIsoDate);
 
+  const isExecOnlyRole = isSalesExecutiveRole(user?.roleCategory);
   const calScope = scopeOf('calendar') ?? 'own';
-  const defaultScopeToggle: ScheduleScopeFilter =
-    user?.roleCategory === 'company_super_admin' ||
-    calScope === 'company' ||
-    calScope === 'branch' ||
-    calScope === 'store'
-      ? 'company'
-      : calScope === 'direct_reports'
-      ? 'direct_reports'
-      : 'my';
+  const defaultScopeToggle: ScheduleScopeFilter = isExecOnlyRole
+    ? 'my'
+    : user?.roleCategory === 'company_super_admin' ||
+      calScope === 'company' ||
+      calScope === 'branch' ||
+      calScope === 'store'
+    ? 'company'
+    : calScope === 'direct_reports'
+    ? 'direct_reports'
+    : 'my';
 
   const [scopeFilter, setScopeFilter] = useState<ScheduleScopeFilter>(defaultScopeToggle);
   const [typeFilter, setTypeFilter] = useState<string>('all');
@@ -246,28 +249,7 @@ export const CalendarPage: React.FC = () => {
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
 
-  const canUseDirectReports =
-    user?.roleCategory === 'company_super_admin' ||
-    calScope === 'company' ||
-    calScope === 'branch' ||
-    calScope === 'store' ||
-    calScope === 'warehouse' ||
-    calScope === 'direct_reports';
-
-  const canUseCompany =
-    user?.roleCategory === 'company_super_admin' ||
-    calScope === 'company' ||
-    calScope === 'branch' ||
-    calScope === 'store';
-
-  const effectiveScope: ScheduleScopeFilter =
-    scopeFilter === 'company' && !canUseCompany
-      ? canUseDirectReports
-        ? 'direct_reports'
-        : 'my'
-      : scopeFilter === 'direct_reports' && !canUseDirectReports
-      ? 'my'
-      : scopeFilter;
+  const effectiveScope: ScheduleScopeFilter = isExecOnlyRole ? 'my' : scopeFilter;
 
   const weekDates = useMemo(() => getWeekDatesFor(selectedDate), [selectedDate]);
 
@@ -355,6 +337,14 @@ export const CalendarPage: React.FC = () => {
       return 'Scheduled';
     };
 
+    const mapBackendPriority = (p?: 'HIGH' | 'MEDIUM' | 'LOW' | null): TaskPriority | undefined => {
+      if (!p) return undefined;
+      const up = p.toUpperCase();
+      if (up === 'HIGH') return 'High';
+      if (up === 'LOW') return 'Low';
+      return 'Medium';
+    };
+
     return backendEvents
       .map((e) => {
         const startDt = new Date(e.startAt);
@@ -389,6 +379,7 @@ export const CalendarPage: React.FC = () => {
           employeeName: e.employeeName,
           location: e.location ?? undefined,
           status: mapBackendStatus(e.status),
+          priority: mapBackendPriority(e.priority),
           reminderSet: Boolean(e.reminderMinutes && e.reminderMinutes > 0),
           outcome: e.outcome ?? undefined,
           linkedVisitId: e.source === 'FIELD_VISIT' ? e.id : undefined,
@@ -761,7 +752,7 @@ export const CalendarPage: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            {/* Scope Toggle: My schedule / My direct reports / Company */}
+            {/* Scope Toggle: My schedule only for Sales Executives; all 3 for remaining logins */}
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 Scope:
@@ -779,42 +770,36 @@ export const CalendarPage: React.FC = () => {
                 >
                   My schedule
                 </button>
-                <button
-                  type="button"
-                  disabled={!canUseDirectReports}
-                  title={
-                    canUseDirectReports
-                      ? 'View schedules for you and direct reports'
-                      : 'Direct reports scope not granted to your role'
-                  }
-                  onClick={() => setScopeFilter('direct_reports')}
-                  className={cn(
-                    'px-2.5 py-1 rounded-md text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed',
-                    effectiveScope === 'direct_reports'
-                      ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  )}
-                >
-                  My direct reports
-                </button>
-                <button
-                  type="button"
-                  disabled={!canUseCompany}
-                  title={
-                    canUseCompany
-                      ? 'View tenant-wide schedule within your branch/company permissions'
-                      : 'Company scope above your permission level'
-                  }
-                  onClick={() => setScopeFilter('company')}
-                  className={cn(
-                    'px-2.5 py-1 rounded-md text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed',
-                    effectiveScope === 'company'
-                      ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  )}
-                >
-                  Company
-                </button>
+                {!isExecOnlyRole && (
+                  <>
+                    <button
+                      type="button"
+                      title="View schedules for you and direct reports"
+                      onClick={() => setScopeFilter('direct_reports')}
+                      className={cn(
+                        'px-2.5 py-1 rounded-md text-xs font-medium',
+                        effectiveScope === 'direct_reports'
+                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                          : 'text-slate-600 hover:text-slate-900'
+                      )}
+                    >
+                      My direct reports
+                    </button>
+                    <button
+                      type="button"
+                      title="View company-wide schedule across staff"
+                      onClick={() => setScopeFilter('company')}
+                      className={cn(
+                        'px-2.5 py-1 rounded-md text-xs font-medium',
+                        effectiveScope === 'company'
+                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                          : 'text-slate-600 hover:text-slate-900'
+                      )}
+                    >
+                      Company
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1190,6 +1175,21 @@ export const CalendarPage: React.FC = () => {
               </Button>
             )}
 
+            {selectedEvent.backendSource === 'TASK' && detailMode === 'overview' && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="w-full"
+                onClick={() => {
+                  setSelectedEventId(null);
+                  navigate('/tasks');
+                }}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                Open in Tasks
+              </Button>
+            )}
+
             {canEditSelectedEvent && detailMode === 'overview' && selectedEvent.status !== 'Cancelled' && (
               <div className="grid grid-cols-3 gap-2">
                 {selectedEvent.status !== 'Completed' && (
@@ -1198,18 +1198,22 @@ export const CalendarPage: React.FC = () => {
                     Complete
                   </Button>
                 )}
-                <Button size="sm" variant="outline" onClick={() => setDetailMode('reschedule')}>
-                  <Clock className="w-3.5 h-3.5" />
-                  Reschedule
-                </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  onClick={() => setCancelConfirmOpen(true)}
-                >
-                  <XCircle className="w-3.5 h-3.5" />
-                  Cancel
-                </Button>
+                {selectedEvent.backendSource !== 'TASK' && (
+                  <>
+                    <Button size="sm" variant="outline" onClick={() => setDetailMode('reschedule')}>
+                      <Clock className="w-3.5 h-3.5" />
+                      Reschedule
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => setCancelConfirmOpen(true)}
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      Cancel
+                    </Button>
+                  </>
+                )}
               </div>
             )}
 
