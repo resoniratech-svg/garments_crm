@@ -75,10 +75,16 @@ export interface BackendTenantAuthPayload {
     phone?: string | null;
     designation?: string | null;
     branchId?: string | null;
+    branchName?: string | null;
+    branchCity?: string | null;
     storeId?: string | null;
+    storeName?: string | null;
+    assignedStores?: Array<{ id: string; storeCode: string; storeName: string }>;
     authorizedStoreIds?: string[];
     authorizedWorkingModes?: Array<'FIELD' | 'IN_HOUSE'>;
     defaultWorkingMode?: 'FIELD' | 'IN_HOUSE' | null;
+    reportingManagerId?: string | null;
+    reportingManagerName?: string | null;
     status: string;
   };
   roles: string[];
@@ -299,6 +305,8 @@ export function mapBackendTenantPayload(payload: BackendTenantAuthPayload): {
     avatarInitials: buildInitials(fullName),
     designation: payload.user.designation ?? formattedRoleLabel,
     branchId: payload.user.branchId ?? undefined,
+    branchName: payload.user.branchName ?? undefined,
+    storeName: payload.user.storeName ?? undefined,
     authorizedWorkingModes,
     defaultWorkingMode: payload.user.defaultWorkingMode ?? undefined,
     authorizedStoreIds,

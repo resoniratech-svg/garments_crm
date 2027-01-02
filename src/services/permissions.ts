@@ -40,6 +40,11 @@ export function canAccessModule(
   if (user.environment === 'platform' && !isPlatformModule) return false;
   if (user.environment === 'tenant' && isPlatformModule) return false;
 
+  // Profile Settings is always accessible to every signed-in tenant user
+  if (user.environment === 'tenant' && module === 'profile_settings') {
+    return true;
+  }
+
   // Tenant subscription feature check
   if (user.environment === 'tenant' && tenant) {
     if (!tenant.enabledModules.includes(module as TenantModuleKey)) {

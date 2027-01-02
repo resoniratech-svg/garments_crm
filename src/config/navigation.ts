@@ -266,6 +266,12 @@ export const TENANT_NAV_SECTIONS: NavSectionConfig[] = [
       { id: 'subscription', label: 'Subscription', path: '/subscription', icon: CreditCard, phase: 8, description: 'Tenant plan, enabled modules, seat usage, and renewals' },
     ],
   },
+  {
+    title: 'Account',
+    items: [
+      { id: 'profile_settings', label: 'Profile Settings', path: '/profile-settings', icon: UserCog, phase: 8, description: 'Entered account details and login password settings' },
+    ],
+  },
 ];
 
 export const ALL_NAV_ITEMS: NavItemConfig[] = [

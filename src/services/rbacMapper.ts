@@ -310,6 +310,7 @@ const FRONTEND_TO_BACKEND_MODULE: Record<TenantModuleKey, string[]> = {
   analytics: ['analytics'],
   audit_logs: ['audit'],
   subscription: ['tenant'],
+  profile_settings: [],
 };
 
 const FRONTEND_TO_BACKEND_ACTION: Record<PermissionAction, string[]> = {

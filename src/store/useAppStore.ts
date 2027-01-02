@@ -429,6 +429,9 @@ interface AppState {
   ) => void;
   closeShiftGateModal: () => void;
   requireActiveShift: () => boolean;
+  updateCurrentUserProfile: (
+    fields: Partial<Pick<UserAccount, 'name' | 'designation' | 'branchName' | 'storeName'>>
+  ) => void;
   checkInAttendance: (
     locationDenied: boolean,
     simulatedTime?: string,
@@ -3357,6 +3360,26 @@ export const useAppStore = create<AppState>()(
 
   closeShiftGateModal: () => {
     set({ shiftGateModal: null });
+  },
+
+  updateCurrentUserProfile: (fields) => {
+    set((s) => {
+      if (!s.currentUser) return {};
+      const nextName = fields.name ?? s.currentUser.name;
+      const parts = nextName.trim().split(/\s+/).filter(Boolean);
+      const nextInitials =
+        parts.length >= 2
+          ? `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+          : (parts[0] ?? s.currentUser.name).slice(0, 2).toUpperCase();
+      return {
+        currentUser: {
+          ...s.currentUser,
+          ...fields,
+          name: nextName,
+          avatarInitials: nextInitials,
+        },
+      };
+    });
   },
 
   requireActiveShift: () => {

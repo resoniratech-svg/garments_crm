@@ -560,7 +560,20 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                         </span>
                       </div>
 
-                      <div className="mt-1 pt-1 border-t border-slate-100">
+                      <div className="mt-1 pt-1 border-t border-slate-100 space-y-0.5">
+                        {environment === 'tenant' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileMenuOpen(false);
+                              navigate('/profile-settings');
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors"
+                          >
+                            <UserIcon className="w-3.5 h-3.5 text-slate-500" />
+                            Profile Settings
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {

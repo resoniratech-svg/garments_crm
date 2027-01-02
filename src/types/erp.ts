@@ -54,7 +54,8 @@ export type TenantModuleKey =
   | 'notifications'
   | 'audit_logs'
   | 'company_settings'
-  | 'subscription';
+  | 'subscription'
+  | 'profile_settings';
 
 export type PlatformModuleKey =
   | 'platform_dashboard'

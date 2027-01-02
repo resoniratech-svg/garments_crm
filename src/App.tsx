@@ -29,6 +29,7 @@ import { PosBillingPage } from '@/pages/tenant/PosBillingPage';
 import { DailyClosingPage } from '@/pages/tenant/DailyClosingPage';
 import { AuditLogsPage } from '@/pages/tenant/AuditLogsPage';
 import { SubscriptionPage } from '@/pages/tenant/SubscriptionPage';
+import { ProfileSettingsPage } from '@/pages/tenant/ProfileSettingsPage';
 import {
   AttendanceVisitsHubPage,
   InventoryHubPage,
@@ -126,6 +127,7 @@ const ProtectedRoutes: React.FC = () => {
     'analytics',
     'audit_logs',
     'subscription',
+    'profile_settings',
     'platform_companies',
     'platform_plans',
     'platform_subscriptions',
@@ -525,6 +527,12 @@ const ProtectedRoutes: React.FC = () => {
           path="/subscription"
           element={
             environment === 'tenant' ? <SubscriptionPage /> : <Navigate to="/platform/dashboard" replace />
+          }
+        />
+        <Route
+          path="/profile-settings"
+          element={
+            environment === 'tenant' ? <ProfileSettingsPage /> : <Navigate to="/platform/dashboard" replace />
           }
         />
 
