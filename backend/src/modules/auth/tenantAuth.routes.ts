@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { getRequiredTenantContext } from "../../context/requestContext.js";
-import { passwordSchema, validateBody } from "../../lib/validation.js";
+import { optionalPhoneSchema, passwordSchema, validateBody } from "../../lib/validation.js";
 import { authenticateTenant, extractClientMetadata } from "../../middleware/auth.js";
 import {
   acceptUserInvitation,
@@ -10,6 +10,7 @@ import {
   logoutTenantSession,
   refreshTenantSession,
   signInWithCredentials,
+  updateTenantUserProfile,
 } from "./tenantAuth.service.js";
 
 const router: Router = Router();
@@ -51,6 +52,29 @@ const acceptInvitationSchema = z.object({
   token: z.string().trim().min(10, "Invitation token is required"),
   password: passwordSchema,
 });
+
+const updateProfileSchema = z
+  .object({
+    fullName: z.string().trim().min(1, "Full name is required").max(200).optional(),
+    firstName: z.string().trim().min(1, "First name is required").max(100).optional(),
+    lastName: z.string().trim().max(100).optional(),
+    phone: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? null : v),
+      optionalPhoneSchema
+    ),
+    designation: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? null : v),
+      z.string().trim().max(100).nullable().optional()
+    ),
+  })
+  .refine(
+    (d) =>
+      d.fullName !== undefined ||
+      d.firstName !== undefined ||
+      d.phone !== undefined ||
+      d.designation !== undefined,
+    { message: "Provide at least one profile field to update" }
+  );
 
 const handleSignIn = async (
   req: Parameters<Parameters<Router["post"]>[1]>[0],
@@ -117,6 +141,26 @@ router.get("/me", authenticateTenant, async (_req, res, next) => {
     next(err);
   }
 });
+
+router.patch(
+  "/me",
+  authenticateTenant,
+  validateBody(updateProfileSchema),
+  async (req, res, next) => {
+    try {
+      const ctx = getRequiredTenantContext();
+      const data = await updateTenantUserProfile(
+        ctx.tenantId,
+        ctx.userId,
+        req.body,
+        ctx.ipAddress
+      );
+      res.status(200).json({ success: true, data });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 router.post(
   "/change-password",

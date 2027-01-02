@@ -467,4 +467,31 @@ describe("8-Login Multi-Tenant Authentication & RBAC", () => {
     assert.equal(betaUsersRes.body.data.length, 1);
     assert.equal(betaUsersRes.body.data[0].tenantId, tenantBetaId);
   });
+
+  it("Returns entered profile details on GET /auth/me and updates profile via PATCH /auth/me", async () => {
+    const meRes = await request(app)
+      .get("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${companySuperAdminToken}`);
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.body.data.user.id, companySuperAdminId);
+    assert.ok(meRes.body.data.user.fullName);
+    assert.ok(meRes.body.data.user.email);
+
+    // Invalid phone rejected with 422
+    const badPhoneRes = await request(app)
+      .patch("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${companySuperAdminToken}`)
+      .send({ phone: "+91 9876543210" });
+    assert.equal(badPhoneRes.status, 422);
+
+    // Updating fullName persists on /auth/me
+    const updRes = await request(app)
+      .patch("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${companySuperAdminToken}`)
+      .send({ fullName: "Aarav Patel" });
+    assert.equal(updRes.status, 200);
+    assert.equal(updRes.body.data.user.firstName, "Aarav");
+    assert.equal(updRes.body.data.user.lastName, "Patel");
+    assert.equal(updRes.body.data.user.fullName, "Aarav Patel");
+  });
 });

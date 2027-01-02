@@ -467,14 +467,27 @@ export async function getTenantUserMe(tenantId: string, userId: string) {
         phone: true,
         designation: true,
         branchId: true,
+        branch: {
+          select: { id: true, branchCode: true, branchName: true, city: true },
+        },
         storeId: true,
+        store: {
+          select: { id: true, storeCode: true, storeName: true },
+        },
         authorizedWorkingModes: true,
         defaultWorkingMode: true,
         storeAssignments: {
           orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
-          select: { storeId: true, isDefault: true },
+          select: {
+            storeId: true,
+            isDefault: true,
+            store: { select: { id: true, storeCode: true, storeName: true } },
+          },
         },
         reportingManagerId: true,
+        reportingManager: {
+          select: { id: true, firstName: true, lastName: true, designation: true },
+        },
         employmentType: true,
         status: true,
         lastLoginAt: true,
@@ -536,6 +549,10 @@ export async function getTenantUserMe(tenantId: string, userId: string) {
   if (user.storeId && !authorizedStoreIds.includes(user.storeId)) {
     authorizedStoreIds.unshift(user.storeId);
   }
+  const assignedStores = user.storeAssignments.map((a) => a.store);
+  if (user.store && !assignedStores.some((st) => st.id === user.store!.id)) {
+    assignedStores.unshift(user.store);
+  }
   const authorizedWorkingModes =
     user.authorizedWorkingModes.length > 0
       ? user.authorizedWorkingModes
@@ -553,15 +570,23 @@ export async function getTenantUserMe(tenantId: string, userId: string) {
       employeeCode: user.employeeCode,
       firstName: user.firstName,
       lastName: user.lastName,
+      fullName: `${user.firstName} ${user.lastName}`.trim(),
       email: user.email,
       phone: user.phone,
       designation: user.designation,
       branchId: user.branchId,
+      branchName: user.branch?.branchName ?? null,
+      branchCity: user.branch?.city ?? null,
       storeId: user.storeId ?? authorizedStoreIds[0] ?? null,
+      storeName: user.store?.storeName ?? assignedStores[0]?.storeName ?? null,
+      assignedStores,
       authorizedStoreIds,
       authorizedWorkingModes,
       defaultWorkingMode: user.defaultWorkingMode,
       reportingManagerId: user.reportingManagerId,
+      reportingManagerName: user.reportingManager
+        ? `${user.reportingManager.firstName} ${user.reportingManager.lastName}`.trim()
+        : null,
       employmentType: user.employmentType,
       status: user.status,
       lastLoginAt: user.lastLoginAt,
@@ -572,6 +597,65 @@ export async function getTenantUserMe(tenantId: string, userId: string) {
     fieldPermissions: authz.fieldPermissions,
     dataScopes: authz.dataScopes,
   };
+}
+
+export async function updateTenantUserProfile(
+  tenantId: string,
+  userId: string,
+  input: {
+    fullName?: string;
+    firstName?: string;
+    lastName?: string;
+    phone?: string | null;
+    designation?: string | null;
+  },
+  ipAddress: string | null
+) {
+  const existing = await prisma.user.findUnique({
+    where: { tenantId_id: { tenantId, id: userId } },
+    select: { id: true, firstName: true, lastName: true, phone: true, designation: true },
+  });
+  if (!existing) {
+    throw new NotFoundError("User not found");
+  }
+
+  let nextFirst = existing.firstName;
+  let nextLast = existing.lastName;
+  if (input.fullName !== undefined) {
+    const trimmed = input.fullName.trim();
+    const parts = trimmed.split(/\s+/);
+    nextFirst = parts[0] || existing.firstName;
+    nextLast = parts.slice(1).join(" ");
+  } else {
+    if (input.firstName !== undefined) nextFirst = input.firstName.trim();
+    if (input.lastName !== undefined) nextLast = input.lastName.trim();
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { tenantId_id: { tenantId, id: userId } },
+      data: {
+        firstName: nextFirst,
+        lastName: nextLast,
+        ...(input.phone !== undefined ? { phone: input.phone } : {}),
+        ...(input.designation !== undefined ? { designation: input.designation } : {}),
+      },
+    });
+
+    await tx.tenantAuditLog.create({
+      data: {
+        tenantId,
+        userId,
+        action: "USER_PROFILE_UPDATED",
+        module: "auth",
+        entityType: "User",
+        entityId: userId,
+        ipAddress,
+      },
+    });
+  });
+
+  return getTenantUserMe(tenantId, userId);
 }
 
 export async function changeTenantUserPassword(
