@@ -11,6 +11,7 @@ import {
   Printer,
   RefreshCw,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -76,11 +77,16 @@ export const ReturnsExchangesPage: React.FC = () => {
   const [tab, setTab] = useState<'returns' | 'credits'>('returns');
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedSaleId, setSelectedSaleId] = useState('');
-  const [selectedLineId, setSelectedLineId] = useState('');
-  const [retQty, setRetQty] = useState(1);
+  const [draftReturnLines, setDraftReturnLines] = useState<
+    Array<{
+      rowId: string;
+      storeSaleLineId: string;
+      quantity: number;
+      exchangeVariantId: string;
+    }>
+  >([]);
   const [retReason, setRetReason] = useState('Customer requested variant exchange');
   const [resolution, setResolution] = useState<ReturnResolution>('Store Credit');
-  const [exchangeVarId, setExchangeVarId] = useState('');
   const [exchangeReason, setExchangeReason] = useState(EXCHANGE_REASONS[0]);
 
   const [inspectTarget, setInspectTarget] = useState<ReturnExchangeRecord | null>(null);
@@ -167,8 +173,28 @@ export const ReturnsExchangesPage: React.FC = () => {
 
   const flatVariants = products.flatMap((p) => p.variants.map((v) => ({ product: p, variant: v })));
   const selectedSale = posSales.find((s) => s.id === selectedSaleId) ?? posSales[0];
-  const saleLine =
-    selectedSale?.lines.find((l) => l.id === selectedLineId) ?? selectedSale?.lines[0];
+
+  const buildInitialReturnLines = useCallback(
+    (sale?: PosSaleRecord) => {
+      const firstLine = sale?.lines[0];
+      if (!firstLine) return [];
+      return [
+        {
+          rowId: `ret-row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          storeSaleLineId: firstLine.id,
+          quantity: 1,
+          exchangeVariantId: flatVariants[0]?.variant.id ?? '',
+        },
+      ];
+    },
+    [flatVariants]
+  );
+
+  useEffect(() => {
+    if (createOpen && selectedSale && draftReturnLines.length === 0) {
+      setDraftReturnLines(buildInitialReturnLines(selectedSale));
+    }
+  }, [createOpen, selectedSale, draftReturnLines.length, buildInitialReturnLines]);
 
   const printCreditNoteHtml = (cn: CreditNoteRecord) => {
     const win = window.open('', '_blank', 'width=900,height=760');
@@ -234,8 +260,29 @@ export const ReturnsExchangesPage: React.FC = () => {
 
   const handleCreateReturn = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSale || !saleLine) return;
-    const qty = Math.min(saleLine.quantity, Math.max(1, Number(retQty)));
+    if (!selectedSale || draftReturnLines.length === 0) return;
+
+    const validItems = draftReturnLines
+      .map((row) => {
+        const billLine = selectedSale.lines.find((l) => l.id === row.storeSaleLineId);
+        if (!billLine) return null;
+        const qty = Math.min(billLine.quantity, Math.max(1, Math.floor(Number(row.quantity) || 1)));
+        return {
+          storeSaleLineId: billLine.id,
+          productVariantId: billLine.variantId,
+          quantity: qty,
+          ...(resolution === 'Exchange'
+            ? { exchangeVariantId: row.exchangeVariantId || flatVariants[0]?.variant.id }
+            : {}),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    if (validItems.length === 0) {
+      addToast({ title: 'Select at least one return item', tone: 'warning' });
+      return;
+    }
+
     setSubmitting(true);
     try {
       const combinedReason =
@@ -248,15 +295,9 @@ export const ReturnsExchangesPage: React.FC = () => {
         method: 'POST',
         body: {
           storeSaleId: selectedSale.id,
-          storeSaleLineId: saleLine.id,
-          productVariantId: saleLine.variantId,
-          quantity: qty,
           returnReason: combinedReason,
           resolution: frontendReturnResolutionToBackend(resolution),
-          exchangeVariantId:
-            resolution === 'Exchange'
-              ? exchangeVarId || flatVariants[0]?.variant.id
-              : undefined,
+          items: validItems,
         },
       });
       addToast({ title: 'Return logged (pending inspection)', tone: 'success' });
@@ -329,8 +370,9 @@ export const ReturnsExchangesPage: React.FC = () => {
             <Button
               size="sm"
               onClick={() => {
-                setSelectedSaleId(posSales[0]?.id ?? '');
-                setRetQty(1);
+                const firstSale = posSales[0];
+                setSelectedSaleId(firstSale?.id ?? '');
+                setDraftReturnLines(buildInitialReturnLines(firstSale));
                 setCreateOpen(true);
               }}
             >
@@ -406,7 +448,11 @@ export const ReturnsExchangesPage: React.FC = () => {
                       </td>
                       <td className="py-3 px-3 text-[13px] text-slate-800 max-w-[240px]" title={`${r.quantity}x ${r.productName} (${r.sku}) — ${r.reason}`}>
                         <div className="truncate">
-                          <span className="font-medium">{r.quantity}x {r.productName}</span>
+                          <span className="font-medium">
+                            {r.lines && r.lines.length > 1
+                              ? `${r.lines[0].quantity}x ${r.lines[0].productName} (+${r.lines.length - 1} more)`
+                              : `${r.quantity}x ${r.productName}`}
+                          </span>
                           <span className="font-mono text-xs text-slate-500 ml-1.5">({r.sku})</span>
                         </div>
                         {r.resolution === 'Exchange' && r.exchangeSku && (
@@ -577,8 +623,10 @@ export const ReturnsExchangesPage: React.FC = () => {
             <select
               value={selectedSale?.id ?? ''}
               onChange={(e) => {
-                setSelectedSaleId(e.target.value);
-                setSelectedLineId('');
+                const nextId = e.target.value;
+                const nextSale = posSales.find((s) => s.id === nextId);
+                setSelectedSaleId(nextId);
+                setDraftReturnLines(buildInitialReturnLines(nextSale));
               }}
               className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
             >
@@ -589,91 +637,198 @@ export const ReturnsExchangesPage: React.FC = () => {
               ))}
             </select>
           </div>
-          {selectedSale && selectedSale.lines.length > 0 && (
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                {resolution === 'Exchange' ? 'Item to Exchange' : 'Return Item'}
-              </label>
-              <select
-                value={saleLine?.id ?? ''}
-                onChange={(e) => {
-                  setSelectedLineId(e.target.value);
-                  setRetQty(1);
-                }}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-              >
-                {selectedSale.lines.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.sku} — {l.productName} (Qty: {l.quantity} • {fmt(l.unitPrice)})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          {saleLine && (
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-              <p className="font-bold text-slate-900">{saleLine.productName} ({saleLine.sku})</p>
-              <p className="text-slate-500">Purchased Qty: {saleLine.quantity} • Unit Price: {fmt(saleLine.unitPrice)}</p>
-            </div>
-          )}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                {resolution === 'Exchange' ? 'Exchange Quantity' : 'Return Quantity'}
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={saleLine?.quantity ?? 1}
-                value={retQty}
-                onChange={(e) => setRetQty(Number(e.target.value))}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 tabular-nums"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Resolution</label>
-              <select
-                value={resolution}
-                onChange={(e) => setResolution(e.target.value as ReturnResolution)}
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-              >
-                <option value="Store Credit">Store Credit</option>
-                <option value="Refund">Refund</option>
-                <option value="Exchange">Exchange</option>
-              </select>
-            </div>
+          {selectedSale && selectedSale.lines.length > 0 && (() => {
+            const usedLineIds = new Set(draftReturnLines.map((d) => d.storeSaleLineId));
+            const remainingLines = selectedSale.lines.filter((l) => !usedLineIds.has(l.id));
+            const totalDraftAmount = draftReturnLines.reduce((sum, row) => {
+              const billLine = selectedSale.lines.find((l) => l.id === row.storeSaleLineId);
+              if (!billLine) return sum;
+              return sum + row.quantity * billLine.unitPrice;
+            }, 0);
+
+            return (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-semibold text-slate-700">
+                    {resolution === 'Exchange' ? 'Items to Exchange' : 'Return Item'} ({draftReturnLines.length})
+                  </label>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={remainingLines.length === 0}
+                    onClick={() => {
+                      const nextLine = remainingLines[0];
+                      if (!nextLine) return;
+                      setDraftReturnLines((prev) => [
+                        ...prev,
+                        {
+                          rowId: `ret-row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          storeSaleLineId: nextLine.id,
+                          quantity: 1,
+                          exchangeVariantId: flatVariants[0]?.variant.id ?? '',
+                        },
+                      ]);
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Line
+                  </Button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {draftReturnLines.map((row, idx) => {
+                    const billLine = selectedSale.lines.find((l) => l.id === row.storeSaleLineId);
+                    const otherSelectedIds = new Set(
+                      draftReturnLines
+                        .filter((other) => other.rowId !== row.rowId)
+                        .map((other) => other.storeSaleLineId)
+                    );
+                    const rowAvailableOptions = selectedSale.lines.filter(
+                      (l) => l.id === row.storeSaleLineId || !otherSelectedIds.has(l.id)
+                    );
+
+                    return (
+                      <div
+                        key={row.rowId}
+                        className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
+                      >
+                        <div className="flex items-center gap-2">
+                          <select
+                            aria-label={`Return Item ${idx + 1}`}
+                            value={row.storeSaleLineId}
+                            onChange={(e) => {
+                              const nextLineId = e.target.value;
+                              setDraftReturnLines((prev) =>
+                                prev.map((item) =>
+                                  item.rowId === row.rowId
+                                    ? { ...item, storeSaleLineId: nextLineId, quantity: 1 }
+                                    : item
+                                )
+                              );
+                            }}
+                            className="flex-1 min-w-0 h-9 px-3 rounded-lg border border-slate-200 bg-white"
+                          >
+                            {rowAvailableOptions.map((l) => (
+                              <option key={l.id} value={l.id}>
+                                {l.sku} — {l.productName} (Qty: {l.quantity} • {fmt(l.unitPrice)})
+                              </option>
+                            ))}
+                          </select>
+                          {draftReturnLines.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`Remove line ${idx + 1}`}
+                              onClick={() =>
+                                setDraftReturnLines((prev) =>
+                                  prev.filter((item) => item.rowId !== row.rowId)
+                                )
+                              }
+                              className="p-2 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200 shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        {billLine && (
+                          <div className="flex items-center justify-between gap-3 flex-wrap text-xs">
+                            <span className="text-slate-600">
+                              Purchased: <strong>{billLine.quantity}</strong> • Unit:{' '}
+                              <strong>{fmt(billLine.unitPrice)}</strong>
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-slate-700">
+                                {resolution === 'Exchange' ? 'Exchange Qty:' : 'Return Qty:'}
+                              </span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={billLine.quantity}
+                                value={row.quantity}
+                                onChange={(e) => {
+                                  const raw = Math.max(
+                                    1,
+                                    Math.min(billLine.quantity, Math.floor(Number(e.target.value) || 1))
+                                  );
+                                  setDraftReturnLines((prev) =>
+                                    prev.map((item) =>
+                                      item.rowId === row.rowId ? { ...item, quantity: raw } : item
+                                    )
+                                  );
+                                }}
+                                className="w-20 h-8 px-2.5 rounded-lg border border-slate-200 bg-white tabular-nums"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {resolution === 'Exchange' && (
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1">
+                              Replacement SKU
+                            </label>
+                            <select
+                              value={row.exchangeVariantId}
+                              onChange={(e) => {
+                                const exId = e.target.value;
+                                setDraftReturnLines((prev) =>
+                                  prev.map((item) =>
+                                    item.rowId === row.rowId
+                                      ? { ...item, exchangeVariantId: exId }
+                                      : item
+                                  )
+                                );
+                              }}
+                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs"
+                            >
+                              {flatVariants.map(({ product, variant }) => (
+                                <option key={variant.id} value={variant.id}>
+                                  {variant.sku} — {product.name} ({fmt(variant.sellingPrice)})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-100/80 text-xs">
+                  <span className="text-slate-600 font-medium">Estimated Return Value</span>
+                  <span className="font-bold text-slate-900 tabular-nums">{fmt(totalDraftAmount)}</span>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Resolution</label>
+            <select
+              value={resolution}
+              onChange={(e) => setResolution(e.target.value as ReturnResolution)}
+              className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+            >
+              <option value="Store Credit">Store Credit</option>
+              <option value="Refund">Refund</option>
+              <option value="Exchange">Exchange</option>
+            </select>
           </div>
 
           {resolution === 'Exchange' && (
-            <div className="space-y-3">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">New Replacement Item (SKU)</label>
-                <select
-                  value={exchangeVarId}
-                  onChange={(e) => setExchangeVarId(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                >
-                  {flatVariants.map(({ product, variant }) => (
-                    <option key={variant.id} value={variant.id}>
-                      {variant.sku} — {product.name} ({fmt(variant.sellingPrice)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Exchange Reason *</label>
-                <select
-                  value={exchangeReason}
-                  onChange={(e) => setExchangeReason(e.target.value)}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
-                >
-                  {EXCHANGE_REASONS.map((er) => (
-                    <option key={er} value={er}>
-                      {er}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Exchange Reason *</label>
+              <select
+                value={exchangeReason}
+                onChange={(e) => setExchangeReason(e.target.value)}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white"
+              >
+                {EXCHANGE_REASONS.map((er) => (
+                  <option key={er} value={er}>
+                    {er}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 
@@ -828,18 +983,51 @@ export const ReturnsExchangesPage: React.FC = () => {
 
             <div className="p-3.5 rounded-xl border border-slate-200 space-y-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                {viewingReturn.resolution === 'Exchange' ? 'Original Item' : 'Returned Item'}
+                {viewingReturn.resolution === 'Exchange' ? 'Original Items' : 'Returned Items'}
               </p>
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="font-semibold text-slate-900">{viewingReturn.productName}</p>
-                  <p className="text-xs font-mono text-slate-500">SKU: {viewingReturn.sku}</p>
+              {viewingReturn.lines && viewingReturn.lines.length > 0 ? (
+                <div className="space-y-2">
+                  {viewingReturn.lines.map((ln) => (
+                    <div key={ln.id} className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 last:border-b-0 last:pb-0">
+                      <div>
+                        <p className="font-semibold text-slate-900">{ln.productName}</p>
+                        <p className="text-xs font-mono text-slate-500">
+                          SKU: {ln.sku} • {fmt(ln.unitPrice)}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <span className="font-mono font-semibold text-slate-800 block">
+                          Qty: {ln.quantity}
+                        </span>
+                        <span className="text-xs text-slate-500 tabular-nums">
+                          {fmt(ln.refundAmount)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <span className="font-mono font-semibold text-slate-800">
-                  Qty: {viewingReturn.quantity}
-                </span>
-              </div>
-              {viewingReturn.exchangeProductName && (
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-slate-900">{viewingReturn.productName}</p>
+                    <p className="text-xs font-mono text-slate-500">SKU: {viewingReturn.sku}</p>
+                  </div>
+                  <span className="font-mono font-semibold text-slate-800">
+                    Qty: {viewingReturn.quantity}
+                  </span>
+                </div>
+              )}
+              {viewingReturn.exchanges && viewingReturn.exchanges.length > 0 ? (
+                <div className="pt-2 border-t border-slate-100 space-y-1">
+                  <p className="text-xs text-slate-500">Replacement / Exchange Items</p>
+                  {viewingReturn.exchanges.map((ex) => (
+                    <p key={ex.id} className="font-medium text-slate-900">
+                      {ex.quantity}x {ex.productName}{' '}
+                      <span className="font-mono text-xs text-slate-500">({ex.sku})</span>
+                    </p>
+                  ))}
+                </div>
+              ) : viewingReturn.exchangeProductName ? (
                 <div className="pt-2 border-t border-slate-100">
                   <p className="text-xs text-slate-500">Replacement / Exchange Item</p>
                   <p className="font-medium text-slate-900 mt-0.5">
@@ -851,7 +1039,7 @@ export const ReturnsExchangesPage: React.FC = () => {
                     )}
                   </p>
                 </div>
-              )}
+              ) : null}
               {viewingReturn.exchangeReason && (
                 <div className="pt-2 border-t border-slate-100">
                   <p className="text-xs text-slate-500">Exchange Reason</p>

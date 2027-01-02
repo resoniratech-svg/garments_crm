@@ -156,6 +156,24 @@ export interface BackendReturnPayload {
   quantity: number;
   unitPrice: number;
   refundAmount: number;
+  lines?: Array<{
+    id: string;
+    storeSaleLineId?: string | null;
+    variantId: string;
+    sku: string;
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+    refundAmount: number;
+  }>;
+  exchanges?: Array<{
+    id: string;
+    variantId: string;
+    sku: string;
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
   returnReason: string;
   resolution: 'REFUND' | 'STORE_CREDIT' | 'EXCHANGE';
   exchangeVariantId?: string | null;
@@ -235,6 +253,24 @@ export function backendReturnToFrontend(r: BackendReturnPayload): ReturnExchange
     quantity: Number(r.quantity),
     unitPrice: Number(r.unitPrice),
     refundAmount: Number(r.refundAmount),
+    lines: (r.lines ?? []).map((l) => ({
+      id: l.id,
+      storeSaleLineId: l.storeSaleLineId,
+      variantId: l.variantId,
+      sku: l.sku,
+      productName: l.productName,
+      quantity: Number(l.quantity),
+      unitPrice: Number(l.unitPrice),
+      refundAmount: Number(l.refundAmount),
+    })),
+    exchanges: (r.exchanges ?? []).map((ex) => ({
+      id: ex.id,
+      variantId: ex.variantId,
+      sku: ex.sku,
+      productName: ex.productName,
+      quantity: Number(ex.quantity),
+      unitPrice: Number(ex.unitPrice),
+    })),
     reason: r.returnReason,
     resolution: backendReturnResolutionToFrontend(r.resolution),
     exchangeVariantId: r.exchangeVariantId ?? undefined,

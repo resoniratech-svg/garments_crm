@@ -1504,6 +1504,24 @@ export interface ReturnExchangeRecord {
   quantity: number;
   unitPrice: number;
   refundAmount: number;
+  lines?: Array<{
+    id: string;
+    storeSaleLineId?: string | null;
+    variantId: string;
+    sku: string;
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+    refundAmount: number;
+  }>;
+  exchanges?: Array<{
+    id: string;
+    variantId: string;
+    sku: string;
+    productName: string;
+    quantity: number;
+    unitPrice: number;
+  }>;
   reason: string;
   resolution: ReturnResolution;
   exchangeVariantId?: string;
