@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Clock,
   CreditCard,
   Lock,
   Minus,
   Package,
+  PauseCircle,
+  PlayCircle,
   Plus,
   Printer,
   ScanLine,
@@ -73,6 +76,10 @@ export const PosBillingPage: React.FC = () => {
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [balances, setBalances] = useState<StockBalanceRecord[]>([]);
   const [storeCredits, setStoreCredits] = useState<Record<string, number>>({});
+  const [heldBills, setHeldBills] = useState<BackendStoreSalePayload[]>([]);
+  const [holdsOpen, setHoldsOpen] = useState(false);
+  const [activeHoldId, setActiveHoldId] = useState<string | null>(null);
+  const [holdingSaving, setHoldingSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   const [storeId, setStoreId] = useState(() => activeStoreId || '');
@@ -108,13 +115,14 @@ export const PosBillingPage: React.FC = () => {
   const loadData = useCallback(async () => {
     if (!canViewPos) return;
     try {
-      const [sRes, pRes, catRes, cRes, bRes, wRes] = await Promise.allSettled([
+      const [sRes, pRes, catRes, cRes, bRes, wRes, hRes] = await Promise.allSettled([
         apiRequest<BackendStorePayload[] | { items?: BackendStorePayload[] }>('/stores'),
         apiRequest<{ items: BackendProductPayload[] }>('/catalog/products?pageSize=100'),
         apiRequest<BackendCategoryPayload[] | { items?: BackendCategoryPayload[] }>('/catalog/categories?status=ALL'),
         apiRequest<{ items: BackendCustomerPayload[] }>('/customers?pageSize=100'),
         apiRequest<{ items: BackendStockBalancePayload[] }>('/inventory/balances?pageSize=500'),
         apiRequest<{ balances: Record<string, number> }>('/pos/store-credits'),
+        apiRequest<{ items: BackendStoreSalePayload[] }>('/pos/holds'),
       ]);
       if (sRes.status === 'fulfilled') {
         const sItems = Array.isArray(sRes.value) ? sRes.value : sRes.value.items ?? [];
@@ -137,6 +145,9 @@ export const PosBillingPage: React.FC = () => {
       }
       if (wRes.status === 'fulfilled') {
         setStoreCredits(wRes.value.balances ?? {});
+      }
+      if (hRes.status === 'fulfilled') {
+        setHeldBills(hRes.value.items ?? []);
       }
     } catch (err) {
       addToast({
@@ -303,6 +314,163 @@ export const PosBillingPage: React.FC = () => {
     setWalkInPhone(next);
   };
 
+  const storeHeldBills = useMemo(
+    () =>
+      heldBills.filter((h) => !effectiveStoreId || h.storeId === effectiveStoreId),
+    [heldBills, effectiveStoreId]
+  );
+
+  const resetActiveCart = () => {
+    setCart([]);
+    setCustomerId('');
+    setWalkInPhone('');
+    setCashTendered('');
+    setSplitPaymentMode(false);
+    setSplitAmount1('');
+    setSplitAmount2('');
+    setOrderDiscountPct(0);
+    setApplyStoreCredit(false);
+    setActiveHoldId(null);
+  };
+
+  const saveCurrentCartAsHold = async (): Promise<boolean> => {
+    if (!effectiveStoreId || cart.length === 0) return false;
+    if (walkInPhoneInvalid) {
+      addToast({
+        title: 'Invalid walk-in mobile',
+        description: 'Mobile number must start with +91 followed by 10 digits.',
+        tone: 'error',
+      });
+      return false;
+    }
+    const rawWalkIn = !customerId && walkInPhone.trim() ? to10DigitPhone(walkInPhone) : undefined;
+    setHoldingSaving(true);
+    try {
+      const saved = await apiRequest<BackendStoreSalePayload>('/pos/holds', {
+        method: 'POST',
+        body: {
+          storeId: effectiveStoreId,
+          holdId: activeHoldId ?? undefined,
+          customerId: customerId || undefined,
+          walkInCustomerPhone: rawWalkIn,
+          orderDiscountPct: Math.min(maxPermittedDiscount, orderDiscountPct),
+          lines: cart.map((l) => ({
+            productId: l.productId,
+            productVariantId: l.variantId,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            discountPct: l.discountPct || 0,
+            taxPct: l.taxPct || 0,
+          })),
+        },
+      });
+      setHeldBills((prev) => [saved, ...prev.filter((h) => h.id !== saved.id)]);
+      resetActiveCart();
+      addToast({
+        title: `Bill ${saved.saleNumber} placed on hold`,
+        description: 'Counter cleared for the next customer.',
+        tone: 'info',
+      });
+      return true;
+    } catch (err) {
+      addToast({
+        title: 'Could not hold bill',
+        description: err instanceof Error ? err.message : 'Unable to save held bill.',
+        tone: 'error',
+      });
+      return false;
+    } finally {
+      setHoldingSaving(false);
+    }
+  };
+
+  const handleResumeHold = async (hold: BackendStoreSalePayload) => {
+    if (cart.length > 0) {
+      const saved = await saveCurrentCartAsHold();
+      if (!saved) return;
+    }
+
+    const mappedCart: CommercialLineItem[] = [];
+    const stockWarnings: string[] = [];
+
+    for (const line of hold.lines ?? []) {
+      const bal = balances.find(
+        (b) => b.variantId === line.productVariantId && b.warehouseId === hold.storeId
+      );
+      const avail = bal ? computeAvailableStock(bal) : 0;
+      const desiredQty = Math.max(1, Number(line.quantity));
+      if (avail <= 0) {
+        stockWarnings.push(`${line.sku} is currently out of stock`);
+        continue;
+      }
+      const qty = Math.min(desiredQty, avail);
+      if (qty < desiredQty) {
+        stockWarnings.push(`${line.sku} reduced to ${qty} (available stock)`);
+      }
+      mappedCart.push({
+        id: `pos-ln-${Date.now()}-${line.productVariantId}`,
+        productId: line.productId,
+        productName: line.productName,
+        variantId: line.productVariantId,
+        sku: line.sku,
+        unit: line.unit || 'Pcs',
+        quantity: qty,
+        unitPrice: Number(line.unitPrice),
+        discountPct: Number(line.discountPct || 0),
+        taxPct: Number(line.taxPct || 0),
+      });
+    }
+
+    if (hold.storeId && hold.storeId !== effectiveStoreId) {
+      setStoreId(hold.storeId);
+      if (isSalesExecutiveRole(user.roleCategory)) {
+        setActiveStore(hold.storeId);
+      }
+    }
+    setCustomerId(hold.customerId ?? '');
+    setWalkInPhone(
+      !hold.customerId && hold.customerPhone ? `+91${to10DigitPhone(hold.customerPhone)}` : ''
+    );
+    setOrderDiscountPct(
+      Math.min(maxPermittedDiscount, Number(hold.orderDiscountPct ?? 0))
+    );
+    setApplyStoreCredit(false);
+    setCart(mappedCart);
+    setActiveHoldId(hold.id);
+    setHoldsOpen(false);
+
+    if (stockWarnings.length > 0) {
+      addToast({
+        title: `Resumed ${hold.saleNumber} with stock adjustments`,
+        description: stockWarnings.join('; '),
+        tone: 'warning',
+      });
+    } else {
+      addToast({
+        title: `Resumed ${hold.saleNumber}`,
+        description: `${hold.customerName} loaded back into active cart.`,
+        tone: 'success',
+      });
+    }
+  };
+
+  const handleDiscardHold = async (holdId: string) => {
+    try {
+      await apiRequest(`/pos/holds/${holdId}`, { method: 'DELETE' });
+      setHeldBills((prev) => prev.filter((h) => h.id !== holdId));
+      if (activeHoldId === holdId) {
+        setActiveHoldId(null);
+      }
+      addToast({ title: 'Held bill discarded', tone: 'info' });
+    } catch (err) {
+      addToast({
+        title: 'Failed to discard held bill',
+        description: err instanceof Error ? err.message : 'Unexpected server error',
+        tone: 'error',
+      });
+    }
+  };
+
   const handleCheckout = async () => {
     const resolvedStoreId = storeId || stores[0]?.id || '';
     if (!resolvedStoreId) {
@@ -324,6 +492,7 @@ export const PosBillingPage: React.FC = () => {
         method: 'POST',
         body: {
           storeId: effectiveStoreId,
+          holdId: activeHoldId ?? undefined,
           customerId: customerId || undefined,
           walkInCustomerPhone: rawWalkIn,
           orderDiscountPct: Math.min(maxPermittedDiscount, orderDiscountPct),
@@ -344,14 +513,10 @@ export const PosBillingPage: React.FC = () => {
       const mapped = backendStoreSaleToFrontend(created);
       addToast({ title: `Bill ${mapped.billNumber} completed`, tone: 'success' });
       setReceiptSale(mapped);
-      setCart([]);
-      setWalkInPhone('');
-      setCashTendered('');
-      setSplitPaymentMode(false);
-      setSplitAmount1('');
-      setSplitAmount2('');
-      setOrderDiscountPct(0);
-      setApplyStoreCredit(false);
+      if (activeHoldId) {
+        setHeldBills((prev) => prev.filter((h) => h.id !== activeHoldId));
+      }
+      resetActiveCart();
       await loadData();
     } catch (err) {
       addToast({
@@ -376,13 +541,28 @@ export const PosBillingPage: React.FC = () => {
         badge={<StatusPill tone="accent">{permittedStores.find((s) => s.id === effectiveStoreId)?.name ?? 'No Store Selected'}</StatusPill>}
         onNavigate={(to) => navigate(to)}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setHoldsOpen(true)}
+              className="relative"
+            >
+              <Clock className="w-3.5 h-3.5 text-amber-600" />
+              <span>Held Bills</span>
+              {storeHeldBills.length > 0 && (
+                <span className="ml-1 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                  {storeHeldBills.length}
+                </span>
+              )}
+            </Button>
             <select
               value={effectiveStoreId}
               onChange={(e) => {
                 const nextId = e.target.value;
                 setStoreId(nextId);
-                setCart([]);
+                resetActiveCart();
                 if (isSalesExecutiveRole(user.roleCategory)) {
                   setActiveStore(nextId);
                 }
@@ -553,19 +733,37 @@ export const PosBillingPage: React.FC = () => {
 
         {/* Right: Active Cart & Checkout */}
         <Card className="lg:col-span-5 sticky top-20">
-          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ShoppingBag className="w-4 h-4 text-accent" />
-              <h3 className="text-sm font-bold text-slate-900">Active Cart ({cart.length})</h3>
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <ShoppingBag className="w-4 h-4 text-accent shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900 truncate">
+                Active Cart ({cart.length})
+              </h3>
+              {activeHoldId && (
+                <StatusPill tone="warning" hideIcon>
+                  Resumed Hold
+                </StatusPill>
+              )}
             </div>
             {cart.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setCart([])}
-                className="text-xs text-rose-600 hover:underline font-medium"
-              >
-                Clear
-              </button>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={holdingSaving || submitting}
+                  onClick={() => void saveCurrentCartAsHold()}
+                  className="inline-flex items-center gap-1 text-xs text-amber-700 hover:underline font-semibold disabled:opacity-50"
+                >
+                  <PauseCircle className="w-3.5 h-3.5" />
+                  Hold Bill
+                </button>
+                <button
+                  type="button"
+                  onClick={resetActiveCart}
+                  className="text-xs text-rose-600 hover:underline font-medium"
+                >
+                  Clear
+                </button>
+              </div>
             )}
           </div>
 
@@ -842,18 +1040,124 @@ export const PosBillingPage: React.FC = () => {
               )}
             </div>
 
-            <Button
-              size="lg"
-              className="w-full h-11 text-sm"
-              disabled={cart.length === 0 || submitting}
-              onClick={() => void handleCheckout()}
-            >
-              <CreditCard className="w-4 h-4" />
-              {submitting ? 'Processing...' : `Complete Sale & Issue Receipt (${fmt(netDue)})`}
-            </Button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="h-11 text-sm border-amber-300 text-amber-800 hover:bg-amber-50"
+                disabled={cart.length === 0 || holdingSaving || submitting}
+                onClick={() => void saveCurrentCartAsHold()}
+              >
+                <PauseCircle className="w-4 h-4" />
+                {holdingSaving ? 'Holding...' : 'Hold Bill'}
+              </Button>
+              <Button
+                size="lg"
+                className="sm:col-span-2 h-11 text-sm"
+                disabled={cart.length === 0 || submitting || holdingSaving}
+                onClick={() => void handleCheckout()}
+              >
+                <CreditCard className="w-4 h-4" />
+                {submitting ? 'Processing...' : `Complete Sale & Issue Receipt (${fmt(netDue)})`}
+              </Button>
+            </div>
           </CardContent>
         </Card>
       </div>
+
+      {/* Held Bills Drawer */}
+      <Drawer
+        open={holdsOpen}
+        onClose={() => setHoldsOpen(false)}
+        title={`Held Bills (${storeHeldBills.length})`}
+        subtitle={
+          permittedStores.find((s) => s.id === effectiveStoreId)?.name ??
+          'Paused customer carts waiting to resume'
+        }
+      >
+        {storeHeldBills.length === 0 ? (
+          <EmptyState
+            icon={<PauseCircle className="w-6 h-6" />}
+            title="No bills on hold"
+            description="Click Hold Bill on an active cart to pause a customer's checkout and serve the next customer."
+          />
+        ) : (
+          <div className="space-y-3 text-sm">
+            {storeHeldBills.map((hold) => {
+              const itemsCount = (hold.lines ?? []).reduce((s, l) => s + Number(l.quantity), 0);
+              const heldAt = new Date(hold.saleDate).toLocaleString('en-US', {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              });
+              return (
+                <div
+                  key={hold.id}
+                  className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-slate-900">
+                          {hold.saleNumber}
+                        </span>
+                        <StatusPill tone="warning" hideIcon>
+                          On Hold
+                        </StatusPill>
+                      </div>
+                      <p className="font-semibold text-slate-800 mt-1">
+                        {hold.customerName}
+                        {hold.customerPhone ? ` (${hold.customerPhone})` : ''}
+                      </p>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {itemsCount} item(s) • Held {heldAt} by {hold.employeeName}
+                      </p>
+                    </div>
+                    <span className="font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                      {fmt(Number(hold.totalAmount))}
+                    </span>
+                  </div>
+
+                  <div className="text-xs text-slate-600 bg-slate-50 rounded-lg p-2 space-y-1">
+                    {(hold.lines ?? []).map((ln) => (
+                      <div key={ln.id} className="flex justify-between gap-2">
+                        <span className="truncate">
+                          {ln.quantity}x {ln.productName} ({ln.sku})
+                        </span>
+                        <span className="tabular-nums shrink-0">
+                          {fmt(Number(ln.quantity) * Number(ln.unitPrice))}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="text-rose-600 hover:bg-rose-50 hover:border-rose-200"
+                      onClick={() => void handleDiscardHold(hold.id)}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Discard
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={holdingSaving}
+                      onClick={() => void handleResumeHold(hold)}
+                    >
+                      <PlayCircle className="w-3.5 h-3.5" /> Resume Bill
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Drawer>
 
       {/* Store Receipt Drawer */}
       <Drawer

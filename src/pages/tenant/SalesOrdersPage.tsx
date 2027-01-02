@@ -648,9 +648,10 @@ export const SalesOrdersPage: React.FC = () => {
                               onClick={() => openReorderFromOrder(o)}
                               title="Repeat / Reorder"
                               aria-label={`Reorder ${o.orderNumber}`}
-                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-indigo-600 hover:bg-indigo-50 hover:border-indigo-200 transition-colors"
+                              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-800 hover:bg-indigo-50 hover:border-indigo-200 transition-colors"
                             >
-                              <RefreshCw className="w-4 h-4" />
+                              <RefreshCw className="w-3.5 h-3.5 text-indigo-600" />
+                              <span>Reorder</span>
                             </button>
                           )}
                         {(can('sales_orders', 'edit') || canCreate) &&

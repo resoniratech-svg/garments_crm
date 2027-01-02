@@ -1477,7 +1477,7 @@ export interface PosSaleRecord {
   paymentBreakdown?: PosPaymentAllocation[];
   timestamp: string;
   date: string;
-  status: 'Completed' | 'Partially Returned' | 'Returned';
+  status: 'Completed' | 'Partially Returned' | 'Returned' | 'Draft';
 }
 
 export type ReturnResolution = 'Refund' | 'Store Credit' | 'Exchange';

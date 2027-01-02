@@ -32,6 +32,7 @@ export interface BackendStoreSalePayload {
   saleDate: string;
   date?: string;
   subtotal: number;
+  orderDiscountPct?: number;
   discountAmount: number;
   taxAmount: number;
   storeCreditApplied: number;
@@ -107,7 +108,9 @@ export function backendStoreSaleToFrontend(s: BackendStoreSalePayload): PosSaleR
       ? 'Returned'
       : s.status === 'PARTIALLY_RETURNED'
         ? 'Partially Returned'
-        : 'Completed';
+        : s.status === 'DRAFT'
+          ? 'Draft'
+          : 'Completed';
 
   const dateIso = s.date || toIsoDate(s.saleDate);
   const dt = new Date(s.saleDate);
