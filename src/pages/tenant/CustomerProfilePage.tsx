@@ -861,7 +861,14 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
       {activeTab === 'timeline' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <select
+              aria-label="Filter timeline by activity type"
+              value={timelineTypeFilter}
+              onChange={(e) =>
+                setTimelineTypeFilter(e.target.value as 'all' | CrmActivityType)
+              }
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
               {(
                 [
                   { key: 'all', label: 'All Activity' },
@@ -877,22 +884,12 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
                     ? authorizedActivities.length
                     : authorizedActivities.filter((a) => a.type === chip.key).length;
                 return (
-                  <button
-                    key={chip.key}
-                    type="button"
-                    onClick={() => setTimelineTypeFilter(chip.key)}
-                    className={cn(
-                      'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
-                      timelineTypeFilter === chip.key
-                        ? 'bg-accent text-white border-accent'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    )}
-                  >
+                  <option key={chip.key} value={chip.key}>
                     {chip.label} ({count})
-                  </button>
+                  </option>
                 );
               })}
-            </div>
+            </select>
             <p className="text-[13px] text-slate-600">
               Powered by shared tenant <span className="font-mono">activities</span> store
             </p>
@@ -1241,23 +1238,22 @@ export const CustomerProfilePage: React.FC<CustomerProfilePageProps> = ({
           </div>
 
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <select
+              aria-label="Filter follow-ups by status"
+              value={followUpStatusFilter}
+              onChange={(e) =>
+                setFollowUpStatusFilter(
+                  e.target.value as 'all' | 'Pending' | 'Overdue' | 'Completed'
+                )
+              }
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
               {(['all', 'Pending', 'Overdue', 'Completed'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setFollowUpStatusFilter(st)}
-                  className={cn(
-                    'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
-                    followUpStatusFilter === st
-                      ? 'bg-accent text-white border-accent'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  )}
-                >
+                <option key={st} value={st}>
                   {st === 'all' ? 'All Follow-ups' : st}
-                </button>
+                </option>
               ))}
-            </div>
+            </select>
             {canCreateFollowUp && (
               <Button size="sm" onClick={() => openScheduleForm('Follow-up')}>
                 <Plus className="w-3.5 h-3.5" />

@@ -613,35 +613,25 @@ export const PosBillingPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setCatFilter('all')}
-                  className={cn(
-                    'px-3 py-1 rounded-lg text-xs font-medium border',
-                    catFilter === 'all' ? 'bg-accent text-white border-accent' : 'bg-white border-slate-200 text-slate-600'
-                  )}
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <select
+                  aria-label="Filter items by category"
+                  value={catFilter}
+                  onChange={(e) => setCatFilter(e.target.value)}
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
                 >
-                  All Items
-                </button>
-                {categories.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setCatFilter(c.id)}
-                    className={cn(
-                      'px-3 py-1 rounded-lg text-xs font-medium border',
-                      catFilter === c.id ? 'bg-accent text-white border-accent' : 'bg-white border-slate-200 text-slate-600'
-                    )}
-                  >
-                    {c.name}
-                  </button>
-                ))}
+                  <option value="all">All Categories</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
                 {filteredCatalog[0] && (
                   <button
                     type="button"
                     onClick={() => handleScan(filteredCatalog[0].variant.qrCodeValue)}
-                    className="ml-auto px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700"
+                    className="ml-auto px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700"
                   >
                     Quick Scan: {filteredCatalog[0].variant.sku}
                   </button>

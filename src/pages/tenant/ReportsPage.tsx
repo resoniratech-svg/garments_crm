@@ -592,65 +592,64 @@ export const ReportsPage: React.FC = () => {
         <div className="space-y-4">
           {/* Target Report Filters */}
           <Card>
-            <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {(['all', 'employee', 'direct_reports', 'store'] as const)
-                  .filter((sc) => {
-                    if (sc === 'all' || sc === 'employee') return true;
-                    if (user.roleCategory === 'company_super_admin' || targetScope === 'company' || targetScope === 'branch') return true;
-                    if (sc === 'direct_reports') return targetScope === 'direct_reports';
-                    if (sc === 'store') return targetScope === 'store';
-                    return false;
-                  })
-                  .map((sc) => (
-                    <button
-                      key={sc}
-                      type="button"
-                      onClick={() => setTargetScopeFilter(sc)}
-                      className={cn(
-                        'px-3 py-1.5 rounded-lg text-xs font-medium border',
-                        targetScopeFilter === sc
-                          ? 'bg-accent text-white border-accent'
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                      )}
-                    >
-                      {sc === 'all'
-                        ? user.roleCategory === 'company_super_admin' || targetScope === 'company'
-                          ? 'Company'
-                          : 'All Permitted'
-                        : sc === 'direct_reports'
-                        ? 'Direct Reports'
-                        : sc === 'store'
-                        ? 'Store'
-                        : 'Employee'}
-                    </button>
-                  ))}
-              </div>
-
+            <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex items-center gap-1">
-                  {(['Monthly', 'Daily'] as const).map((pt) => (
-                    <button
-                      key={pt}
-                      type="button"
-                      onClick={() => setTargetPeriodFilter(pt)}
-                      className={cn(
-                        'px-3 py-1.5 rounded-lg text-xs font-medium border',
-                        targetPeriodFilter === pt
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                      )}
-                    >
-                      {pt}
-                    </button>
-                  ))}
-                </div>
+                <select
+                  aria-label="Target Report Scope"
+                  value={targetScopeFilter}
+                  onChange={(e) =>
+                    setTargetScopeFilter(
+                      e.target.value as 'all' | 'employee' | 'direct_reports' | 'store'
+                    )
+                  }
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+                >
+                  {(['all', 'employee', 'direct_reports', 'store'] as const)
+                    .filter((sc) => {
+                      if (sc === 'all' || sc === 'employee') return true;
+                      if (
+                        user.roleCategory === 'company_super_admin' ||
+                        targetScope === 'company' ||
+                        targetScope === 'branch'
+                      ) {
+                        return true;
+                      }
+                      if (sc === 'direct_reports') return targetScope === 'direct_reports';
+                      if (sc === 'store') return targetScope === 'store';
+                      return false;
+                    })
+                    .map((sc) => (
+                      <option key={sc} value={sc}>
+                        {sc === 'all'
+                          ? user.roleCategory === 'company_super_admin' || targetScope === 'company'
+                            ? 'Company'
+                            : 'All Permitted'
+                          : sc === 'direct_reports'
+                          ? 'Direct Reports'
+                          : sc === 'store'
+                          ? 'Store'
+                          : 'Employee'}
+                      </option>
+                    ))}
+                </select>
+
+                <select
+                  aria-label="Target Report Period"
+                  value={targetPeriodFilter}
+                  onChange={(e) =>
+                    setTargetPeriodFilter(e.target.value as 'Monthly' | 'Daily')
+                  }
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+                >
+                  <option value="Monthly">Monthly</option>
+                  <option value="Daily">Daily</option>
+                </select>
 
                 <select
                   aria-label="Target Report Achievement Basis"
                   value={targetBasisFilter}
                   onChange={(e) => setTargetBasisFilter(e.target.value as TargetBasis)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
                 >
                   <option value="confirmed_orders">Confirmed Order Value</option>
                   <option value="invoiced_value">Invoiced Value</option>

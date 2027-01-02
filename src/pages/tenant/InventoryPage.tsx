@@ -787,82 +787,59 @@ export const InventoryPage: React.FC = () => {
         )}
       </div>
 
-      {/* Filter Tabs & Stock Operations */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('all')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-semibold border',
-              tab === 'all'
-                ? 'bg-accent text-white border-accent'
-                : 'bg-white text-slate-600 border-slate-200'
-            )}
-          >
-            All Stock Balances ({scopedBalances.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('low_stock')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-semibold border',
-              tab === 'low_stock'
-                ? 'bg-rose-600 text-white border-rose-600'
-                : 'bg-white text-slate-600 border-slate-200'
-            )}
-          >
-            Low-Stock Alerts ({lowStockRows.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('reorders')}
-            className={cn(
-              'px-3 py-1.5 rounded-lg text-xs font-semibold border inline-flex items-center gap-1.5',
-              tab === 'reorders'
-                ? 'bg-accent text-white border-accent'
-                : 'bg-white text-slate-600 border-slate-200'
-            )}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Replenishment / Reorders ({pendingReorders.length} pending)
-          </button>
-        </div>
-      </div>
-
       {/* Filter Bar */}
-      {tab !== 'reorders' && (
       <Card>
         <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search SKU, product, model code, colour, size, or location..."
-              className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm text-slate-900 bg-white"
-            />
-          </div>
-          <select
-            aria-label="Filter by Warehouse or Store"
-            value={whFilter}
-            onChange={(e) => setWhFilter(e.target.value)}
-            className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
-          >
-            <option value="all">All Locations</option>
-            {[
-              ...filterWarehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
-              ...filterStores.map((s) => ({ id: s.id, name: s.name, kind: 'Store' as const })),
-            ].map((loc) => (
-              <option key={loc.id} value={loc.id}>
-                {loc.name} - {loc.kind}
+          {tab !== 'reorders' ? (
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search SKU, product, model code, colour, size, or location..."
+                className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm text-slate-900 bg-white"
+              />
+            </div>
+          ) : (
+            <div className="text-sm font-medium text-slate-700">
+              Viewing Replenishment / Reorder Requests ({pendingReorders.length} pending)
+            </div>
+          )}
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              aria-label="Filter inventory view"
+              value={tab}
+              onChange={(e) => setTab(e.target.value as 'all' | 'low_stock' | 'reorders')}
+              className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+            >
+              <option value="all">All Stock Balances ({scopedBalances.length})</option>
+              <option value="low_stock">Low-Stock Alerts ({lowStockRows.length})</option>
+              <option value="reorders">
+                Replenishment / Reorders ({pendingReorders.length} pending)
               </option>
-            ))}
-          </select>
+            </select>
+            {tab !== 'reorders' && (
+              <select
+                aria-label="Filter by Warehouse or Store"
+                value={whFilter}
+                onChange={(e) => setWhFilter(e.target.value)}
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-sm text-slate-800"
+              >
+                <option value="all">All Locations</option>
+                {[
+                  ...filterWarehouses.map((w) => ({ id: w.id, name: w.name, kind: 'Warehouse' as const })),
+                  ...filterStores.map((s) => ({ id: s.id, name: s.name, kind: 'Store' as const })),
+                ].map((loc) => (
+                  <option key={loc.id} value={loc.id}>
+                    {loc.name} - {loc.kind}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </CardContent>
       </Card>
-      )}
 
       {/* Replenishment / Reorders Tables */}
       {tab === 'reorders' ? (

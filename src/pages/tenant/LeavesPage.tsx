@@ -367,45 +367,6 @@ export const LeavesPage: React.FC = () => {
                 : 'Review team leave requests and reschedule conflicting tasks before approving.'}
             </CardDescription>
           </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setScopeTab('mine')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                scopeTab === 'mine'
-                  ? 'bg-accent text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              My Leaves
-            </button>
-            {canApprove && leaveScope !== 'own' && (
-              <button
-                type="button"
-                onClick={() => setScopeTab('approvals')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  scopeTab === 'approvals'
-                    ? 'bg-accent text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                Team Approvals ({pendingApprovalsCount})
-              </button>
-            )}
-            {leaveScope !== 'own' && (
-              <button
-                type="button"
-                onClick={() => setScopeTab('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  scopeTab === 'all'
-                    ? 'bg-accent text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                All Requests
-              </button>
-            )}
-          </div>
         </CardHeader>
         <CardContent className="space-y-4">
           {/* Filters */}
@@ -420,6 +381,20 @@ export const LeavesPage: React.FC = () => {
                 className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs"
               />
             </div>
+            {leaveScope !== 'own' && (
+              <select
+                aria-label="Filter leave requests by scope"
+                value={scopeTab}
+                onChange={(e) => setScopeTab(e.target.value as 'mine' | 'approvals' | 'all')}
+                className="h-9 px-3 rounded-lg border border-slate-200 text-xs bg-white"
+              >
+                <option value="mine">My Leaves</option>
+                {canApprove && (
+                  <option value="approvals">Team Approvals ({pendingApprovalsCount})</option>
+                )}
+                <option value="all">All Requests</option>
+              </select>
+            )}
             <select
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}

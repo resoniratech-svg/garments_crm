@@ -751,60 +751,23 @@ export const CalendarPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="pt-3 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            {/* Scope Toggle: My schedule only for Sales Executives; all 3 for remaining logins */}
+          <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            {/* Filters: Scope, Event Type, Status, Priority */}
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Scope:
-              </span>
-              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setScopeFilter('my')}
-                  className={cn(
-                    'px-2.5 py-1 rounded-md text-xs font-medium',
-                    effectiveScope === 'my'
-                      ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  )}
-                >
-                  My schedule
-                </button>
+              <select
+                value={effectiveScope}
+                onChange={(e) => setScopeFilter(e.target.value as ScheduleScopeFilter)}
+                aria-label="Filter schedule by scope"
+                className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-[13.5px] text-slate-800"
+              >
+                <option value="my">My Schedule</option>
                 {!isExecOnlyRole && (
                   <>
-                    <button
-                      type="button"
-                      title="View schedules for you and direct reports"
-                      onClick={() => setScopeFilter('direct_reports')}
-                      className={cn(
-                        'px-2.5 py-1 rounded-md text-xs font-medium',
-                        effectiveScope === 'direct_reports'
-                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                          : 'text-slate-600 hover:text-slate-900'
-                      )}
-                    >
-                      My direct reports
-                    </button>
-                    <button
-                      type="button"
-                      title="View company-wide schedule across staff"
-                      onClick={() => setScopeFilter('company')}
-                      className={cn(
-                        'px-2.5 py-1 rounded-md text-xs font-medium',
-                        effectiveScope === 'company'
-                          ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                          : 'text-slate-600 hover:text-slate-900'
-                      )}
-                    >
-                      Company
-                    </button>
+                    <option value="direct_reports">My Direct Reports</option>
+                    <option value="company">Company</option>
                   </>
                 )}
-              </div>
-            </div>
-
-            {/* Filters: Event Type, Status, Priority */}
-            <div className="flex items-center gap-2 flex-wrap">
+              </select>
 
               <select
                 value={typeFilter}

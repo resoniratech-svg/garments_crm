@@ -1784,30 +1784,17 @@ export const QrBarcodePage: React.FC = () => {
         <div className="space-y-3">
           {activeVariant && (
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setHistorySkuFilter('all')}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
-                    historySkuFilter === 'all'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  All SKUs ({labelHistory.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setHistorySkuFilter('current')}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors font-mono ${
-                    historySkuFilter === 'current'
-                      ? 'bg-white text-accent-fg shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
+              <select
+                aria-label="Filter label history by SKU"
+                value={historySkuFilter}
+                onChange={(e) => setHistorySkuFilter(e.target.value as 'all' | 'current')}
+                className="h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-800"
+              >
+                <option value="all">All SKUs ({labelHistory.length})</option>
+                <option value="current">
                   {activeVariant.sku} ({labelHistory.filter((h) => h.sku === activeVariant.sku).length})
-                </button>
-              </div>
+                </option>
+              </select>
             </div>
           )}
 
