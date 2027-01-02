@@ -703,3 +703,39 @@ export function applyTargetTransactionDelta(params: {
     };
   });
 }
+
+const SHORT_TARGET_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/** Formats a target period label for display (e.g., 2027-01 -> Jan 2027). */
+export function formatTargetPeriodLabel(
+  periodType: 'Daily' | 'Monthly' | 'Yearly',
+  periodLabel: string
+): string {
+  if (periodType === 'Yearly' && /^\d{4}$/.test(periodLabel)) {
+    return periodLabel;
+  }
+  if (periodType === 'Monthly' && /^\d{4}-\d{2}$/.test(periodLabel)) {
+    const [y, m] = periodLabel.split('-').map(Number);
+    const mon = SHORT_TARGET_MONTHS[m - 1];
+    if (mon) return `${mon} ${y}`;
+  }
+  if (periodType === 'Daily' && /^\d{4}-\d{2}-\d{2}$/.test(periodLabel)) {
+    const [y, m, d] = periodLabel.split('-').map(Number);
+    const mon = SHORT_TARGET_MONTHS[m - 1];
+    if (mon) return `${String(d).padStart(2, '0')} ${mon} ${y}`;
+  }
+  return periodLabel;
+}

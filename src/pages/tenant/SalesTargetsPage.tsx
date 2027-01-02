@@ -12,6 +12,7 @@ import {
   Lock,
   Plus,
   Search,
+  Store,
   Target,
   TrendingUp,
   UserCheck,
@@ -35,6 +36,7 @@ import {
   computeTargetAchieved,
   DEFAULT_TARGET_SETTINGS,
   filterScopedSalesTargets,
+  formatTargetPeriodLabel,
   isTargetCurrentlyEffective,
 } from '@/data/catalogueTargetsData';
 import { apiRequest } from '@/services/apiClient';
@@ -98,28 +100,10 @@ function formatTargetStatusLabel(status: SalesTargetStatus): string {
   return status;
 }
 
-const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-function formatTargetPeriodLabel(periodType: 'Daily' | 'Monthly' | 'Yearly', periodLabel: string): string {
-  if (periodType === 'Yearly' && /^\d{4}$/.test(periodLabel)) {
-    return periodLabel;
-  }
-  if (periodType === 'Monthly' && /^\d{4}-\d{2}$/.test(periodLabel)) {
-    const [y, m] = periodLabel.split('-').map(Number);
-    const mon = SHORT_MONTHS[m - 1];
-    if (mon) return `${mon} ${y}`;
-  }
-  if (periodType === 'Daily' && /^\d{4}-\d{2}-\d{2}$/.test(periodLabel)) {
-    const [y, m, d] = periodLabel.split('-').map(Number);
-    const mon = SHORT_MONTHS[m - 1];
-    if (mon) return `${String(d).padStart(2, '0')} ${mon} ${y}`;
-  }
-  return periodLabel;
-}
-
 export const SalesTargetsPage: React.FC = () => {
   const navigate = useNavigate();
   const addToast = useAppStore((s) => s.addToast);
+  const activeStoreId = useAppStore((s) => s.activeStoreId);
 
   const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
   const canViewTargets = can('sales_targets', 'view');
@@ -141,8 +125,10 @@ export const SalesTargetsPage: React.FC = () => {
     !isSalesManagerScope &&
     targetScope === 'own';
 
+  const isStoreExecUser = user?.roleCategory === 'store_sales_executive';
+
   const [activeTab, setActiveTab] = useState<'my_target' | 'targets' | 'comparison'>(
-    isOwnOnlyScope || isSalesManagerScope ? 'my_target' : 'targets'
+    isOwnOnlyScope || isSalesManagerScope || isStoreExecUser ? 'my_target' : 'targets'
   );
   const [entityFilter, setEntityFilter] = useState<'all' | 'employee' | 'direct_reports' | 'store'>('all');
   const [periodFilter, setPeriodFilter] = useState<'Monthly' | 'Daily' | 'Yearly' | 'all'>('all');
@@ -251,8 +237,6 @@ export const SalesTargetsPage: React.FC = () => {
     user?.roleCategory === 'company_super_admin' ||
     user?.roleCategory === 'company_admin';
 
-  const isStoreExecUser = user?.roleCategory === 'store_sales_executive';
-
   const userAssignedStoreIds = useMemo(
     () =>
       Array.from(
@@ -260,12 +244,13 @@ export const SalesTargetsPage: React.FC = () => {
           [
             ...(user?.authorizedStoreIds ?? []),
             ...(user?.defaultStoreId ? [user.defaultStoreId] : []),
+            ...(activeStoreId ? [activeStoreId] : []),
             ...(userEmp?.authorizedStoreIds ?? []),
             ...(userEmp?.storeId ? [userEmp.storeId] : []),
           ].filter(Boolean)
         )
       ),
-    [user?.authorizedStoreIds, user?.defaultStoreId, userEmp]
+    [user?.authorizedStoreIds, user?.defaultStoreId, activeStoreId, userEmp]
   );
 
   const effectiveDirectReportIds = useMemo(
@@ -326,7 +311,7 @@ export const SalesTargetsPage: React.FC = () => {
   const tenantTodayForFilter = getTenantTodayDate(tenant?.timezone);
   const tabBaseTargets = useMemo(() => {
     if (activeTab === 'my_target') {
-      if (isOwnOnlyScope) {
+      if (isOwnOnlyScope || isStoreExecUser) {
         return scopedTargets.filter((t) => !t.status || t.status === 'Approved' || t.status === 'Closed');
       }
       return scopedTargets.filter((t) => t.entityId === user?.id);
@@ -337,7 +322,7 @@ export const SalesTargetsPage: React.FC = () => {
       );
     }
     return scopedTargets;
-  }, [activeTab, isOwnOnlyScope, isSalesManagerScope, scopedTargets, user?.id]);
+  }, [activeTab, isOwnOnlyScope, isStoreExecUser, isSalesManagerScope, scopedTargets, user?.id]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -768,7 +753,7 @@ export const SalesTargetsPage: React.FC = () => {
 
       {/* Sales Targets Sub-Tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2 flex-wrap">
-        {(isSalesManagerScope || isOwnOnlyScope) && (
+        {(isSalesManagerScope || isOwnOnlyScope || isStoreExecUser) && (
           <button
             type="button"
             onClick={() => setActiveTab('my_target')}
@@ -852,16 +837,156 @@ export const SalesTargetsPage: React.FC = () => {
         />
       </div>
 
+      {/* Store Target Overview (Store Sales Executive only) */}
+      {isStoreExecUser &&
+        (() => {
+          const activeStoreTargets = scopedTargets.filter(
+            (t) =>
+              t.entityType === 'store' &&
+              isTargetCurrentlyEffective(t, tenantToday) &&
+              (periodFilter === 'all' || t.periodType === periodFilter)
+          );
+          const displayStoreTarget =
+            (periodFilter !== 'all'
+              ? activeStoreTargets.find(
+                  (t) =>
+                    t.periodType === periodFilter &&
+                    (activeStoreId ? (t.storeId ?? t.entityId) === activeStoreId : true)
+                )
+              : undefined) ??
+            activeStoreTargets.find((t) =>
+              activeStoreId ? (t.storeId ?? t.entityId) === activeStoreId : true
+            ) ??
+            activeStoreTargets[0];
+
+          const activeStoreObj = stores.find(
+            (s) =>
+              s.id ===
+              (displayStoreTarget?.storeId ??
+                displayStoreTarget?.entityId ??
+                activeStoreId ??
+                userAssignedStoreIds[0])
+          );
+
+          const ownActiveTarget = scopedTargets.find(
+            (t) =>
+              t.entityType === 'employee' &&
+              t.entityId === user.id &&
+              t.periodType === (displayStoreTarget?.periodType ?? kpiPeriod) &&
+              isTargetCurrentlyEffective(t, tenantToday)
+          );
+          const myContribution = ownActiveTarget
+            ? computeTargetAchieved(ownActiveTarget, settings)
+            : 0;
+
+          if (!displayStoreTarget) {
+            return (
+              <Card className="border-indigo-200/80 bg-indigo-50/40">
+                <CardContent className="p-4 flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                      <Store className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-slate-900">
+                        Store Target • {activeStoreObj?.name ?? 'Assigned Store'}
+                      </p>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        No active store-level target is allocated to your store for this period yet.
+                      </p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          }
+
+          const storeGoal = displayStoreTarget.targetAmount;
+          const storeAchieved = computeTargetAchieved(displayStoreTarget, settings);
+          const storeRemaining = Math.max(0, storeGoal - storeAchieved);
+          const storePct = storeGoal > 0 ? Math.round((storeAchieved / storeGoal) * 100) : 0;
+          const storeBarWidth = Math.min(100, Math.max(0, storePct));
+          const myShareOfStorePct =
+            storeGoal > 0 ? Math.round((myContribution / storeGoal) * 100) : 0;
+
+          return (
+            <Card className="border-indigo-200 bg-gradient-to-br from-indigo-50/70 to-white">
+              <CardContent className="p-5 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                      <Store className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Store Target — {formatTargetOwnerName(displayStoreTarget.entityName)}
+                        </h3>
+                        <StatusPill tone={storePct >= 100 ? 'success' : 'accent'} hideIcon>
+                          {displayStoreTarget.periodType} ·{' '}
+                          {formatTargetPeriodLabel(
+                            displayStoreTarget.periodType,
+                            displayStoreTarget.periodLabel
+                          )}
+                        </StatusPill>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Combined store goal shared by all executives at{' '}
+                        {activeStoreObj?.name ?? formatTargetOwnerName(displayStoreTarget.entityName)}{' '}
+                        (kept separate from your individual allocation)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-lg font-bold text-slate-900 tabular-nums">
+                      {fmt(storeAchieved)}{' '}
+                      <span className="text-xs font-semibold text-slate-500">
+                        / {fmt(storeGoal)}
+                      </span>
+                    </p>
+                    <p className="text-xs font-semibold text-indigo-700">
+                      {storePct}% Store Goal Achieved
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="h-2.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-indigo-600 transition-all"
+                      style={{ width: `${storeBarWidth}%` }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <span>
+                      Remaining to Store Goal:{' '}
+                      <strong className="text-slate-900 tabular-nums">{fmt(storeRemaining)}</strong>
+                    </span>
+                    {ownActiveTarget && (
+                      <span>
+                        Your Contribution:{' '}
+                        <strong className="text-slate-900 tabular-nums">{fmt(myContribution)}</strong>{' '}
+                        ({myShareOfStorePct}% of Store Goal • Your Target:{' '}
+                        <strong className="text-slate-900 tabular-nums">
+                          {fmt(ownActiveTarget.targetAmount)}
+                        </strong>
+                        )
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })()}
+
       {/* My Target Achievement Graph */}
       {activeTab === 'my_target' &&
         (() => {
           const allEffective = filtered.filter(
             (t) => !isClosedTarget(t) && (t.status ?? 'Approved') === 'Approved'
           );
-          const ownEmpEffective = allEffective.filter((t) => t.entityType === 'employee');
-          const chartSource =
-            isStoreExecUser && ownEmpEffective.length > 0 ? ownEmpEffective : allEffective;
-          const myChartRows = chartSource.map((t) => ({
+          const myChartRows = allEffective.map((t) => ({
             label:
               t.entityType === 'store'
                 ? `Store · ${t.periodType} · ${formatTargetPeriodLabel(t.periodType, t.periodLabel)}`
@@ -1006,6 +1131,12 @@ export const SalesTargetsPage: React.FC = () => {
                   )}
                   <th className="py-3 px-4">Period</th>
                   <th className="py-3 px-4 text-right">Target</th>
+                  {isStoreExecUser && (
+                    <>
+                      <th className="py-3 px-4 text-right">Achieved</th>
+                      <th className="py-3 px-4 text-right">Progress</th>
+                    </>
+                  )}
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
@@ -1022,6 +1153,9 @@ export const SalesTargetsPage: React.FC = () => {
                       : t.entityType === 'store'
                       ? 'Store'
                       : 'Employee';
+                  const rowAchieved = computeTargetAchieved(t, settings);
+                  const rowPct =
+                    t.targetAmount > 0 ? Math.round((rowAchieved / t.targetAmount) * 100) : 0;
 
                   return (
                     <tr key={t.id} className="hover:bg-slate-50/70">
@@ -1043,6 +1177,16 @@ export const SalesTargetsPage: React.FC = () => {
                       <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
                         {fmt(t.targetAmount)}
                       </td>
+                      {isStoreExecUser && (
+                        <>
+                          <td className="py-3 px-4 text-right tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                            {fmt(rowAchieved)}
+                          </td>
+                          <td className="py-3 px-4 text-right tabular-nums text-[13px] font-semibold text-indigo-700 whitespace-nowrap">
+                            {rowPct}%
+                          </td>
+                        </>
+                      )}
                       <td className="py-3 px-4 whitespace-nowrap">
                         <StatusPill tone={targetStatusTone(effectiveStatus)} hideIcon>
                           {formatTargetStatusLabel(effectiveStatus)}

@@ -42,6 +42,7 @@ import {
   computeTargetAchieved,
   DEFAULT_TARGET_SETTINGS,
   filterScopedSalesTargets,
+  formatTargetPeriodLabel,
   isTargetCurrentlyEffective,
 } from '@/data/catalogueTargetsData';
 import { getTenantTodayDate } from '@/utils/date';
@@ -648,6 +649,22 @@ export const TenantDashboardPage: React.FC = () => {
     [targets, tenantToday, selectedBranch]
   );
 
+  const dashboardStoreIds = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [
+            ...(user?.authorizedStoreIds ?? []),
+            ...(user?.defaultStoreId ? [user.defaultStoreId] : []),
+            ...(userEmp?.authorizedStoreIds ?? []),
+            ...(userEmp?.storeId ? [userEmp.storeId] : []),
+            ...(activeStoreId ? [activeStoreId] : []),
+          ].filter(Boolean)
+        )
+      ),
+    [user?.authorizedStoreIds, user?.defaultStoreId, userEmp, activeStoreId]
+  );
+
   const targetScope = scopeOf('sales_targets');
   const scopedEffectiveTargets = useMemo(
     () =>
@@ -656,9 +673,10 @@ export const TenantDashboardPage: React.FC = () => {
         user: user ?? null,
         scope: targetScope,
         directReportIds,
-        userStoreId: userEmp?.storeId,
+        userStoreId: activeStoreId ?? user?.defaultStoreId ?? userEmp?.storeId,
+        userStoreIds: dashboardStoreIds,
       }),
-    [effectiveTargets, user, targetScope, directReportIds, userEmp]
+    [effectiveTargets, user, targetScope, directReportIds, activeStoreId, userEmp, dashboardStoreIds]
   );
 
   const monthlyTargetSummary = useMemo(
@@ -693,6 +711,22 @@ export const TenantDashboardPage: React.FC = () => {
   const directReportsTargetRec = effectiveTargets.find(
     (t) => t.entityType === 'direct_reports' && t.entityId === user?.id && t.periodType === 'Monthly'
   );
+  const storeTargetRec = useMemo(() => {
+    if (user?.roleCategory !== 'store_sales_executive') return undefined;
+    return (
+      scopedEffectiveTargets.find(
+        (t) =>
+          t.entityType === 'store' &&
+          (activeStoreId ? (t.storeId ?? t.entityId) === activeStoreId : true)
+      ) ?? scopedEffectiveTargets.find((t) => t.entityType === 'store')
+    );
+  }, [user?.roleCategory, scopedEffectiveTargets, activeStoreId]);
+  const liveStoreTarget = storeTargetRec?.targetAmount ?? 0;
+  const liveStoreAchieved = storeTargetRec
+    ? computeTargetAchieved(storeTargetRec, targetSettings)
+    : 0;
+  const storeTargetPct =
+    liveStoreTarget > 0 ? Math.round((liveStoreAchieved / liveStoreTarget) * 100) : 0;
   const hasTenantTargets = targets.length > 0;
   const liveMyTarget = hasTenantTargets ? (myTargetRec?.targetAmount ?? 0) : data.kpis.myTargetAmount;
   const liveMyAchieved = myTargetRec
@@ -1670,7 +1704,13 @@ export const TenantDashboardPage: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            <div
+              className={`grid grid-cols-1 sm:grid-cols-2 ${
+                user.roleCategory === 'store_sales_executive'
+                  ? 'xl:grid-cols-5'
+                  : 'xl:grid-cols-4'
+              } gap-4`}
+            >
               <StatCard
                 label="Today's Store Bills"
                 value={todayStoreBills.length}
@@ -1698,6 +1738,26 @@ export const TenantDashboardPage: React.FC = () => {
                 icon={<Target className="w-4 h-4" />}
                 onClick={() => navigate('/sales-targets')}
               />
+              {user.roleCategory === 'store_sales_executive' && (
+                <StatCard
+                  label="Store Target"
+                  value={fmt(liveStoreAchieved)}
+                  delta={
+                    liveStoreTarget > 0 ? `${storeTargetPct}% Achieved` : 'No store target'
+                  }
+                  deltaTone={storeTargetPct >= 100 ? 'positive' : 'neutral'}
+                  subtitle={
+                    storeTargetRec && liveStoreTarget > 0
+                      ? `${storeTargetRec.periodType} (${formatTargetPeriodLabel(
+                          storeTargetRec.periodType,
+                          storeTargetRec.periodLabel
+                        )}) • Goal: ${fmt(liveStoreTarget)}`
+                      : `${activeStore?.name ?? 'Store'} • Not allocated`
+                  }
+                  icon={<Store className="w-4 h-4" />}
+                  onClick={() => navigate('/sales-targets')}
+                />
+              )}
               <StatCard
                 label="Store Low-Stock Alerts"
                 value={storeLowStockBalances.length}
