@@ -573,6 +573,20 @@ export async function listSalesTargets(
   const page = Math.max(1, filters.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, filters.pageSize ?? 25));
 
+  let storeIdsForScope: string[] = [];
+  if (actor.roleCodes.includes("STORE_EXECUTIVE")) {
+    const selfUser = await prisma.user.findUnique({
+      where: { tenantId_id: { tenantId, id: actor.userId } },
+      select: { storeId: true, storeAssignments: { select: { storeId: true } } },
+    });
+    storeIdsForScope = Array.from(
+      new Set([
+        ...(selfUser?.storeId ? [selfUser.storeId] : []),
+        ...(selfUser?.storeAssignments.map((a) => a.storeId) ?? []),
+      ])
+    );
+  }
+
   let scopeWhere: Prisma.SalesTargetWhereInput = {};
   if (scope.level === "OWN") {
     scopeWhere = {
@@ -580,6 +594,18 @@ export async function listSalesTargets(
         { createdByUserId: actor.userId },
         { assignments: { some: { assignedUserId: actor.userId } } },
         { assignments: { some: { managerId: actor.userId } } },
+        ...(storeIdsForScope.length > 0
+          ? [
+              {
+                assignments: {
+                  some: {
+                    assignmentScopeType: "STORE" as const,
+                    storeId: { in: storeIdsForScope },
+                  },
+                },
+              },
+            ]
+          : []),
       ],
     };
   } else if (scope.level === "BRANCH" && scope.branchIds.length > 0) {

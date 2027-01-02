@@ -790,4 +790,112 @@ describe("Sales Manager & Sales Executive Modules — Targets, Route Tracker, Qu
       )
     );
   });
+
+  it("Exposes Store Target to assigned Store Executive alongside individual target without leaking other stores", async () => {
+    const storeA = await prisma.store.create({
+      data: {
+        tenantId: tenantAId,
+        branchId,
+        storeCode: `SA-${runSuffix}`,
+        storeName: "Showroom Store A",
+        status: "ACTIVE",
+      },
+    });
+    const storeB = await prisma.store.create({
+      data: {
+        tenantId: tenantAId,
+        branchId,
+        storeCode: `SB-${runSuffix}`,
+        storeName: "Showroom Store B",
+        status: "ACTIVE",
+      },
+    });
+
+    const storeExecEmail = `se-store-${runSuffix}@example.invalid`;
+    const createSe = await request(app)
+      .post("/api/v1/users")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        fullName: "Meera StoreExec",
+        email: storeExecEmail,
+        phone: "9888889911",
+        password: TEST_PASS,
+        branchId,
+        storeId: storeA.id,
+        authorizedStoreIds: [storeA.id],
+        authorizedWorkingModes: ["IN_HOUSE"],
+        defaultWorkingMode: "IN_HOUSE",
+        roleCodes: ["STORE_EXECUTIVE"],
+        dataScopes: [{ module: "*", scopeType: "OWN" }],
+      });
+    assert.equal(createSe.status, 201);
+    const seUserId = createSe.body.data.id as string;
+
+    const seLogin = await request(app).post("/api/v1/auth/sign-in").send({
+      identifier: storeExecEmail,
+      password: TEST_PASS,
+    });
+    assert.equal(seLogin.status, 200);
+    const storeExecToken = seLogin.body.data.tokens.accessToken as string;
+
+    // Admin allocates Store Target for Store A and Store B
+    const tgtA = await request(app)
+      .post("/api/v1/targets")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        name: "Store A Monthly",
+        periodType: "MONTHLY",
+        periodLabel: "2027-01",
+        startDate: "2027-01-01",
+        endDate: "2027-01-31",
+        targetAmount: 500000,
+        assignmentScopeType: "STORE",
+        branchId,
+        storeId: storeA.id,
+      });
+    assert.equal(tgtA.status, 201);
+
+    const tgtB = await request(app)
+      .post("/api/v1/targets")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        name: "Store B Monthly",
+        periodType: "MONTHLY",
+        periodLabel: "2027-01",
+        startDate: "2027-01-01",
+        endDate: "2027-01-31",
+        targetAmount: 700000,
+        assignmentScopeType: "STORE",
+        branchId,
+        storeId: storeB.id,
+      });
+    assert.equal(tgtB.status, 201);
+
+    // Admin allocates individual target to Store Exec
+    const empTgt = await request(app)
+      .post("/api/v1/targets")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        name: "Meera Monthly Quota",
+        periodType: "MONTHLY",
+        periodLabel: "2027-01",
+        startDate: "2027-01-01",
+        endDate: "2027-01-31",
+        targetAmount: 300000,
+        assignmentScopeType: "EMPLOYEE",
+        assignedUserId: seUserId,
+        branchId,
+        storeId: storeA.id,
+      });
+    assert.equal(empTgt.status, 201);
+
+    const listRes = await request(app)
+      .get("/api/v1/targets?pageSize=100")
+      .set("Authorization", `Bearer ${storeExecToken}`);
+    assert.equal(listRes.status, 200);
+    const ids = listRes.body.data.items.map((i: { id: string }) => i.id);
+    assert.ok(ids.includes(tgtA.body.data.id), "Store Exec should see assigned Store A target");
+    assert.ok(ids.includes(empTgt.body.data.id), "Store Exec should see personal Employee target");
+    assert.ok(!ids.includes(tgtB.body.data.id), "Store Exec must NOT see Store B target");
+  });
 });
