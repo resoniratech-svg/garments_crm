@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Eye, Lock, Plus, Printer, Receipt, Search, Wallet } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -36,11 +36,13 @@ import {
 
 export const InvoicesPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const addToast = useAppStore((s) => s.addToast);
   const { user, tenant, can, scopeOf, directReportIds } = usePermissions();
   const canViewInvoices = can('invoices', 'view');
 
   const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [invoicesLoaded, setInvoicesLoaded] = useState(false);
   const [customers, setCustomers] = useState<CustomerRecord[]>([]);
   const [products, setProducts] = useState<ProductRecord[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -75,6 +77,7 @@ export const InvoicesPage: React.FC = () => {
       if (iRes.status === 'fulfilled') {
         setInvoices((iRes.value.items ?? []).map(backendInvoiceToFrontend));
       }
+      setInvoicesLoaded(true);
       if (cRes.status === 'fulfilled') {
         setCustomers((cRes.value.items ?? []).map((c: BackendCustomerPayload) => backendCustomerToFrontend(c)));
       }
@@ -93,6 +96,39 @@ export const InvoicesPage: React.FC = () => {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!invoicesLoaded) return;
+    const targetInvoiceId = searchParams.get('invoiceId');
+    if (!targetInvoiceId) return;
+
+    const clearInvoiceParam = () => {
+      const next = new URLSearchParams(searchParams);
+      next.delete('invoiceId');
+      setSearchParams(next, { replace: true });
+    };
+
+    const match = invoices.find((i) => i.id === targetInvoiceId);
+    if (match) {
+      setViewingInv(match);
+      clearInvoiceParam();
+      return;
+    }
+
+    let active = true;
+    apiRequest<BackendInvoicePayload>(`/invoices/${encodeURIComponent(targetInvoiceId)}`)
+      .then((inv) => {
+        if (!active) return;
+        setViewingInv(backendInvoiceToFrontend(inv));
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) clearInvoiceParam();
+      });
+    return () => {
+      active = false;
+    };
+  }, [invoicesLoaded, invoices, searchParams, setSearchParams]);
 
   const invoiceScope = scopeOf('invoices');
   const scopedInvoices = useMemo(() => {

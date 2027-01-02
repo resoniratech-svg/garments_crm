@@ -1009,8 +1009,11 @@ export const SalesOrdersPage: React.FC = () => {
                 <Button
                   size="sm"
                   onClick={() => {
+                    const invId = viewingOrder.invoicedId;
                     setViewingOrder(null);
-                    navigate('/invoices');
+                    navigate(
+                      invId ? `/invoices?invoiceId=${encodeURIComponent(invId)}` : '/invoices'
+                    );
                   }}
                 >
                   <Receipt className="w-3.5 h-3.5" /> View Invoices
