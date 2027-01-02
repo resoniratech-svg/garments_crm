@@ -453,4 +453,16 @@ await test('18. CustomerLedgerScreen wires resolveLedgerCustomerSelection with r
   assert.ok(ledgerServiceSrc.includes('allowedCustomerIds.has(e.customerId)'));
 });
 
+// 19. InvoicesScreen displays TenantLogoMark beside active tenant business/legal name in detail sheet
+await test('19. InvoicesScreen renders TenantLogoMark in existing invoice details BottomSheet', () => {
+  const screenSrc = fs.readFileSync(
+    path.join(SRC_ROOT, 'screens/sales-manager/sales/InvoicesScreen.tsx'),
+    'utf8'
+  );
+  assert.ok(screenSrc.includes("import { TenantLogoMark } from '@/components/branding/Logos';"));
+  assert.ok(screenSrc.includes('<TenantLogoMark tenant={tenant} size={34} />'));
+  assert.ok(screenSrc.includes('{tenantDisplay.businessName}'));
+  assert.ok(screenSrc.includes('{tenantDisplay.legalName}'));
+});
+
 console.log(`\nALL ${passed}/${passed} INVOICE VERIFICATION TESTS PASSED`);

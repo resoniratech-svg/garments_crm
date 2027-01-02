@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, Switch, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
-  CalendarClock,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -26,6 +25,11 @@ import {
   XCircle,
 } from 'lucide-react-native';
 import { AppHeader } from '@/components/layout/AppHeader';
+import {
+  buildPlannedVisitStops,
+  MultiStopRouteFields,
+  StopInputItem,
+} from '@/components/visits/MultiStopRouteFields';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
@@ -35,20 +39,36 @@ import { Input } from '@/components/ui/Input';
 import { StatCard } from '@/components/ui/StatCard';
 import { mapStatusToTone, StatusPill } from '@/components/ui/StatusPill';
 import { usePermissions } from '@/hooks/usePermissions';
-import { captureDeviceGps, getGoogleMapsPointUrl, openExternalUrl } from '@/services/gps';
+import {
+  captureAttendanceGps,
+  captureDeviceGps,
+  getGoogleMapsPointUrl,
+  getGoogleMapsRouteUrl,
+  openExternalUrl,
+} from '@/services/gps';
 import { filterByDataScope, isRecordInScope } from '@/services/permissions';
 import { useAuthStore } from '@/store/useAuthStore';
 import { TaskActionActor, useCrmStore } from '@/store/useCrmStore';
 import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/theme';
 import { FieldVisitRecord } from '@/types/erp';
 import { getCurrentTimeHHMM, getTodayIsoDate } from '@/utils/date';
+import { formatCapturedTimeInTimeZone, resolveSafeTimeZone } from '@/utils/attendance';
 import {
   buildVisitCsvContent,
+  computeDailyJourneySummary,
   computeVisitKpis,
   filterActiveSameTenantEmployees,
+  findActiveTravelForEmployee,
+  findActiveVisitForEmployee,
   formatDialableVisitPhone,
+  formatDurationBetweenTimestamps,
+  formatDurationFromSeconds,
+  formatDurationLabel,
+  formatStraightLineDistanceKm,
+  formatTimestampTime12Hour,
   formatVisitAuditTimestamp,
   getEffectiveVisitStatus,
+  getLocationVerificationLabel,
   getVisitEntityAccess,
   isFieldStaffCheckInRole,
   isValidIsoDate,
@@ -84,25 +104,28 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
   const employees = useAuthStore((s) => s.employees);
   const addToast = useAuthStore((s) => s.addToast);
   const allVisits = useCrmStore((s) => s.visits);
+  const allTravelSegments = useCrmStore((s) => s.travelSegments);
   const allAttendance = useCrmStore((s) => s.attendance);
   const allCustomers = useCrmStore((s) => s.customers);
   const allLeads = useCrmStore((s) => s.leads);
   const upsertVisit = useCrmStore((s) => s.upsertVisit);
   const startVisit = useCrmStore((s) => s.startVisit);
   const completeVisit = useCrmStore((s) => s.completeVisit);
+  const cancelTravel = useCrmStore((s) => s.cancelTravel);
   const reassignVisit = useCrmStore((s) => s.reassignVisit);
   const rescheduleVisit = useCrmStore((s) => s.rescheduleVisit);
   const cancelVisit = useCrmStore((s) => s.cancelVisit);
 
   const today = useMemo(() => getTodayIsoDate(tenant?.timezone), [tenant?.timezone]);
 
-  // Shift Check-In Gate for field_sales_executive (matches Web VisitsPage.tsx)
+  // Shift Check-In Gate for mandatory field-sales roles (SE, SM, FSM)
   const requiresCheckIn = isFieldStaffCheckInRole(user?.roleCategory);
   const todayMyAttendance = useMemo(
     () => (user ? allAttendance.find((a) => a.employeeId === user.id && a.date === today) : undefined),
     [allAttendance, user, today]
   );
-  const visitActionsGated = requiresCheckIn && !todayMyAttendance;
+  const visitActionsGated =
+    requiresCheckIn && (!todayMyAttendance || Boolean(todayMyAttendance.checkOutTime));
 
   const customers = useMemo(
     () => filterByDataScope(allCustomers, user, scopeOf('customers'), directReportIds),
@@ -170,6 +193,11 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
   const [empPickerOpen, setEmpPickerOpen] = useState(false);
   const [empFilterSearch, setEmpFilterSearch] = useState('');
   const [branchPickerOpen, setBranchPickerOpen] = useState(false);
+  const [cancelTravelId, setCancelTravelId] = useState<string | null>(null);
+  const [cancelTravelReason, setCancelTravelReason] = useState('');
+  const [cancelTravelError, setCancelTravelError] = useState('');
+  const [travelDetailsExpanded, setTravelDetailsExpanded] = useState(false);
+  const [stayDetailsExpanded, setStayDetailsExpanded] = useState(false);
 
   const hasDateRangeError = Boolean(dateFrom && dateTo && dateFrom > dateTo);
 
@@ -260,6 +288,8 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
   const [plannedTime, setPlannedTime] = useState('14:30');
   const [plannedTimeError, setPlannedTimeError] = useState('');
   const [formRemarks, setFormRemarks] = useState('');
+  const [startLocationName, setStartLocationName] = useState('');
+  const [stopInputs, setStopInputs] = useState<StopInputItem[]>([]);
   const [assigneeId, setAssigneeId] = useState(user?.id ?? '');
   const [savingGps, setSavingGps] = useState(false);
 
@@ -376,6 +406,8 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
     setPlannedTime('14:30');
     setPlannedTimeError('');
     setFormRemarks('');
+    setStartLocationName('');
+    setStopInputs([]);
     const defaultRep = showManagerTerritoryView
       ? assignableEmployees.find((e) => e.roleCategory === 'field_sales_executive') ?? assignableEmployees[0] ?? user
       : user;
@@ -403,6 +435,13 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
     setPlannedTime(raw.plannedTime);
     setPlannedTimeError('');
     setFormRemarks(raw.remarks ?? '');
+    setStartLocationName(raw.startLocationName ?? '');
+    setStopInputs(
+      (raw.stops ?? []).map((s) => ({
+        locationName: s.locationName,
+        taskTitle: s.taskTitle ?? '',
+      }))
+    );
     setAssigneeId(raw.employeeId);
     setEditorOpen(true);
   };
@@ -444,6 +483,9 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
     const lead = isLead ? eligibleLeads.find((l) => l.id === targetId) : undefined;
     const auditAt = formatVisitAuditTimestamp(today, getCurrentTimeHHMM());
 
+    const cleanedStops = buildPlannedVisitStops(stopInputs);
+    const cleanedOrigin = startLocationName.trim() || undefined;
+
     if (editingVisit) {
       setSavingGps(true);
       try {
@@ -475,6 +517,8 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
           instructions: instructions.trim() || undefined,
           plannedDate: plannedDate.trim(),
           plannedTime: plannedTime.trim(),
+          startLocationName: cleanedOrigin,
+          stops: cleanedStops.length > 0 ? cleanedStops : undefined,
           remarks: formRemarks.trim(),
           status: editingVisit.status === 'Missed' ? 'Planned' : editingVisit.status,
           auditHistory: [
@@ -543,6 +587,8 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
         instructions: instructions.trim() || undefined,
         plannedDate: plannedDate.trim(),
         plannedTime: plannedTime.trim(),
+        startLocationName: cleanedOrigin,
+        stops: cleanedStops.length > 0 ? cleanedStops : undefined,
         remarks: formRemarks.trim(),
         status: 'Planned',
         mapZone: {
@@ -574,6 +620,72 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
     }
   };
 
+  const safeTimeZone = useMemo(() => resolveSafeTimeZone(tenant?.timezone), [tenant?.timezone]);
+
+  const scopedTravelSegments = useMemo(
+    () => filterByDataScope(allTravelSegments, user, visitScope, directReportIds),
+    [allTravelSegments, user, visitScope, directReportIds]
+  );
+
+  const journeySummary = useMemo(
+    () =>
+      computeDailyJourneySummary({
+        visits: scoped,
+        travelSegments: scopedTravelSegments,
+        date: today,
+        employeeId: isOwnView ? user?.id : employeeFilter !== 'All' ? employeeFilter : undefined,
+      }),
+    [scoped, scopedTravelSegments, today, isOwnView, user?.id, employeeFilter]
+  );
+
+  const myActiveTravel = useMemo(
+    () => (user ? findActiveTravelForEmployee(allTravelSegments, user.id) : undefined),
+    [allTravelSegments, user]
+  );
+
+  const myActiveVisit = useMemo(
+    () => (user ? findActiveVisitForEmployee(allVisits, user.id) : undefined),
+    [allVisits, user]
+  );
+
+  const todayTravelSegments = useMemo(
+    () =>
+      scopedTravelSegments.filter((seg) => {
+        if (seg.date !== today) return false;
+        if (isOwnView && user && seg.employeeId !== user.id) return false;
+        if (employeeFilter !== 'All' && seg.employeeId !== employeeFilter) return false;
+        if (branchFilter !== 'All' && seg.branchId !== branchFilter) return false;
+        return true;
+      }),
+    [scopedTravelSegments, today, isOwnView, user, employeeFilter, branchFilter]
+  );
+
+  const todayCompletedTravelSegments = useMemo(
+    () => todayTravelSegments.filter((seg) => seg.status === 'COMPLETED'),
+    [todayTravelSegments]
+  );
+
+  const todayCompletedVisits = useMemo(
+    () =>
+      scoped.filter((v) => {
+        if (v.plannedDate !== today || v.status !== 'Completed') return false;
+        if (isOwnView && user && v.employeeId !== user.id) return false;
+        if (employeeFilter !== 'All' && v.employeeId !== employeeFilter) return false;
+        if (branchFilter !== 'All' && v.branchId !== branchFilter) return false;
+        return true;
+      }),
+    [scoped, today, isOwnView, user, employeeFilter, branchFilter]
+  );
+
+  const formatTravelTime = (iso?: string): string => {
+    if (!iso) return '—';
+    return (
+      formatTimestampTime12Hour(iso, safeTimeZone) ??
+      formatCapturedTimeInTimeZone(iso, safeTimeZone) ??
+      '—'
+    );
+  };
+
   const handleStart = async (v: FieldVisitRecord) => {
     if (!user) return;
     if (visitActionsGated) {
@@ -584,9 +696,17 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
       addToast({ title: 'Permission denied', description: 'Only the assigned representative can start this visit.', tone: 'error' });
       return;
     }
+    if (myActiveVisit && myActiveVisit.id !== v.id) {
+      addToast({
+        title: 'Active visit in progress',
+        description: `Complete your visit with ${myActiveVisit.customerName} first.`,
+        tone: 'warning',
+      });
+      return;
+    }
     setBusyId(v.id);
     try {
-      const gps = await captureDeviceGps();
+      const gps = await captureAttendanceGps();
       const locStatus: FieldVisitRecord['locationStatus'] = gps.coordinates
         ? 'Verified'
         : gps.permissionDenied
@@ -598,16 +718,48 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
           description: 'Visit started without live GPS coordinates.',
           tone: 'warning',
         });
+      } else if (gps.isInaccurate) {
+        addToast({
+          title: 'Low GPS accuracy',
+          description: `Accuracy ±${gps.accuracyMeters ?? '?'}m exceeds limit. Visit marked unverified.`,
+          tone: 'warning',
+        });
       }
-      const res = startVisit(v.id, gps.coordinates, locStatus, actor);
+      const res = startVisit(v.id, gps.coordinates, locStatus, actor, {
+        accuracyMeters: gps.accuracyMeters,
+        timestamp: gps.capturedAt,
+      });
       if (!res.ok) {
         addToast({ title: res.error ?? 'Could not start visit', tone: 'error' });
         return;
       }
-      addToast({ title: 'Visit started', description: `GPS: ${locStatus}`, tone: 'info' });
+      addToast({
+        title: 'Visit started',
+        description: myActiveTravel
+          ? `Travel from ${myActiveTravel.fromLabel} completed • GPS: ${locStatus}`
+          : `GPS: ${locStatus}`,
+        tone: 'info',
+      });
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleCancelTravelSubmit = () => {
+    if (!cancelTravelId) return;
+    if (!cancelTravelReason.trim()) {
+      setCancelTravelError('Cancellation reason is required.');
+      return;
+    }
+    const res = cancelTravel(cancelTravelId, cancelTravelReason.trim(), actor);
+    if (!res.ok) {
+      setCancelTravelError(res.error ?? 'Could not cancel travel.');
+      return;
+    }
+    setCancelTravelId(null);
+    setCancelTravelReason('');
+    setCancelTravelError('');
+    addToast({ title: 'Travel cancelled', tone: 'info' });
   };
 
   const openCompleteSheet = (v: FieldVisitRecord) => {
@@ -642,7 +794,7 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
     setCompleteError('');
     setBusyId(liveCompleteVisit.id);
     try {
-      const gps = await captureDeviceGps();
+      const gps = await captureAttendanceGps();
       const locStatus: FieldVisitRecord['locationStatus'] = gps.coordinates
         ? 'Verified'
         : gps.permissionDenied
@@ -665,6 +817,8 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
           followUpRequired,
           nextFollowUpDate: followUpRequired ? nextFollowUpDate : undefined,
           attachmentName: attachmentName.trim() || undefined,
+          accuracyMeters: gps.accuracyMeters,
+          timestamp: gps.capturedAt,
         },
         actor
       );
@@ -849,7 +1003,7 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
           </View>
         ) : null}
 
-        {/* 4 Summary KPI Cards */}
+        {/* 3 Summary KPI Cards (matches Web VisitsPage.tsx) */}
         <View style={styles.kpiRow}>
           <StatCard
             label="Today's Visits"
@@ -859,20 +1013,14 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
             accentSoft={accentSoft}
           />
           <StatCard
-            label="Planned"
-            value={kpis.planned}
-            icon={<CalendarClock size={15} color={COLORS.infoFg} />}
-            accentSoft={COLORS.infoSoft}
-          />
-        </View>
-        <View style={styles.kpiRow}>
-          <StatCard
             label="In Progress"
             value={kpis.inProgress}
             deltaTone="warning"
             icon={<Clock size={15} color={COLORS.warningFg} />}
             accentSoft={COLORS.warningSoft}
           />
+        </View>
+        <View style={styles.kpiRow}>
           <StatCard
             label="Completed"
             value={kpis.completed}
@@ -882,6 +1030,251 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
             accentSoft={COLORS.successSoft}
           />
         </View>
+
+        {/* Compact Daily Journey Summary */}
+        <Card style={styles.journeyCard}>
+          <View style={styles.topRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.journeyTitle}>Daily Journey Summary • {today}</Text>
+              <Text style={styles.meta}>
+                Distance is estimated from captured GPS points and does not represent actual road distance.
+              </Text>
+            </View>
+            {journeySummary.activeTravel ? (
+              <StatusPill label="Pending Travel" tone="warning" />
+            ) : (
+              <StatusPill label={`${journeySummary.completedVisits} Done`} tone="success" hideDot />
+            )}
+          </View>
+          <View style={styles.journeyMetricsRow}>
+            <View style={styles.journeyMetric}>
+              <Text style={styles.journeyMetricLabel}>Total Estimated Distance</Text>
+              <Text style={styles.journeyMetricVal}>
+                {formatStraightLineDistanceKm(journeySummary.totalStraightLineDistanceKm) ??
+                  (journeySummary.completedSegments > 0 ? 'GPS N/A' : '—')}
+              </Text>
+              <Text style={styles.journeyMetricSub}>Straight-line GPS</Text>
+            </View>
+            <View style={styles.journeyMetric}>
+              <Text style={styles.journeyMetricLabel}>Total Travel Elapsed Time</Text>
+              <Text style={styles.journeyMetricVal}>
+                {formatDurationFromSeconds(journeySummary.totalTravelElapsedSeconds) ?? '—'}
+              </Text>
+              <Text style={styles.journeyMetricSub}>
+                {journeySummary.completedSegments} completed{' '}
+                {journeySummary.completedSegments === 1 ? 'segment' : 'segments'}
+              </Text>
+            </View>
+          </View>
+          <View style={styles.journeyMetricsRow}>
+            <View style={styles.journeyMetric}>
+              <Text style={styles.journeyMetricLabel}>Customer Stay Time</Text>
+              <Text style={styles.journeyMetricVal}>
+                {formatDurationFromSeconds(journeySummary.totalCustomerStaySeconds) ?? '—'}
+              </Text>
+              <Text style={styles.journeyMetricSub}>Recorded visits only</Text>
+            </View>
+            <View style={styles.journeyMetric}>
+              <Text style={styles.journeyMetricLabel}>Completed Visits / Travel</Text>
+              <Text style={styles.journeyMetricVal}>
+                {journeySummary.completedVisits} / {journeySummary.completedSegments}
+              </Text>
+              <Text style={styles.journeyMetricSub}>Selected date</Text>
+            </View>
+          </View>
+          {myActiveTravel ? (
+            <View style={styles.activeTravelBanner}>
+              <Text style={styles.activeTravelText} numberOfLines={2}>
+                Pending travel from {myActiveTravel.fromLabel} (left{' '}
+                {formatTravelTime(myActiveTravel.startedAtTimestamp)}) — auto-completes on next Start (GPS)
+              </Text>
+              <Button
+                label="Cancel"
+                size="sm"
+                variant="outline"
+                onPress={() => {
+                  setCancelTravelId(myActiveTravel.id);
+                  setCancelTravelReason('');
+                  setCancelTravelError('');
+                }}
+              />
+            </View>
+          ) : null}
+
+          {/* Expandable Customer-to-Customer Travel Details */}
+          <View style={styles.expandableSection}>
+            <Pressable
+              style={styles.expandableHeader}
+              onPress={() => setTravelDetailsExpanded((prev) => !prev)}
+            >
+              <Text style={styles.expandableTitle}>
+                Travel Details ({todayCompletedTravelSegments.length})
+              </Text>
+              <ChevronDown
+                size={16}
+                color={COLORS.textSecondary}
+                style={{ transform: [{ rotate: travelDetailsExpanded ? '180deg' : '0deg' }] }}
+              />
+            </Pressable>
+            {travelDetailsExpanded ? (
+              <View style={{ gap: 8, marginTop: 8 }}>
+                {todayTravelSegments.length === 0 ? (
+                  <Text style={styles.meta}>No completed travel records yet.</Text>
+                ) : (
+                  todayTravelSegments.map((seg) => {
+                    const distLabel = formatStraightLineDistanceKm(seg.straightLineDistanceKm);
+                    const elapsedLabel =
+                      formatDurationBetweenTimestamps(seg.startedAtTimestamp, seg.endedAtTimestamp) ??
+                      formatDurationLabel(seg.elapsedDurationMinutes);
+                    const routeUrl =
+                      seg.startCoordinates && seg.endCoordinates
+                        ? getGoogleMapsRouteUrl([seg.startCoordinates, seg.endCoordinates])
+                        : null;
+                    const accParts: string[] = [];
+                    if (typeof seg.startAccuracyMeters === 'number') {
+                      accParts.push(`Start ±${seg.startAccuracyMeters}m`);
+                    }
+                    if (typeof seg.endAccuracyMeters === 'number') {
+                      accParts.push(`Arrival ±${seg.endAccuracyMeters}m`);
+                    }
+                    return (
+                      <View key={seg.id} style={styles.travelSegInlineCard}>
+                        <View style={styles.topRow}>
+                          <Text style={[styles.travelSegTitle, { flex: 1 }]} numberOfLines={2}>
+                            {seg.fromLabel} → {seg.toLabel ?? 'Next Customer'}
+                          </Text>
+                          <StatusPill
+                            label={
+                              seg.status === 'COMPLETED'
+                                ? 'Completed'
+                                : seg.status === 'CANCELLED'
+                                  ? 'Cancelled'
+                                  : 'In Progress'
+                            }
+                            tone={
+                              seg.status === 'COMPLETED'
+                                ? 'success'
+                                : seg.status === 'CANCELLED'
+                                  ? 'danger'
+                                  : 'warning'
+                            }
+                            hideDot
+                          />
+                        </View>
+                        <Text style={styles.detailRow}>
+                          <Text style={styles.bold}>Distance: </Text>
+                          {distLabel
+                            ? `${distLabel} (estimated straight-line)`
+                            : 'GPS unavailable'}
+                        </Text>
+                        <Text style={styles.detailRow}>
+                          <Text style={styles.bold}>Recorded Elapsed Travel Time: </Text>
+                          {elapsedLabel ?? '—'}
+                        </Text>
+                        <Text style={styles.detailRow}>
+                          <Text style={styles.bold}>Start: </Text>
+                          {formatTravelTime(seg.startedAtTimestamp)}
+                          {'  •  '}
+                          <Text style={styles.bold}>Arrival: </Text>
+                          {seg.endedAtTimestamp ? formatTravelTime(seg.endedAtTimestamp) : 'In Progress'}
+                        </Text>
+                        <View style={styles.travelSegMetaRow}>
+                          <Text style={[styles.meta, { flex: 1 }]}>
+                            GPS: {seg.locationStatus ?? 'GPS Unavailable'}
+                            {accParts.length > 0 ? ` (${accParts.join(', ')})` : ''}
+                          </Text>
+                          {routeUrl ? (
+                            <Pressable onPress={() => openExternalUrl(routeUrl)}>
+                              <Text style={[styles.mapLinkText, { color: accent }]}>Open Route</Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                        {seg.status === 'CANCELLED' && seg.cancelReason ? (
+                          <Text style={[styles.meta, { color: COLORS.dangerFg }]}>
+                            Reason: {seg.cancelReason}
+                          </Text>
+                        ) : null}
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            ) : null}
+          </View>
+
+          {/* Expandable Customer Visit Duration Details */}
+          <View style={styles.expandableSection}>
+            <Pressable
+              style={styles.expandableHeader}
+              onPress={() => setStayDetailsExpanded((prev) => !prev)}
+            >
+              <Text style={styles.expandableTitle}>
+                Customer Visit Durations ({todayCompletedVisits.length})
+              </Text>
+              <ChevronDown
+                size={16}
+                color={COLORS.textSecondary}
+                style={{ transform: [{ rotate: stayDetailsExpanded ? '180deg' : '0deg' }] }}
+              />
+            </Pressable>
+            {stayDetailsExpanded ? (
+              <View style={{ gap: 8, marginTop: 8 }}>
+                {todayCompletedVisits.length === 0 ? (
+                  <Text style={styles.meta}>No completed customer visits yet.</Text>
+                ) : (
+                  todayCompletedVisits.map((v) => {
+                    const arrivalLabel =
+                      formatTimestampTime12Hour(v.startTimestamp, safeTimeZone) ??
+                      v.startedAt ??
+                      'Not recorded';
+                    const departureLabel =
+                      formatTimestampTime12Hour(v.endTimestamp, safeTimeZone) ??
+                      v.actualTime ??
+                      'Not recorded';
+                    const stayLabel =
+                      formatDurationBetweenTimestamps(v.startTimestamp, v.endTimestamp) ??
+                      formatDurationLabel(v.customerStayMinutes) ??
+                      'Not recorded';
+                    return (
+                      <View key={v.id} style={styles.travelSegInlineCard}>
+                        <View style={styles.topRow}>
+                          <Text style={[styles.travelSegTitle, { flex: 1 }]} numberOfLines={1}>
+                            {v.customerName}
+                          </Text>
+                          <StatusPill
+                            label={getLocationVerificationLabel(v.locationVerificationStatus)}
+                            tone={
+                              v.locationVerificationStatus === 'VERIFIED'
+                                ? 'success'
+                                : v.locationVerificationStatus === 'LOCATION_MISMATCH'
+                                  ? 'danger'
+                                  : 'warning'
+                            }
+                            hideDot
+                          />
+                        </View>
+                        <Text style={styles.detailRow}>
+                          <Text style={styles.bold}>Arrival: </Text>
+                          {arrivalLabel}
+                          {'  •  '}
+                          <Text style={styles.bold}>Departure: </Text>
+                          {departureLabel}
+                        </Text>
+                        <Text style={styles.detailRow}>
+                          <Text style={styles.bold}>Stay Time: </Text>
+                          {stayLabel}
+                          {typeof v.startAccuracyMeters === 'number'
+                            ? `  •  GPS ±${v.startAccuracyMeters}m`
+                            : ''}
+                        </Text>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            ) : null}
+          </View>
+        </Card>
 
         {/* Search */}
         <Input
@@ -1176,6 +1569,19 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
                     hideDot
                   />
                 ) : null}
+                {liveViewVisit.locationVerificationStatus ? (
+                  <StatusPill
+                    label={getLocationVerificationLabel(liveViewVisit.locationVerificationStatus)}
+                    tone={
+                      liveViewVisit.locationVerificationStatus === 'VERIFIED'
+                        ? 'success'
+                        : liveViewVisit.locationVerificationStatus === 'LOCATION_MISMATCH'
+                          ? 'danger'
+                          : 'warning'
+                    }
+                    hideDot
+                  />
+                ) : null}
               </View>
 
               <View style={styles.detailBox}>
@@ -1216,16 +1622,77 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
                   <Text style={styles.bold}>Planned: </Text>
                   {liveViewVisit.plannedDate} at {liveViewVisit.plannedTime}
                 </Text>
+                {liveViewVisit.startLocationName ? (
+                  <Text style={styles.detailRow}>
+                    <Text style={styles.bold}>Origin: </Text>
+                    {liveViewVisit.startLocationName}
+                  </Text>
+                ) : null}
+                {liveViewVisit.stops && liveViewVisit.stops.length > 0 ? (
+                  <Text style={styles.detailRow}>
+                    <Text style={styles.bold}>Planned Stops: </Text>
+                    {liveViewVisit.stops
+                      .map((s) => `${s.sequence}. ${s.locationName}`)
+                      .join(' → ')}
+                  </Text>
+                ) : null}
                 {liveViewVisit.startedAt ? (
                   <Text style={styles.detailRow}>
                     <Text style={styles.bold}>Check-In (Arrival): </Text>
                     {liveViewVisit.startedAt}
+                    {typeof liveViewVisit.startAccuracyMeters === 'number'
+                      ? ` (±${liveViewVisit.startAccuracyMeters}m)`
+                      : ''}
                   </Text>
                 ) : null}
                 {liveViewVisit.actualTime ? (
                   <Text style={styles.detailRow}>
-                    <Text style={styles.bold}>Check-Out (Completion): </Text>
+                    <Text style={styles.bold}>Check-Out (Departure): </Text>
                     {liveViewVisit.actualTime}
+                    {typeof liveViewVisit.endAccuracyMeters === 'number'
+                      ? ` (±${liveViewVisit.endAccuracyMeters}m)`
+                      : ''}
+                  </Text>
+                ) : null}
+                {(() => {
+                  const visitDurLabel =
+                    formatDurationBetweenTimestamps(
+                      liveViewVisit.startTimestamp,
+                      liveViewVisit.endTimestamp
+                    ) ?? formatDurationLabel(liveViewVisit.customerStayMinutes);
+                  return visitDurLabel ? (
+                    <Text style={styles.detailRow}>
+                      <Text style={styles.bold}>Visit Duration: </Text>
+                      {visitDurLabel}
+                    </Text>
+                  ) : null;
+                })()}
+                {typeof liveViewVisit.distanceFromCustomerMeters === 'number' ? (
+                  <Text style={styles.detailRow}>
+                    <Text style={styles.bold}>Distance from Customer Pin: </Text>
+                    {liveViewVisit.distanceFromCustomerMeters}m
+                  </Text>
+                ) : null}
+                {liveViewVisit.locationVerificationStatus === 'LOW_ACCURACY' ? (
+                  <Text style={[styles.detailRow, { color: COLORS.warningFg }]}>
+                    GPS accuracy was insufficient (&gt; 100m) to verify customer proximity. This reading is preserved for review and is not flagged as a location mismatch.
+                  </Text>
+                ) : null}
+                {liveViewVisit.locationVerificationStatus === 'PENDING_VERIFICATION' ? (
+                  <Text style={[styles.detailRow, { color: COLORS.warningFg }]}>
+                    Pending local verification — customer pin not yet saved. Remote manager sync requires backend support.
+                  </Text>
+                ) : null}
+                {liveViewVisit.quotationNumber ? (
+                  <Text style={styles.detailRow}>
+                    <Text style={styles.bold}>Quotation: </Text>
+                    {liveViewVisit.quotationNumber}
+                  </Text>
+                ) : null}
+                {liveViewVisit.salesOrderNumber ? (
+                  <Text style={styles.detailRow}>
+                    <Text style={styles.bold}>Sales Order: </Text>
+                    {liveViewVisit.salesOrderNumber}
                   </Text>
                 ) : null}
                 {liveViewVisit.outcome ? (
@@ -1638,6 +2105,13 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
           placeholder="Specific checklist, samples, or pricing sheets to carry..."
           containerStyle={{ marginTop: 10 }}
         />
+        <MultiStopRouteFields
+          startLocationName={startLocationName}
+          onChangeStartLocation={setStartLocationName}
+          stopInputs={stopInputs}
+          onChangeStopInputs={setStopInputs}
+          accentColor={accent}
+        />
         <Input
           label="Remarks"
           value={formRemarks}
@@ -1790,6 +2264,35 @@ export const VisitsScreen: React.FC<VisitsScreenProps> = ({ showBack = true, ini
           style={{ marginTop: 16 }}
           onPress={handleCancelSubmit}
         />
+      </BottomSheet>
+
+      {/* Cancel Travel Segment Sheet */}
+      <BottomSheet
+        visible={Boolean(cancelTravelId)}
+        title="Cancel Travel Segment"
+        onClose={() => {
+          setCancelTravelId(null);
+          setCancelTravelReason('');
+          setCancelTravelError('');
+        }}
+      >
+        <View style={{ gap: 10 }}>
+          <Input
+            label="Reason *"
+            placeholder="Why are you cancelling this travel segment?"
+            value={cancelTravelReason}
+            onChangeText={(txt) => {
+              setCancelTravelReason(txt);
+              if (cancelTravelError) setCancelTravelError('');
+            }}
+          />
+          {cancelTravelError ? <Text style={styles.errorText}>{cancelTravelError}</Text> : null}
+          <Button
+            label="Confirm Cancel Travel"
+            variant="danger"
+            onPress={handleCancelTravelSubmit}
+          />
+        </View>
       </BottomSheet>
 
       {/* Audit History Sheet */}
@@ -1990,4 +2493,52 @@ const styles = StyleSheet.create({
     borderColor: COLORS.borderLight,
   },
   errorText: { fontSize: 11, fontWeight: '600', color: COLORS.dangerFg },
+  journeyCard: { padding: SPACING.md, gap: SPACING.sm },
+  journeyTitle: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: COLORS.textPrimary },
+  journeyMetricsRow: { flexDirection: 'row', gap: SPACING.sm, marginTop: 4 },
+  journeyMetric: {
+    flex: 1,
+    padding: SPACING.sm,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+  },
+  journeyMetricLabel: { fontSize: 10, fontWeight: '600', color: COLORS.textMuted },
+  journeyMetricVal: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: COLORS.textPrimary, marginTop: 2 },
+  journeyMetricSub: { fontSize: 9, color: COLORS.textPlaceholder, marginTop: 1 },
+  expandableSection: {
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderLight,
+    paddingTop: SPACING.xs + 2,
+  },
+  expandableHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  expandableTitle: { fontSize: FONT_SIZE.xs, fontWeight: '700', color: COLORS.textHeading },
+  travelSegInlineCard: {
+    padding: SPACING.sm,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: COLORS.borderLight,
+    gap: 3,
+  },
+  activeTravelBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingTop: SPACING.xs,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.borderLight,
+  },
+  activeTravelText: { flex: 1, fontSize: 11, fontWeight: '600', color: COLORS.warningFg },
+  sectionSubheading: { fontSize: FONT_SIZE.xs, fontWeight: '700', color: COLORS.textSecondary, marginTop: 4 },
+  travelSegCard: { padding: SPACING.sm + 2, gap: 4 },
+  travelSegTitle: { fontSize: FONT_SIZE.xs, fontWeight: '700', color: COLORS.textPrimary },
+  travelSegMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
 });

@@ -788,15 +788,20 @@ async function run() {
   await test('27. Fix 1: Approval metadata cleared on revision while preserved in auditHistory', async () => {
     memStorage.clear();
     await useSalesStore.getState().hydrateForTenant('alpha');
+    const refNow = new Date();
+    const futDate = new Date(Date.UTC(refNow.getUTCFullYear(), refNow.getUTCMonth() + 3, 1));
+    const futYear = futDate.getUTCFullYear();
+    const futMonth = String(futDate.getUTCMonth() + 1).padStart(2, '0');
+    const futLastDay = String(new Date(Date.UTC(futYear, futDate.getUTCMonth() + 1, 0)).getUTCDate()).padStart(2, '0');
     const approvedTgt = {
       id: 'tgt-fix1-approved',
       entityType: 'employee',
       entityId: exec.id,
       entityName: exec.name,
       periodType: 'Monthly',
-      periodLabel: '2027-01',
-      effectiveFrom: '2027-01-01',
-      effectiveTo: '2027-01-31',
+      periodLabel: `${futYear}-${futMonth}`,
+      effectiveFrom: `${futYear}-${futMonth}-01`,
+      effectiveTo: `${futYear}-${futMonth}-${futLastDay}`,
       branchId: 'alpha-b1',
       reportingManagerId: manager.id,
       status: 'Approved',

@@ -1,8 +1,9 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, Bell } from 'lucide-react-native';
+import { TenantLogoMark } from '@/components/branding/Logos';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useCrmStore } from '@/store/useCrmStore';
 import { COLORS, FONT_SIZE, RADIUS, SPACING } from '@/theme';
@@ -22,8 +23,15 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   rightAction,
 }) => {
   const router = useRouter();
+  const pathname = usePathname();
   const insets = useSafeAreaInsets();
   const { user, tenant, accent, can } = usePermissions();
+  const normalizedPath = pathname
+    .replace(/^\/\(app\)/, '')
+    .replace(/^\/\(tabs\)/, '')
+    .toLowerCase();
+  const isOnNotifications =
+    normalizedPath === '/notifications' || normalizedPath.startsWith('/notifications/');
   const notifications = useCrmStore((s) => s.notifications);
   const crmTenantId = useCrmStore((s) => s.tenantId);
   const unread = getVisibleNotificationsForTenant({
@@ -33,6 +41,9 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     user,
     can,
   }).filter((n) => !n.read).length;
+
+  const defaultSubtitle =
+    [tenant?.name?.trim(), user?.roleLabel?.trim()].filter(Boolean).join(' • ') || 'Workspace';
 
   return (
     <View style={[styles.wrap, { paddingTop: Math.max(insets.top, 8) + 6 }]}>
@@ -47,16 +58,14 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               <ArrowLeft size={20} color={COLORS.textPrimary} />
             </Pressable>
           ) : (
-            <View style={[styles.logo, { backgroundColor: accent }]}>
-              <Text style={styles.logoText}>R</Text>
-            </View>
+            <TenantLogoMark tenant={tenant} size={34} />
           )}
           <View style={styles.titleBlock}>
             <Text style={styles.title} numberOfLines={1}>
               {title}
             </Text>
             <Text style={styles.subtitle} numberOfLines={1}>
-              {subtitle ?? `${tenant?.name ?? 'Company Alpha'} • ${user?.roleLabel ?? ''}`}
+              {subtitle ?? defaultSubtitle}
             </Text>
           </View>
         </View>
@@ -64,7 +73,12 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         <View style={styles.right}>
           {rightAction}
           <Pressable
-            onPress={() => router.push('/(app)/notifications')}
+            disabled={isOnNotifications}
+            accessibilityState={{ disabled: isOnNotifications }}
+            onPress={() => {
+              if (isOnNotifications) return;
+              router.push('/(app)/notifications');
+            }}
             style={styles.iconBtn}
             hitSlop={8}
           >
@@ -109,18 +123,6 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     gap: 10,
-  },
-  logo: {
-    width: 34,
-    height: 34,
-    borderRadius: RADIUS.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  logoText: {
-    color: COLORS.white,
-    fontSize: 18,
-    fontWeight: '800',
   },
   titleBlock: {
     flex: 1,

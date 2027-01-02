@@ -15,8 +15,8 @@ import { AppHeader } from '@/components/layout/AppHeader';
 import { TargetProgressBar } from '@/components/charts/TargetProgressBar';
 import { Button } from '@/components/ui/Button';
 import { Card, CardHeader } from '@/components/ui/Card';
+import { DatePickerField } from '@/components/ui/DatePickerField';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { Input } from '@/components/ui/Input';
 import { mapStatusToTone, StatusPill } from '@/components/ui/StatusPill';
 import { usePermissions } from '@/hooks/usePermissions';
 import { AccessDeniedScreen } from '@/screens/shared/access/AccessDeniedScreen';
@@ -95,7 +95,12 @@ export const EmployeeDetailsScreen: React.FC<{ employeeId: string }> = ({ employ
   const canMonitorActivity =
     user?.roleCategory === 'company_super_admin' || hasCapability('monitorActivity');
 
+  const hasDateRangeError = Boolean(
+    activityFrom.trim() && activityTo.trim() && activityFrom.trim() > activityTo.trim()
+  );
+
   const inRange = (dateStr?: string) => {
+    if (hasDateRangeError) return false;
     const d = dateStr || today;
     return (!activityFrom.trim() || d >= activityFrom.trim()) && (!activityTo.trim() || d <= activityTo.trim());
   };
@@ -434,23 +439,42 @@ export const EmployeeDetailsScreen: React.FC<{ employeeId: string }> = ({ employ
           ) : (
             <View style={{ gap: 12 }}>
               <View style={styles.dateRow}>
-                <View style={{ flex: 1 }}>
-                  <Input
-                    label="Date From"
-                    placeholder="YYYY-MM-DD"
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.dateLabel}>Date From</Text>
+                  <DatePickerField
                     value={activityFrom}
-                    onChangeText={setActivityFrom}
+                    onChange={(iso) => {
+                      if (iso && activityTo && iso > activityTo) return;
+                      setActivityFrom(iso);
+                    }}
+                    placeholder="Select start"
+                    maxDate={activityTo || undefined}
+                    timeZone={tenant?.timezone}
+                    accentColor={accent}
+                    accessibilityLabel="Date From"
                   />
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Input
-                    label="Date To"
-                    placeholder="YYYY-MM-DD"
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.dateLabel}>Date To</Text>
+                  <DatePickerField
                     value={activityTo}
-                    onChangeText={setActivityTo}
+                    onChange={(iso) => {
+                      if (iso && activityFrom && iso < activityFrom) return;
+                      setActivityTo(iso);
+                    }}
+                    placeholder="Select end"
+                    minDate={activityFrom || undefined}
+                    timeZone={tenant?.timezone}
+                    accentColor={accent}
+                    accessibilityLabel="Date To"
                   />
                 </View>
               </View>
+              {hasDateRangeError ? (
+                <Text style={{ fontSize: 11, color: COLORS.dangerFg, fontWeight: '600' }}>
+                  Date From cannot be later than Date To.
+                </Text>
+              ) : null}
               <Button
                 label="Reset Date Range"
                 size="sm"
@@ -700,6 +724,7 @@ const styles = StyleSheet.create({
   lockedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
   mutedText: { fontSize: FONT_SIZE.xs, color: COLORS.textMuted, flex: 1 },
   dateRow: { flexDirection: 'row', gap: 10 },
+  dateLabel: { fontSize: FONT_SIZE.xs, fontWeight: '600', color: COLORS.textHeading },
   kpiWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   kpiTile: {
     minWidth: '30%',

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Check, ClipboardCheck, Clock, Edit3, FileText, Send, Share2, X } from 'lucide-react-native';
+import { TenantLogoMark } from '@/components/branding/Logos';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button } from '@/components/ui/Button';
@@ -382,9 +383,18 @@ export const QuotationDetailsScreen: React.FC<{ quoteId: string }> = ({ quoteId 
       >
         <View style={styles.docSheet}>
           <View style={styles.docHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.docCompany}>{tenant?.name ?? 'Company'}</Text>
-              {tenant?.legalName ? <Text style={styles.docSub}>{tenant.legalName}</Text> : null}
+            <View style={styles.docBrand}>
+              <TenantLogoMark tenant={tenant} size={34} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.docCompany} numberOfLines={2}>
+                  {tenant?.name ?? 'Company'}
+                </Text>
+                {tenant?.legalName ? (
+                  <Text style={styles.docSub} numberOfLines={2}>
+                    {tenant.legalName}
+                  </Text>
+                ) : null}
+              </View>
             </View>
             <View style={{ alignItems: 'flex-end' }}>
               <Text style={styles.docQuoteNo}>{quote.quoteNumber}</Text>
@@ -571,6 +581,13 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
+  },
+  docBrand: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   docCompany: { fontSize: FONT_SIZE.md, fontWeight: '800', color: COLORS.textPrimary },
   docQuoteNo: { fontSize: FONT_SIZE.xs, fontWeight: '800', color: COLORS.textPrimary },

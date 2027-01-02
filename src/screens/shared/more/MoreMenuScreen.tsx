@@ -26,6 +26,7 @@ import {
   User,
   Users,
 } from 'lucide-react-native';
+import { AppBrandingFooter } from '@/components/layout/AppBrandingFooter';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { Card } from '@/components/ui/Card';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -173,11 +174,13 @@ export const MoreMenuScreen: React.FC = () => {
             Admin & Super Admin modules are planned in future phases under src/screens/admin/ and src/screens/super-admin/.
           </Text>
         </View>
+
+        <AppBrandingFooter />
       </ScrollView>
 
       <ConfirmDialog
         visible={confirmOpen}
-        title="Sign out of Garments CRM?"
+        title="Sign out of Resonira ERP?"
         description="Your saved session on this device will be cleared."
         confirmLabel="Sign Out"
         destructive

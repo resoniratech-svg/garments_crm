@@ -1178,7 +1178,7 @@ export const SalesTargetsScreen: React.FC = () => {
               </ScrollView>
             </Card>
 
-            {/* 4 Comparison KPIs */}
+            {/* 3 Comparison KPIs (matches Web) */}
             <View style={styles.kpiRow}>
               <StatCard
                 label={`${compPeriod} Target`}
@@ -1197,19 +1197,12 @@ export const SalesTargetsScreen: React.FC = () => {
                 accentSoft={accentSoft}
               />
             </View>
-            <View style={styles.kpiRow}>
+            <View style={styles.kpiSingleRow}>
               <StatCard
                 label="Remaining"
                 value={fmt(Math.max(0, compSummary.totalTarget - compSummary.totalAchieved))}
                 subtitle="Gap to active goal"
                 icon={<History size={15} color={accent} />}
-                accentSoft={accentSoft}
-              />
-              <StatCard
-                label="Achievement %"
-                value={`${compOverallPct}%`}
-                subtitle={compEntityFilter === 'all' ? 'Non-overlapping rollup' : `${compEntityFilter.replace('_', ' ')} scope`}
-                icon={<BarChart3 size={15} color={accent} />}
                 accentSoft={accentSoft}
               />
             </View>

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react-native';
 import { useAuthStore } from '@/store/useAuthStore';
 import { COLORS, FONT_SIZE, RADIUS, SHADOWS, SPACING } from '@/theme';
+import { ResoniraLogoMark } from '@/components/branding/Logos';
 import { Button } from '@/components/ui/Button';
 
 export const LoginScreen: React.FC = () => {
@@ -78,9 +79,7 @@ export const LoginScreen: React.FC = () => {
       {/* Header matching existing mobile login & web LoginPage */}
       <View style={[styles.header, { paddingHorizontal: isSmallScreen ? 18 : 30 }]}>
         <View style={styles.brandContainer}>
-          <View style={styles.logo}>
-            <Text style={styles.logoText}>R</Text>
-          </View>
+          <ResoniraLogoMark size={40} />
           <View style={styles.brandInfo}>
             <Text style={styles.brandName}>Resonira ERP</Text>
             <Text style={styles.brandSubtitle} numberOfLines={2}>
@@ -190,6 +189,10 @@ export const LoginScreen: React.FC = () => {
               style={{ marginTop: 26, borderRadius: 11 }}
             />
           </View>
+
+          <Text style={styles.footerText}>
+            Resonira ERP • Developed by Resonira Technologies
+          </Text>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -217,19 +220,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexShrink: 1,
     gap: 12,
-  },
-  logo: {
-    width: 40,
-    height: 40,
-    borderRadius: RADIUS.lg,
-    backgroundColor: COLORS.accentLogin,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  logoText: {
-    color: COLORS.white,
-    fontSize: 24,
-    fontWeight: '800',
   },
   brandInfo: {
     flexShrink: 1,
@@ -364,5 +354,11 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.base,
     color: COLORS.accentLogin,
     fontWeight: '600',
+  },
+  footerText: {
+    marginTop: SPACING.lg,
+    fontSize: FONT_SIZE.xs,
+    color: COLORS.textMuted,
+    textAlign: 'center',
   },
 });

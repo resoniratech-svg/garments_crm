@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { BookOpen, RotateCcw, Search, Share2 } from 'lucide-react-native';
+import { TenantLogoMark } from '@/components/branding/Logos';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button } from '@/components/ui/Button';
@@ -247,14 +248,19 @@ export const InvoicesScreen: React.FC = () => {
             <View style={styles.sheetHeader}>
               <View style={styles.sheetHeaderTop}>
                 <View style={styles.sheetTenantBlock}>
-                  <Text style={styles.sheetTenantName}>
-                    {tenantDisplay.businessName}
-                  </Text>
-                  {tenantDisplay.legalName ? (
-                    <Text style={styles.sheetTenantLegal}>
-                      {tenantDisplay.legalName}
-                    </Text>
-                  ) : null}
+                  <View style={styles.sheetBrandRow}>
+                    <TenantLogoMark tenant={tenant} size={34} />
+                    <View style={styles.sheetBrandText}>
+                      <Text style={styles.sheetTenantName} numberOfLines={2}>
+                        {tenantDisplay.businessName}
+                      </Text>
+                      {tenantDisplay.legalName ? (
+                        <Text style={styles.sheetTenantLegal} numberOfLines={2}>
+                          {tenantDisplay.legalName}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
                   <Text style={styles.sheetCustomer}>{selected.customerName}</Text>
                 </View>
                 <StatusPill
@@ -453,7 +459,9 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: SPACING.sm,
   },
-  sheetTenantBlock: { flex: 1, gap: 2 },
+  sheetTenantBlock: { flex: 1, minWidth: 0, gap: 6 },
+  sheetBrandRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sheetBrandText: { flex: 1, minWidth: 0, gap: 1 },
   sheetTenantName: {
     fontSize: FONT_SIZE.xs,
     fontWeight: '700',

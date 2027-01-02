@@ -243,6 +243,16 @@ await test('3. Customer follow-up date, strict HH:MM time, duplicate guard, and 
 
   memStorage.clear();
   await useCrmStore.getState().hydrateForTenant('alpha');
+  const { useAuthStore } = req('./src/store/useAuthStore.ts');
+  const { TENANT_CONFIGS } = req('./src/data/tenants.ts');
+  const { getTodayIsoDate } = req('./src/utils/date.ts');
+  useAuthStore.setState({ currentUser: exec, activeTenant: TENANT_CONFIGS.alpha });
+  useCrmStore.setState((s) => ({
+    attendance: [
+      { id: 'att-cust-test', employeeId: exec.id, employeeName: exec.name, branchId: exec.branchId, date: getTodayIsoDate(TENANT_CONFIGS.alpha.timezone), checkInTime: '09:00', status: 'Present' },
+      ...s.attendance,
+    ],
+  }));
   const created = useCrmStore.getState().addActivity({
     type: 'follow_up',
     eventCategory: 'Follow-up',

@@ -18,7 +18,9 @@ import {
   CallLogRecord,
   CrmActivityRecord,
   CustomerRecord,
+  FieldVisitBreak,
   FieldVisitRecord,
+  FieldVisitStop,
   LeadRecord,
   LeadStatus,
   LeaveBalanceRecord,
@@ -30,6 +32,7 @@ import {
   TaskPriority,
   TaskRecord,
   TaskStatus,
+  TravelSegmentRecord,
 } from '@/types/erp';
 import {
   addMinutesToTime,
@@ -55,6 +58,10 @@ import {
 import { deriveTaskStatus } from '@/utils/date';
 import { resolveTaskStatusOnCreate, resolveTaskStatusOnDueDateChange } from '@/utils/tasks';
 import {
+  calculateElapsedMinutesFromTimestamps,
+  evaluateVisitLocationVerification,
+  findActiveTravelForEmployee,
+  findActiveVisitForEmployee,
   formatVisitAuditTimestamp,
   getEffectiveVisitStatus,
   isValidIsoDate,
@@ -62,6 +69,7 @@ import {
 } from '@/utils/visits';
 import {
   canPerformPersonalAttendanceShift,
+  assertMandatoryAttendanceForActor,
   formatCapturedTimeInTimeZone,
   getCheckInStatus,
   getCheckOutStatus,
@@ -77,7 +85,7 @@ import {
   hasOverlappingLeave,
   isValidLeaveIsoDate,
 } from '@/utils/leaves';
-import { isValidCoordinate } from '@/utils/routeMap';
+import { calculateDistanceKm, isValidCoordinate } from '@/utils/routeMap';
 import { TenantConfig, UserAccount } from '@/types/erp';
 
 export interface TaskActionActor {
@@ -138,6 +146,7 @@ interface CrmState {
   tasks: TaskRecord[];
   attendance: AttendanceRecord[];
   visits: FieldVisitRecord[];
+  travelSegments: TravelSegmentRecord[];
   leaves: LeaveRecord[];
   leaveBalances: Record<string, LeaveBalanceRecord>;
   notifications: NotificationItem[];
@@ -283,7 +292,11 @@ interface CrmState {
     visitId: string,
     coordinates: { lat: number; lng: number } | undefined,
     locationStatus: FieldVisitRecord['locationStatus'],
-    actor: TaskActionActor
+    actor: TaskActionActor,
+    meta?: {
+      accuracyMeters?: number;
+      timestamp?: string;
+    }
   ) => TaskActionResult;
   completeVisit: (
     visitId: string,
@@ -295,7 +308,31 @@ interface CrmState {
       followUpRequired?: boolean;
       nextFollowUpDate?: string;
       attachmentName?: string;
+      accuracyMeters?: number;
+      timestamp?: string;
+      quotationId?: string;
+      quotationNumber?: string;
+      salesOrderId?: string;
+      salesOrderNumber?: string;
     },
+    actor: TaskActionActor
+  ) => TaskActionResult;
+  startTravel: (
+    params: {
+      fromVisitId?: string;
+      fromLabel: string;
+      toVisitId?: string;
+      toLabel?: string;
+      coordinates?: { lat: number; lng: number };
+      accuracyMeters?: number;
+      locationStatus?: TravelSegmentRecord['locationStatus'];
+      timestamp?: string;
+    },
+    actor: TaskActionActor
+  ) => TaskActionResult & { segment?: TravelSegmentRecord };
+  cancelTravel: (
+    segmentId: string,
+    reason: string,
     actor: TaskActionActor
   ) => TaskActionResult;
   reassignVisit: (
@@ -318,6 +355,58 @@ interface CrmState {
   cancelVisit: (
     visitId: string,
     reason: string,
+    actor: TaskActionActor
+  ) => TaskActionResult;
+  startVisitStopTravel: (
+    visitId: string,
+    stopId: string,
+    params: {
+      coordinates?: { lat: number; lng: number };
+      accuracyMeters?: number;
+      locationStatus?: FieldVisitRecord['locationStatus'];
+      timestamp?: string;
+    },
+    actor: TaskActionActor
+  ) => TaskActionResult;
+  markVisitStopArrived: (
+    visitId: string,
+    stopId: string,
+    params: {
+      coordinates?: { lat: number; lng: number };
+      accuracyMeters?: number;
+      locationStatus?: FieldVisitRecord['locationStatus'];
+      timestamp?: string;
+    },
+    actor: TaskActionActor
+  ) => TaskActionResult;
+  completeVisitStop: (
+    visitId: string,
+    stopId: string,
+    params: {
+      outcome: string;
+      remarks?: string;
+      coordinates?: { lat: number; lng: number };
+      accuracyMeters?: number;
+      locationStatus?: FieldVisitRecord['locationStatus'];
+      timestamp?: string;
+    },
+    actor: TaskActionActor
+  ) => TaskActionResult;
+  startVisitBreak: (
+    visitId: string,
+    params: {
+      label: string;
+      coordinates?: { lat: number; lng: number };
+      timestamp?: string;
+    },
+    actor: TaskActionActor
+  ) => TaskActionResult & { breakRecord?: FieldVisitBreak };
+  endVisitBreak: (
+    visitId: string,
+    breakId: string,
+    params: {
+      timestamp?: string;
+    },
     actor: TaskActionActor
   ) => TaskActionResult;
 
@@ -377,6 +466,7 @@ function getCrmSeedState(tenantId: string) {
       tasks: INITIAL_TASKS,
       attendance: INITIAL_ATTENDANCE,
       visits: INITIAL_VISITS,
+      travelSegments: [],
       leaves: INITIAL_LEAVES,
       leaveBalances: INITIAL_LEAVE_BALANCES,
       notifications: INITIAL_NOTIFICATIONS,
@@ -392,6 +482,7 @@ function getCrmSeedState(tenantId: string) {
     tasks: [],
     attendance: [],
     visits: [],
+    travelSegments: [],
     leaves: [],
     leaveBalances: {},
     notifications: [],
@@ -408,6 +499,7 @@ const EMPTY_CRM_STATE = {
   tasks: [] as TaskRecord[],
   attendance: [] as AttendanceRecord[],
   visits: [] as FieldVisitRecord[],
+  travelSegments: [] as TravelSegmentRecord[],
   leaves: [] as LeaveRecord[],
   leaveBalances: {} as Record<string, LeaveBalanceRecord>,
   notifications: [] as NotificationItem[],
@@ -415,6 +507,36 @@ const EMPTY_CRM_STATE = {
 };
 
 let crmHydrationSeq = 0;
+
+/**
+ * Store-level mandatory attendance guard for legacy CRM mutations that do not
+ * receive an explicit actor parameter. Uses lazy runtime lookup of useAuthStore
+ * to avoid a circular module-load dependency while failing closed for any
+ * authenticated mandatory-attendance role before check-in, after check-out,
+ * or on tenant mismatch.
+ */
+function isLegacyCrmMutationAllowed(
+  crmTenantId: string | null,
+  attendance: AttendanceRecord[]
+): boolean {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const authMod = require('@/store/useAuthStore') as typeof import('@/store/useAuthStore');
+    const authState = authMod.useAuthStore?.getState?.();
+    const user = authState?.currentUser ?? null;
+    if (!user || user.status !== 'active') return false;
+    const tenant = authState?.activeTenant ?? null;
+    if (!tenant || !crmTenantId || tenant.id !== crmTenantId) return false;
+    return assertMandatoryAttendanceForActor({
+      user,
+      tenant,
+      crmTenantId,
+      attendance,
+    }).ok;
+  } catch {
+    return false;
+  }
+}
 
 export const useCrmStore = create<CrmState>()((set, get) => ({
       ...EMPTY_CRM_STATE,
@@ -431,6 +553,7 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
             set({
               ...getCrmSeedState(tenantId),
               ...parsed,
+              travelSegments: Array.isArray(parsed?.travelSegments) ? parsed.travelSegments : [],
               notificationPrefs: normalizeNotificationPrefs(parsed?.notificationPrefs),
               tenantId,
             });
@@ -450,12 +573,14 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
       },
 
       upsertLead: (lead, isNew) => {
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) return;
         set((s) => ({
           leads: isNew ? [lead, ...s.leads] : s.leads.map((l) => (l.id === lead.id ? lead : l)),
         }));
       },
 
       updateLeadStatus: (leadId, status, lostReason) => {
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) return;
         set((s) => ({
           leads: s.leads.map((l) =>
             l.id === leadId ? { ...l, status, lostReason: lostReason ?? l.lostReason } : l
@@ -464,6 +589,7 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
       },
 
       convertLeadToCustomer: (leadId, details) => {
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) return null;
         const lead = get().leads.find((l) => l.id === leadId);
         if (!lead) return null;
         if (lead.convertedCustomerId) {
@@ -506,6 +632,7 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
       },
 
       upsertCustomer: (customer, isNew, actor) => {
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) return;
         set((s) => {
           const finalCode = isNew
             ? ensureUniqueCustomerCode(s.tenantId, customer.code, s.customers)
@@ -541,6 +668,7 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
       },
 
       reassignCustomerOwner: (customerId, employeeId, employeeName) => {
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) return;
         set((s) => ({
           customers: s.customers.map((c) =>
             c.id === customerId
@@ -551,6 +679,7 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
       },
 
       addCustomerNote: (customerId, customerName, employeeId, employeeName, title, description) => {
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) return;
         const entry: CrmActivityRecord = {
           id: `act-${Date.now()}`,
           type: 'note',
@@ -574,6 +703,9 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
           timestamp: formatShortTimestamp(),
           userEntered: true,
         };
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) {
+          return rec;
+        }
         let linkedTask: TaskRecord | undefined;
         if (createFollowUpTask && call.followUpDate) {
           linkedTask = {
@@ -606,6 +738,7 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
       },
 
       completeCallFollowUp: (callId) => {
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) return;
         set((s) => ({
           calls: s.calls.map((c) => (c.id === callId ? { ...c, followUpCompleted: true } : c)),
         }));
@@ -617,6 +750,9 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
           id: `act-${Date.now()}`,
           timestamp: formatShortTimestamp(),
         };
+        if (!isLegacyCrmMutationAllowed(get().tenantId, get().attendance)) {
+          return rec;
+        }
         set((s) => ({ activities: [rec, ...s.activities] }));
         return rec;
       },
@@ -640,6 +776,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
           if (!isRecordInScope(target, actor.user, calScope, actor.directReportIds)) {
             return { ok: false, error: 'You cannot modify an event outside your scope.' };
           }
+          const attCheck = assertMandatoryAttendanceForActor({
+            user: actor.user,
+            tenant: actor.tenant,
+            crmTenantId: get().tenantId,
+            attendance: get().attendance,
+          });
+          if (!attCheck.ok) return attCheck;
         }
         if (status === 'Cancelled' && (target.status === 'Cancelled' || target.status === 'Completed')) {
           return { ok: false, error: 'Cannot cancel a completed or already cancelled event.' };
@@ -679,6 +822,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
           if (!isRecordInScope(target, actor.user, calScope, actor.directReportIds)) {
             return { ok: false, error: 'You cannot reschedule an event outside your scope.' };
           }
+          const attCheck = assertMandatoryAttendanceForActor({
+            user: actor.user,
+            tenant: actor.tenant,
+            crmTenantId: get().tenantId,
+            attendance: get().attendance,
+          });
+          if (!attCheck.ok) return attCheck;
         }
         if (target.status === 'Cancelled' || target.status === 'Completed') {
           return { ok: false, error: 'Cannot reschedule a completed or cancelled event.' };
@@ -713,6 +863,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const canCreate =
           canAccessModule(actor.user, 'tasks', 'create', actor.tenant) ||
           hasSpecialCapability(actor.user, 'createAssignTasks');
@@ -785,6 +942,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.', created: [], skippedDuplicates: 0 };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return { ok: false, error: attCheck.error, created: [], skippedDuplicates: 0 };
         const canCreate =
           canAccessModule(actor.user, 'tasks', 'create', actor.tenant) ||
           hasSpecialCapability(actor.user, 'createAssignTasks');
@@ -911,6 +1075,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const existing = get().tasks.find((t) => t.id === taskId);
         if (!existing) return { ok: false, error: 'Task not found.' };
 
@@ -1017,6 +1188,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const existing = get().tasks.find((t) => t.id === taskId);
         if (!existing) return { ok: false, error: 'Task not found.' };
 
@@ -1147,6 +1325,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const existing = get().tasks.find((t) => t.id === taskId);
         if (!existing) return { ok: false, error: 'Task not found.' };
 
@@ -1404,6 +1589,22 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
 
         set((s) => ({
           attendance: s.attendance.map((a) => (a.id === attendanceId ? updatedRecord : a)),
+          travelSegments: s.travelSegments.map((seg) => {
+            if (seg.employeeId !== existing.employeeId || seg.status !== 'IN_PROGRESS') {
+              return seg;
+            }
+            const elapsedDurationMinutes = calculateElapsedMinutesFromTimestamps(
+              seg.startedAtTimestamp,
+              nowIso
+            );
+            return {
+              ...seg,
+              status: 'CANCELLED' as const,
+              cancelReason: 'Interrupted by attendance check-out',
+              endedAtTimestamp: nowIso,
+              elapsedDurationMinutes,
+            };
+          }),
         }));
         return { ok: true, record: updatedRecord };
       },
@@ -1560,6 +1761,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (actor.tenant && tenantId && actor.tenant.id !== tenantId) {
           return { ok: false, error: 'Tenant mismatch detected.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const action = isNew ? 'create' : 'edit';
         if (!canAccessModule(actor.user, 'visits', action, actor.tenant)) {
           return {
@@ -1617,6 +1825,10 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
           ...existing,
           ...visit,
           purpose: visit.purpose.trim(),
+          startLocationName:
+            'startLocationName' in visit ? visit.startLocationName : existing.startLocationName,
+          stops: 'stops' in visit ? visit.stops : existing.stops,
+          breaks: existing.breaks,
           coordinates: visit.coordinates ?? existing.coordinates,
           startCoordinates: visit.startCoordinates ?? existing.startCoordinates,
           startedAt: visit.startedAt ?? existing.startedAt,
@@ -1636,11 +1848,19 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         return { ok: true };
       },
 
-      startVisit: (visitId, coordinates, locationStatus, actor) => {
+      startVisit: (visitId, coordinates, locationStatus, actor, meta) => {
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
-        const existing = get().visits.find((v) => v.id === visitId);
+        const state = get();
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: state.tenantId,
+          attendance: state.attendance,
+        });
+        if (!attCheck.ok) return attCheck;
+        const existing = state.visits.find((v) => v.id === visitId);
         if (!existing) return { ok: false, error: 'Field visit not found.' };
 
         if (!canAccessModule(actor.user, 'visits', 'edit', actor.tenant)) {
@@ -1656,48 +1876,165 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
             error: 'Only the assigned representative can start their own field visit.',
           };
         }
-        const effStatus = getEffectiveVisitStatus(existing, getTodayIsoDate());
+        const tz = resolveSafeTimeZone(actor.tenant?.timezone);
+        const today = getTodayIsoDate(tz);
+        const effStatus = getEffectiveVisitStatus(existing, today);
         if (effStatus !== 'Planned') {
           return { ok: false, error: `Cannot start a visit with status "${effStatus}".` };
         }
+        const activeOther = findActiveVisitForEmployee(state.visits, existing.employeeId, visitId);
+        if (activeOther) {
+          return {
+            ok: false,
+            error: `Complete your active visit with ${activeOther.customerName} before starting another visit.`,
+          };
+        }
 
-        const startedAt = getCurrentTimeHHMM();
-        const resolvedLocStatus = locationStatus ?? existing.locationStatus ?? 'GPS Unavailable';
-        const auditAt = formatVisitAuditTimestamp(getTodayIsoDate(), startedAt);
-        set((s) => ({
-          visits: s.visits.map((v) =>
-            v.id === visitId
-              ? {
-                  ...v,
-                  status: 'In Progress',
-                  startedAt,
-                  startCoordinates: coordinates ?? v.coordinates,
-                  coordinates: coordinates ?? v.coordinates,
-                  locationStatus: resolvedLocStatus,
-                  auditHistory: [
-                    ...(v.auditHistory ?? []),
-                    {
-                      at: auditAt,
-                      by: actor.user!.name,
-                      action: 'Checked In / Started',
-                      details: `Arrival at ${startedAt} (${resolvedLocStatus})`,
-                    },
-                  ],
+        const startTimestamp = meta?.timestamp && Number.isFinite(Date.parse(meta.timestamp))
+          ? meta.timestamp
+          : new Date().toISOString();
+        const startedAt =
+          formatCapturedTimeInTimeZone(startTimestamp, tz) ?? getCurrentTimeHHMM();
+        const startAccuracyMeters =
+          typeof meta?.accuracyMeters === 'number' &&
+          Number.isFinite(meta.accuracyMeters) &&
+          meta.accuracyMeters >= 0
+            ? Math.round(meta.accuracyMeters)
+            : undefined;
+        const validCoords = isValidCoordinate(coordinates) ? coordinates : undefined;
+        const resolvedLocStatus: FieldVisitRecord['locationStatus'] = validCoords
+          ? (locationStatus ?? 'Verified')
+          : locationStatus === 'Permission Denied'
+            ? 'Permission Denied'
+            : (existing.locationStatus ?? 'GPS Unavailable');
+
+        const customer = existing.customerId
+          ? state.customers.find((c) => c.id === existing.customerId)
+          : undefined;
+        const verification = evaluateVisitLocationVerification({
+          capturedCoordinates: validCoords,
+          accuracyMeters: startAccuracyMeters,
+          customerCoordinates: customer?.coordinates,
+        });
+        const activeAttendance = state.attendance.find(
+          (a) => a.employeeId === existing.employeeId && a.date === today
+        );
+        const auditAt = formatVisitAuditTimestamp(today, startedAt);
+
+        set((s) => {
+          const activeTravel = findActiveTravelForEmployee(
+            s.travelSegments,
+            existing.employeeId
+          );
+          const nextTravelSegments = activeTravel
+            ? s.travelSegments.map((seg) => {
+                if (seg.id !== activeTravel.id) return seg;
+                const sameTenant =
+                  !seg.tenantId || !s.tenantId || seg.tenantId === s.tenantId;
+                const sameDate = seg.date === today;
+                const sameShift =
+                  !seg.attendanceId ||
+                  !activeAttendance?.id ||
+                  seg.attendanceId === activeAttendance.id;
+                const elapsedMins = calculateElapsedMinutesFromTimestamps(
+                  seg.startedAtTimestamp,
+                  startTimestamp
+                );
+                if (!sameTenant || !sameDate || !sameShift) {
+                  return {
+                    ...seg,
+                    status: 'CANCELLED' as const,
+                    cancelReason: 'Interrupted before next shift or visit',
+                    endedAtTimestamp: startTimestamp,
+                    elapsedDurationMinutes: elapsedMins,
+                  };
                 }
-              : v
-          ),
-        }));
+                const rawDistKm =
+                  isValidCoordinate(seg.startCoordinates) && isValidCoordinate(validCoords)
+                    ? calculateDistanceKm(seg.startCoordinates, validCoords)
+                    : null;
+                const distKm =
+                  typeof rawDistKm === 'number' && Number.isFinite(rawDistKm)
+                    ? Number(rawDistKm.toFixed(2))
+                    : undefined;
+                return {
+                  ...seg,
+                  status: 'COMPLETED' as const,
+                  toVisitId: visitId,
+                  toLabel: existing.customerName,
+                  endCoordinates: validCoords,
+                  endAccuracyMeters: startAccuracyMeters,
+                  endedAtTimestamp: startTimestamp,
+                  straightLineDistanceKm: distKm,
+                  elapsedDurationMinutes: elapsedMins,
+                };
+              })
+            : s.travelSegments;
+
+          return {
+            travelSegments: nextTravelSegments,
+            visits: s.visits.map((v) =>
+              v.id === visitId
+                ? {
+                    ...v,
+                    status: 'In Progress',
+                    startedAt,
+                    startTimestamp,
+                    startCoordinates: validCoords ?? v.startCoordinates,
+                    startAccuracyMeters,
+                    coordinates: validCoords ?? v.coordinates,
+                    locationStatus: resolvedLocStatus,
+                    locationVerificationStatus: verification.status,
+                    distanceFromCustomerMeters: verification.distanceFromCustomerMeters,
+                    attendanceId: activeAttendance?.id ?? v.attendanceId,
+                    auditHistory: [
+                      ...(v.auditHistory ?? []),
+                      {
+                        at: auditAt,
+                        by: actor.user!.name,
+                        action: 'Checked In / Started',
+                        details: `Arrival at ${startedAt} (${resolvedLocStatus} • ${verification.status}${
+                          typeof startAccuracyMeters === 'number' ? ` • ±${startAccuracyMeters}m` : ''
+                        })`,
+                      },
+                    ],
+                  }
+                : v
+            ),
+          };
+        });
         return { ok: true };
       },
 
       completeVisit: (
         visitId,
-        { outcome, remarks, coordinates, locationStatus, followUpRequired, nextFollowUpDate, attachmentName },
+        {
+          outcome,
+          remarks,
+          coordinates,
+          locationStatus,
+          followUpRequired,
+          nextFollowUpDate,
+          attachmentName,
+          accuracyMeters,
+          timestamp,
+          quotationId,
+          quotationNumber,
+          salesOrderId,
+          salesOrderNumber,
+        },
         actor
       ) => {
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const existing = get().visits.find((v) => v.id === visitId);
         if (!existing) return { ok: false, error: 'Field visit not found.' };
 
@@ -1714,7 +2051,8 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
             error: 'Only the assigned representative can complete their own field visit.',
           };
         }
-        const today = getTodayIsoDate();
+        const tz = resolveSafeTimeZone(actor.tenant?.timezone);
+        const today = getTodayIsoDate(tz);
         const effStatus = getEffectiveVisitStatus(existing, today);
         if (effStatus !== 'Planned' && effStatus !== 'In Progress') {
           return {
@@ -1733,10 +2071,25 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
           return { ok: false, error: 'Select a valid next follow-up date (YYYY-MM-DD).' };
         }
 
-        const completedAt = getCurrentTimeHHMM();
+        const endTimestamp = timestamp && Number.isFinite(Date.parse(timestamp))
+          ? timestamp
+          : new Date().toISOString();
+        const completedAt =
+          formatCapturedTimeInTimeZone(endTimestamp, tz) ?? getCurrentTimeHHMM();
+        const endAccuracyMeters =
+          typeof accuracyMeters === 'number' &&
+          Number.isFinite(accuracyMeters) &&
+          accuracyMeters >= 0
+            ? Math.round(accuracyMeters)
+            : undefined;
+        const validEndCoords = isValidCoordinate(coordinates) ? coordinates : undefined;
+        const customerStayMinutes = calculateElapsedMinutesFromTimestamps(
+          existing.startTimestamp,
+          endTimestamp
+        );
         const auditAt = formatVisitAuditTimestamp(today, completedAt);
         const resolvedFollowUpDate = followUpRequired ? nextFollowUpDate!.trim() : undefined;
-        const resolvedLocStatus = coordinates
+        const resolvedLocStatus = validEndCoords
           ? (locationStatus ?? 'Verified')
           : locationStatus === 'Permission Denied'
             ? 'Permission Denied'
@@ -1804,21 +2157,74 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
             }
           }
 
+          const activeAttendance = s.attendance.find(
+            (a) => a.employeeId === existing.employeeId && a.date === today
+          );
+          const alreadyCheckedOut = Boolean(activeAttendance?.checkOutTime);
+          let nextTravelSegments = s.travelSegments;
+          if (!alreadyCheckedOut) {
+            const superseded = s.travelSegments.map((seg) => {
+              if (seg.employeeId !== existing.employeeId || seg.status !== 'IN_PROGRESS') {
+                return seg;
+              }
+              return {
+                ...seg,
+                status: 'CANCELLED' as const,
+                cancelReason: 'Superseded by next visit completion',
+                endedAtTimestamp: endTimestamp,
+                elapsedDurationMinutes: calculateElapsedMinutesFromTimestamps(
+                  seg.startedAtTimestamp,
+                  endTimestamp
+                ),
+              };
+            });
+            const pendingSegment: TravelSegmentRecord = {
+              id: `trv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              tenantId: s.tenantId ?? actor.tenant?.id,
+              employeeId: existing.employeeId,
+              employeeName: existing.employeeName,
+              branchId: existing.branchId,
+              date: today,
+              attendanceId: activeAttendance?.id ?? existing.attendanceId,
+              status: 'IN_PROGRESS',
+              fromVisitId: visitId,
+              fromLabel: existing.customerName,
+              startCoordinates: validEndCoords,
+              startAccuracyMeters: endAccuracyMeters,
+              startedAtTimestamp: endTimestamp,
+              locationStatus: validEndCoords
+                ? (locationStatus ?? 'Verified')
+                : locationStatus === 'Permission Denied'
+                  ? 'Permission Denied'
+                  : 'GPS Unavailable',
+            };
+            nextTravelSegments = [pendingSegment, ...superseded];
+          }
+
           return {
             activities: nextActivities,
             tasks: nextTasks,
+            travelSegments: nextTravelSegments,
             visits: s.visits.map((v) =>
               v.id === visitId
                 ? {
                     ...v,
                     status: 'Completed',
                     actualTime: completedAt,
+                    endTimestamp,
+                    endCoordinates: validEndCoords,
+                    endAccuracyMeters,
+                    customerStayMinutes,
+                    quotationId: quotationId ?? v.quotationId,
+                    quotationNumber: quotationNumber ?? v.quotationNumber,
+                    salesOrderId: salesOrderId ?? v.salesOrderId,
+                    salesOrderNumber: salesOrderNumber ?? v.salesOrderNumber,
                     outcome: outcome.trim(),
                     remarks: remarksTrimmed,
                     followUpRequired: Boolean(followUpRequired),
                     nextFollowUpDate: resolvedFollowUpDate,
                     attachmentName: attachmentName?.trim() || v.attachmentName,
-                    coordinates: coordinates ?? v.coordinates,
+                    coordinates: v.startCoordinates ?? validEndCoords ?? v.coordinates,
                     locationStatus: resolvedLocStatus,
                     auditHistory: [
                       ...(v.auditHistory ?? []),
@@ -1841,6 +2247,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const existing = get().visits.find((v) => v.id === visitId);
         if (!existing) return { ok: false, error: 'Field visit not found.' };
 
@@ -1913,6 +2326,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const existing = get().visits.find((v) => v.id === visitId);
         if (!existing) return { ok: false, error: 'Field visit not found.' };
 
@@ -1969,6 +2389,13 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         if (!actor || !actor.user) {
           return { ok: false, error: 'Authentication required.' };
         }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
         const existing = get().visits.find((v) => v.id === visitId);
         if (!existing) return { ok: false, error: 'Field visit not found.' };
 
@@ -2432,6 +2859,514 @@ export const useCrmStore = create<CrmState>()((set, get) => ({
         set((s) => ({ notifications: [rec, ...s.notifications] }));
       },
 
+      startVisitStopTravel: (visitId, stopId, params, actor) => {
+        if (!actor || !actor.user) return { ok: false, error: 'Authentication required.' };
+        const state = get();
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: state.tenantId,
+          attendance: state.attendance,
+        });
+        if (!attCheck.ok) return attCheck;
+        const existing = state.visits.find((v) => v.id === visitId);
+        if (!existing) return { ok: false, error: 'Field visit not found.' };
+        if (existing.status === 'Completed' || existing.status === 'Cancelled') {
+          return { ok: false, error: 'Cannot modify a completed or cancelled visit.' };
+        }
+        if (!canAccessModule(actor.user, 'visits', 'edit', actor.tenant)) {
+          return { ok: false, error: 'You do not have permission to update field stops.' };
+        }
+        const visitScope = getModuleScope(actor.user, 'visits');
+        if (!isRecordInScope(existing, actor.user, visitScope, actor.directReportIds)) {
+          return { ok: false, error: 'This field visit is outside your permitted scope.' };
+        }
+        if (existing.employeeId !== actor.user.id) {
+          return { ok: false, error: 'Only the assigned representative can execute stops.' };
+        }
+        const stops = existing.stops ?? [];
+        const idx = stops.findIndex((st) => st.id === stopId);
+        if (idx < 0) return { ok: false, error: 'Planned stop not found.' };
+        const target = stops[idx];
+        const status = target.status ?? 'Pending';
+        if (status !== 'Pending') {
+          return { ok: false, error: `Cannot start travel for stop with status "${status}".` };
+        }
+        if (idx > 0 && stops.slice(0, idx).some((st) => st.status !== 'Completed')) {
+          return { ok: false, error: 'Complete previous stop(s) before starting this stop.' };
+        }
+        const tz = resolveSafeTimeZone(actor.tenant?.timezone);
+        const today = getTodayIsoDate(tz);
+        const ts =
+          params.timestamp && Number.isFinite(Date.parse(params.timestamp))
+            ? params.timestamp
+            : new Date().toISOString();
+        const nowTime = formatCapturedTimeInTimeZone(ts, tz) ?? getCurrentTimeHHMM();
+        const validCoords = isValidCoordinate(params.coordinates) ? params.coordinates : undefined;
+        const acc =
+          typeof params.accuracyMeters === 'number' && Number.isFinite(params.accuracyMeters) && params.accuracyMeters >= 0
+            ? Math.round(params.accuracyMeters)
+            : undefined;
+        const locStatus: FieldVisitRecord['locationStatus'] = validCoords
+          ? (params.locationStatus ?? 'Verified')
+          : params.locationStatus === 'Permission Denied'
+            ? 'Permission Denied'
+            : 'GPS Unavailable';
+        const auditAt = formatVisitAuditTimestamp(today, nowTime);
+        set((s) => ({
+          visits: s.visits.map((v) =>
+            v.id === visitId
+              ? {
+                  ...v,
+                  locationStatus: locStatus,
+                  stops: (v.stops ?? []).map((st) =>
+                    st.id === stopId
+                      ? {
+                          ...st,
+                          status: 'In Transit' as const,
+                          departedAt: nowTime,
+                          departedAtTimestamp: ts,
+                          departureCoordinates: validCoords,
+                          departureAccuracyMeters: acc,
+                        }
+                      : st
+                  ),
+                  auditHistory: [
+                    ...(v.auditHistory ?? []),
+                    {
+                      at: auditAt,
+                      by: actor.user!.name,
+                      action: 'Stop Travel Started',
+                      details: `Stop ${target.sequence}: ${target.locationName} at ${nowTime} (${locStatus})`,
+                    },
+                  ],
+                }
+              : v
+          ),
+        }));
+        return { ok: true };
+      },
+
+      markVisitStopArrived: (visitId, stopId, params, actor) => {
+        if (!actor || !actor.user) return { ok: false, error: 'Authentication required.' };
+        const state = get();
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: state.tenantId,
+          attendance: state.attendance,
+        });
+        if (!attCheck.ok) return attCheck;
+        const existing = state.visits.find((v) => v.id === visitId);
+        if (!existing) return { ok: false, error: 'Field visit not found.' };
+        if (existing.status === 'Completed' || existing.status === 'Cancelled') {
+          return { ok: false, error: 'Cannot modify a completed or cancelled visit.' };
+        }
+        if (!canAccessModule(actor.user, 'visits', 'edit', actor.tenant)) {
+          return { ok: false, error: 'You do not have permission to update field stops.' };
+        }
+        const visitScope = getModuleScope(actor.user, 'visits');
+        if (!isRecordInScope(existing, actor.user, visitScope, actor.directReportIds)) {
+          return { ok: false, error: 'This field visit is outside your permitted scope.' };
+        }
+        if (existing.employeeId !== actor.user.id) {
+          return { ok: false, error: 'Only the assigned representative can execute stops.' };
+        }
+        const stops = existing.stops ?? [];
+        const idx = stops.findIndex((st) => st.id === stopId);
+        if (idx < 0) return { ok: false, error: 'Planned stop not found.' };
+        const target = stops[idx];
+        if (target.status !== 'In Transit') {
+          return { ok: false, error: 'Start travel to this stop before marking arrived.' };
+        }
+        const tz = resolveSafeTimeZone(actor.tenant?.timezone);
+        const today = getTodayIsoDate(tz);
+        const ts =
+          params.timestamp && Number.isFinite(Date.parse(params.timestamp))
+            ? params.timestamp
+            : new Date().toISOString();
+        const nowTime = formatCapturedTimeInTimeZone(ts, tz) ?? getCurrentTimeHHMM();
+        const validCoords = isValidCoordinate(params.coordinates) ? params.coordinates : undefined;
+        const acc =
+          typeof params.accuracyMeters === 'number' && Number.isFinite(params.accuracyMeters) && params.accuracyMeters >= 0
+            ? Math.round(params.accuracyMeters)
+            : undefined;
+        const prevCoords = target.departureCoordinates;
+        const rawDist =
+          isValidCoordinate(prevCoords) && isValidCoordinate(validCoords)
+            ? calculateDistanceKm(prevCoords, validCoords)
+            : null;
+        const distanceKm =
+          typeof rawDist === 'number' && Number.isFinite(rawDist)
+            ? Number(rawDist.toFixed(2))
+            : undefined;
+        const travelMinutes = calculateElapsedMinutesFromTimestamps(target.departedAtTimestamp, ts);
+        const locStatus: FieldVisitRecord['locationStatus'] = validCoords
+          ? (params.locationStatus ?? 'Verified')
+          : params.locationStatus === 'Permission Denied'
+            ? 'Permission Denied'
+            : 'GPS Unavailable';
+        const auditAt = formatVisitAuditTimestamp(today, nowTime);
+        set((s) => ({
+          visits: s.visits.map((v) =>
+            v.id === visitId
+              ? {
+                  ...v,
+                  locationStatus: locStatus,
+                  stops: (v.stops ?? []).map((st) =>
+                    st.id === stopId
+                      ? {
+                          ...st,
+                          status: 'Arrived' as const,
+                          arrivedAt: nowTime,
+                          arrivedAtTimestamp: ts,
+                          arrivalCoordinates: validCoords,
+                          arrivalAccuracyMeters: acc,
+                          distanceKm,
+                          travelMinutes,
+                        }
+                      : st
+                  ),
+                  auditHistory: [
+                    ...(v.auditHistory ?? []),
+                    {
+                      at: auditAt,
+                      by: actor.user!.name,
+                      action: 'Stop Reached',
+                      details: `Stop ${target.sequence}: ${target.locationName} at ${nowTime}${distanceKm !== undefined ? ` • ${distanceKm} km` : ''} (${locStatus})`,
+                    },
+                  ],
+                }
+              : v
+          ),
+        }));
+        return { ok: true };
+      },
+
+      completeVisitStop: (visitId, stopId, params, actor) => {
+        if (!actor || !actor.user) return { ok: false, error: 'Authentication required.' };
+        const state = get();
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: state.tenantId,
+          attendance: state.attendance,
+        });
+        if (!attCheck.ok) return attCheck;
+        const existing = state.visits.find((v) => v.id === visitId);
+        if (!existing) return { ok: false, error: 'Field visit not found.' };
+        if (existing.status === 'Completed' || existing.status === 'Cancelled') {
+          return { ok: false, error: 'Cannot modify a completed or cancelled visit.' };
+        }
+        if (!canAccessModule(actor.user, 'visits', 'edit', actor.tenant)) {
+          return { ok: false, error: 'You do not have permission to complete field stops.' };
+        }
+        const visitScope = getModuleScope(actor.user, 'visits');
+        if (!isRecordInScope(existing, actor.user, visitScope, actor.directReportIds)) {
+          return { ok: false, error: 'This field visit is outside your permitted scope.' };
+        }
+        if (existing.employeeId !== actor.user.id) {
+          return { ok: false, error: 'Only the assigned representative can complete stops.' };
+        }
+        const stops = existing.stops ?? [];
+        const target = stops.find((st) => st.id === stopId);
+        if (!target) return { ok: false, error: 'Planned stop not found.' };
+        if (target.status !== 'Arrived') {
+          return { ok: false, error: 'Mark arrived at this stop before completing it.' };
+        }
+        const outcomeTrimmed = params.outcome.trim();
+        if (!outcomeTrimmed) return { ok: false, error: 'Stop outcome is required.' };
+        const tz = resolveSafeTimeZone(actor.tenant?.timezone);
+        const today = getTodayIsoDate(tz);
+        const ts =
+          params.timestamp && Number.isFinite(Date.parse(params.timestamp))
+            ? params.timestamp
+            : new Date().toISOString();
+        const nowTime = formatCapturedTimeInTimeZone(ts, tz) ?? getCurrentTimeHHMM();
+        const validCoords = isValidCoordinate(params.coordinates) ? params.coordinates : undefined;
+        const acc =
+          typeof params.accuracyMeters === 'number' && Number.isFinite(params.accuracyMeters) && params.accuracyMeters >= 0
+            ? Math.round(params.accuracyMeters)
+            : undefined;
+        const onSiteMinutes = calculateElapsedMinutesFromTimestamps(target.arrivedAtTimestamp, ts);
+        const auditAt = formatVisitAuditTimestamp(today, nowTime);
+        set((s) => ({
+          visits: s.visits.map((v) => {
+            if (v.id !== visitId) return v;
+            const nextStops: FieldVisitStop[] = (v.stops ?? []).map((st) =>
+              st.id === stopId
+                ? {
+                    ...st,
+                    status: 'Completed' as const,
+                    completedAt: nowTime,
+                    completedAtTimestamp: ts,
+                    completionCoordinates: validCoords,
+                    completionAccuracyMeters: acc,
+                    onSiteMinutes,
+                    outcome: outcomeTrimmed,
+                    remarks: params.remarks?.trim() || undefined,
+                  }
+                : st
+            );
+            return {
+              ...v,
+              stops: nextStops,
+              auditHistory: [
+                ...(v.auditHistory ?? []),
+                {
+                  at: auditAt,
+                  by: actor.user!.name,
+                  action: 'Stop Completed',
+                  details: `Stop ${target.sequence}: ${target.locationName} (${outcomeTrimmed}) at ${nowTime}`,
+                },
+              ],
+            };
+          }),
+        }));
+        return { ok: true };
+      },
+
+      startVisitBreak: (visitId, params, actor) => {
+        if (!actor || !actor.user) return { ok: false, error: 'Authentication required.' };
+        const state = get();
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: state.tenantId,
+          attendance: state.attendance,
+        });
+        if (!attCheck.ok) return attCheck;
+        const existing = state.visits.find((v) => v.id === visitId);
+        if (!existing) return { ok: false, error: 'Field visit not found.' };
+        if (existing.status === 'Completed' || existing.status === 'Cancelled') {
+          return { ok: false, error: 'Cannot modify a completed or cancelled visit.' };
+        }
+        if (!canAccessModule(actor.user, 'visits', 'edit', actor.tenant)) {
+          return { ok: false, error: 'You do not have permission to log breaks.' };
+        }
+        const visitScope = getModuleScope(actor.user, 'visits');
+        if (!isRecordInScope(existing, actor.user, visitScope, actor.directReportIds)) {
+          return { ok: false, error: 'This field visit is outside your permitted scope.' };
+        }
+        if (existing.employeeId !== actor.user.id) {
+          return { ok: false, error: 'Only the assigned representative can log breaks.' };
+        }
+        if ((existing.breaks ?? []).some((b) => !b.endedAt)) {
+          return { ok: false, error: 'End the active break before starting another break.' };
+        }
+        const label = params.label.trim();
+        if (label !== 'Lunch Break' && label !== 'Tea / Short Break') {
+          return { ok: false, error: 'Select a valid break type (Lunch Break or Tea / Short Break).' };
+        }
+        const tz = resolveSafeTimeZone(actor.tenant?.timezone);
+        const today = getTodayIsoDate(tz);
+        const ts =
+          params.timestamp && Number.isFinite(Date.parse(params.timestamp))
+            ? params.timestamp
+            : new Date().toISOString();
+        const nowTime = formatCapturedTimeInTimeZone(ts, tz) ?? getCurrentTimeHHMM();
+        const breakRecord: FieldVisitBreak = {
+          id: `brk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          label,
+          startedAt: nowTime,
+          startedAtTimestamp: ts,
+          coordinates: isValidCoordinate(params.coordinates) ? params.coordinates : undefined,
+        };
+        const auditAt = formatVisitAuditTimestamp(today, nowTime);
+        set((s) => ({
+          visits: s.visits.map((v) =>
+            v.id === visitId
+              ? {
+                  ...v,
+                  breaks: [...(v.breaks ?? []), breakRecord],
+                  auditHistory: [
+                    ...(v.auditHistory ?? []),
+                    { at: auditAt, by: actor.user!.name, action: 'Break Started', details: `${label} at ${nowTime}` },
+                  ],
+                }
+              : v
+          ),
+        }));
+        return { ok: true, breakRecord };
+      },
+
+      endVisitBreak: (visitId, breakId, params, actor) => {
+        if (!actor || !actor.user) return { ok: false, error: 'Authentication required.' };
+        const state = get();
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: state.tenantId,
+          attendance: state.attendance,
+        });
+        if (!attCheck.ok) return attCheck;
+        const existing = state.visits.find((v) => v.id === visitId);
+        if (!existing) return { ok: false, error: 'Field visit not found.' };
+        if (existing.status === 'Completed' || existing.status === 'Cancelled') {
+          return { ok: false, error: 'Cannot modify a completed or cancelled visit.' };
+        }
+        if (!canAccessModule(actor.user, 'visits', 'edit', actor.tenant)) {
+          return { ok: false, error: 'You do not have permission to end breaks.' };
+        }
+        const visitScope = getModuleScope(actor.user, 'visits');
+        if (!isRecordInScope(existing, actor.user, visitScope, actor.directReportIds)) {
+          return { ok: false, error: 'This field visit is outside your permitted scope.' };
+        }
+        if (existing.employeeId !== actor.user.id) {
+          return { ok: false, error: 'Only the assigned representative can end breaks.' };
+        }
+        const target = (existing.breaks ?? []).find((b) => b.id === breakId);
+        if (!target) return { ok: false, error: 'Break record not found.' };
+        if (target.endedAt) return { ok: false, error: 'This break has already ended.' };
+        const tz = resolveSafeTimeZone(actor.tenant?.timezone);
+        const today = getTodayIsoDate(tz);
+        const ts =
+          params.timestamp && Number.isFinite(Date.parse(params.timestamp))
+            ? params.timestamp
+            : new Date().toISOString();
+        const nowTime = formatCapturedTimeInTimeZone(ts, tz) ?? getCurrentTimeHHMM();
+        const durationMinutes = calculateElapsedMinutesFromTimestamps(target.startedAtTimestamp, ts);
+        const auditAt = formatVisitAuditTimestamp(today, nowTime);
+        set((s) => ({
+          visits: s.visits.map((v) =>
+            v.id === visitId
+              ? {
+                  ...v,
+                  breaks: (v.breaks ?? []).map((b) =>
+                    b.id === breakId
+                      ? { ...b, endedAt: nowTime, endedAtTimestamp: ts, durationMinutes }
+                      : b
+                  ),
+                  auditHistory: [
+                    ...(v.auditHistory ?? []),
+                    {
+                      at: auditAt,
+                      by: actor.user!.name,
+                      action: 'Break Ended',
+                      details: `${target.label} ended at ${nowTime}${durationMinutes !== undefined ? ` (${durationMinutes}m)` : ''}`,
+                    },
+                  ],
+                }
+              : v
+          ),
+        }));
+        return { ok: true };
+      },
+
+      startTravel: (params, actor) => {
+        if (!actor || !actor.user) {
+          return { ok: false, error: 'Authentication required.' };
+        }
+        if (!canAccessModule(actor.user, 'visits', 'edit', actor.tenant)) {
+          return { ok: false, error: 'You do not have permission to record travel.' };
+        }
+        const state = get();
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: state.tenantId,
+          attendance: state.attendance,
+        });
+        if (!attCheck.ok) return attCheck;
+        const activeTravel = findActiveTravelForEmployee(state.travelSegments, actor.user.id);
+        if (activeTravel) {
+          return {
+            ok: false,
+            error: `Travel is already in progress from ${activeTravel.fromLabel}.`,
+          };
+        }
+        const activeVisit = findActiveVisitForEmployee(state.visits, actor.user.id);
+        if (activeVisit) {
+          return {
+            ok: false,
+            error: `Complete your active visit with ${activeVisit.customerName} before starting travel.`,
+          };
+        }
+        const tz = resolveSafeTimeZone(actor.tenant?.timezone);
+        const today = getTodayIsoDate(tz);
+        const startedAtTimestamp =
+          params.timestamp && Number.isFinite(Date.parse(params.timestamp))
+            ? params.timestamp
+            : new Date().toISOString();
+        const validCoords = isValidCoordinate(params.coordinates) ? params.coordinates : undefined;
+        const startAccuracyMeters =
+          typeof params.accuracyMeters === 'number' &&
+          Number.isFinite(params.accuracyMeters) &&
+          params.accuracyMeters >= 0
+            ? Math.round(params.accuracyMeters)
+            : undefined;
+        const segment: TravelSegmentRecord = {
+          id: `trv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          tenantId: state.tenantId ?? actor.tenant?.id,
+          employeeId: actor.user.id,
+          employeeName: actor.user.name,
+          branchId: actor.user.branchId ?? '',
+          date: today,
+          status: 'IN_PROGRESS',
+          fromVisitId: params.fromVisitId,
+          toVisitId: params.toVisitId,
+          fromLabel: params.fromLabel.trim() || 'Previous Location',
+          toLabel: params.toLabel?.trim() || undefined,
+          startCoordinates: validCoords,
+          startAccuracyMeters,
+          startedAtTimestamp,
+          locationStatus: validCoords
+            ? (params.locationStatus ?? 'Verified')
+            : params.locationStatus === 'Permission Denied'
+              ? 'Permission Denied'
+              : 'GPS Unavailable',
+        };
+        set((s) => ({ travelSegments: [segment, ...s.travelSegments] }));
+        return { ok: true, segment };
+      },
+
+      cancelTravel: (segmentId, reason, actor) => {
+        if (!actor || !actor.user) {
+          return { ok: false, error: 'Authentication required.' };
+        }
+        if (!canAccessModule(actor.user, 'visits', 'edit', actor.tenant)) {
+          return { ok: false, error: 'You do not have permission to cancel travel.' };
+        }
+        const attCheck = assertMandatoryAttendanceForActor({
+          user: actor.user,
+          tenant: actor.tenant,
+          crmTenantId: get().tenantId,
+          attendance: get().attendance,
+        });
+        if (!attCheck.ok) return attCheck;
+        const existing = get().travelSegments.find((seg) => seg.id === segmentId);
+        if (!existing) return { ok: false, error: 'Travel segment not found.' };
+        if (existing.employeeId !== actor.user.id) {
+          return { ok: false, error: 'Only the assigned representative can cancel this travel segment.' };
+        }
+        if (existing.status !== 'IN_PROGRESS') {
+          return { ok: false, error: `Cannot cancel travel with status "${existing.status}".` };
+        }
+        const trimmedReason = reason.trim();
+        if (!trimmedReason) {
+          return { ok: false, error: 'Cancellation reason is required.' };
+        }
+        const endedAtTimestamp = new Date().toISOString();
+        const elapsedDurationMinutes = calculateElapsedMinutesFromTimestamps(
+          existing.startedAtTimestamp,
+          endedAtTimestamp
+        );
+        set((s) => ({
+          travelSegments: s.travelSegments.map((seg) =>
+            seg.id === segmentId
+              ? {
+                  ...seg,
+                  status: 'CANCELLED',
+                  cancelReason: trimmedReason,
+                  endedAtTimestamp,
+                  elapsedDurationMinutes,
+                }
+              : seg
+          ),
+        }));
+        return { ok: true };
+      },
+
       markNotificationRead: (id) => {
         if (!id) return;
         set((s) => {
@@ -2497,6 +3432,7 @@ useCrmStore.subscribe((state) => {
     tasks: state.tasks,
     attendance: state.attendance,
     visits: state.visits,
+    travelSegments: state.travelSegments,
     leaves: state.leaves,
     leaveBalances: state.leaveBalances,
     notifications: state.notifications,

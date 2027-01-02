@@ -561,4 +561,35 @@ await test('12. Static wiring: AppHeader & NotificationsScreen hydration gates a
   assert.match(headerSrc, /getVisibleNotificationsForTenant/);
 });
 
+await test('13. Duplicate notification bell navigation guard normalizes routes accurately', () => {
+  const isNotificationsPath = (pathname) => {
+    const normalizedPath = pathname
+      .replace(/^\/\(app\)/, '')
+      .replace(/^\/\(tabs\)/, '')
+      .toLowerCase();
+    return normalizedPath === '/notifications' || normalizedPath.startsWith('/notifications/');
+  };
+
+  assert.equal(isNotificationsPath('/notifications'), true);
+  assert.equal(isNotificationsPath('/(app)/notifications'), true);
+  assert.equal(isNotificationsPath('/(tabs)/notifications'), true);
+  assert.equal(isNotificationsPath('/(app)/(tabs)/notifications'), true);
+  assert.equal(isNotificationsPath('/notifications/detail'), true);
+  assert.equal(isNotificationsPath('/(app)/notifications/123'), true);
+  assert.equal(isNotificationsPath('/'), false);
+  assert.equal(isNotificationsPath('/(app)/leads'), false);
+  assert.equal(isNotificationsPath('/(app)/notifications-settings'), false);
+  assert.equal(isNotificationsPath('/(app)/profile'), false);
+
+  const headerSrc = fs.readFileSync(
+    path.join(SRC_ROOT, 'components/layout/AppHeader.tsx'),
+    'utf8'
+  );
+  assert.match(headerSrc, /usePathname/);
+  assert.match(headerSrc, /disabled=\{isOnNotifications\}/);
+  assert.match(headerSrc, /if \(isOnNotifications\) return;/);
+  // Profile avatar handler intentionally untouched in Phase 12
+  assert.match(headerSrc, /onPress=\{\(\) => router\.push\('\/\(app\)\/profile'\)\}/);
+});
+
 console.log(`\nALL ${passed}/${passed} NOTIFICATIONS VERIFICATION TESTS PASSED`);

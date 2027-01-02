@@ -208,6 +208,16 @@ await test('4. Overdue follow-up status, Converted lead exclusion/preselection, 
 await test('5. Store addCallLog and completeCallFollowUp preserve outcome and isolate Alpha vs Beta', async () => {
   memStorage.clear();
   await useCrmStore.getState().hydrateForTenant('alpha');
+  const { useAuthStore } = req('./src/store/useAuthStore.ts');
+  const { TENANT_CONFIGS } = req('./src/data/tenants.ts');
+  const { getTodayIsoDate } = req('./src/utils/date.ts');
+  useAuthStore.setState({ currentUser: exec, activeTenant: TENANT_CONFIGS.alpha });
+  useCrmStore.setState((s) => ({
+    attendance: [
+      { id: 'att-call-test', employeeId: exec.id, employeeName: exec.name, branchId: exec.branchId, date: getTodayIsoDate(TENANT_CONFIGS.alpha.timezone), checkInTime: '09:00', status: 'Present' },
+      ...s.attendance,
+    ],
+  }));
   const before = useCrmStore.getState().calls.length;
   useCrmStore.getState().addCallLog(
     {

@@ -314,6 +314,16 @@ sCheck(attUtil.canPerformPersonalAttendanceShift(vikram, ALPHA_TENANT) === true,
 sCheck(attUtil.canPerformPersonalAttendanceShift(viewOnlyUser, ALPHA_TENANT) === false, 'view-only user blocked from personal shift');
 sCheck(attUtil.canPerformPersonalAttendanceShift({ ...vikram, roleCategory: 'company_super_admin' }, ALPHA_TENANT) === false, 'super admin blocked from personal shift');
 sCheck(attUtil.canPerformPersonalAttendanceShift(inactive, ALPHA_TENANT) === false, 'inactive user blocked from personal shift');
+// Mandatory field-sales managers can always perform personal check-in even without
+// attendance:approve or with company scope, without granting manager approval rights.
+sCheck(
+  attUtil.canPerformPersonalAttendanceShift({ ...vikram, roleCategory: 'sales_manager', rolePermissions: {} }, ALPHA_TENANT) === true,
+  'SM lacking attendance:approve can still perform personal shift'
+);
+sCheck(
+  attUtil.canPerformPersonalAttendanceShift({ ...vikram, roleCategory: 'field_sales_manager' }, ALPHA_TENANT) === true,
+  'FSM can perform personal shift'
+);
 
 // Store rejects view-only user on checkIn
 sCheck(!useCrmStore.getState().checkIn({
@@ -875,6 +885,16 @@ mCheck(attUtil.isAttendanceExemptRoute('/(app)/attendance') === true, '/(app)/at
 mCheck(attUtil.isAttendanceExemptRoute('/attendance') === true, '/attendance exempt');
 mCheck(attUtil.isAttendanceExemptRoute('/(app)/profile') === true, '/(app)/profile exempt');
 mCheck(attUtil.isAttendanceExemptRoute('/(app)/access-denied') === true, '/(app)/access-denied exempt');
+mCheck(attUtil.isAttendanceExemptRoute('/more') === true, '/more exempt');
+mCheck(attUtil.isAttendanceExemptRoute('/(app)/(tabs)/more') === true, '/(app)/(tabs)/more exempt');
+mCheck(attUtil.isAttendanceExemptRoute('/(tabs)/more') === true, '/(tabs)/more exempt');
+mCheck(attUtil.isAttendanceExemptRoute('/more-settings') === false, '/more-settings NOT exempt');
+mCheck(attUtil.isAttendanceExemptRoute('/(app)/customers') === false, '/(app)/customers blocked');
+mCheck(attUtil.isAttendanceExemptRoute('/(app)/leads') === false, '/(app)/leads blocked');
+mCheck(attUtil.isAttendanceExemptRoute('/(app)/visits') === false, '/(app)/visits blocked');
+mCheck(attUtil.isAttendanceExemptRoute('/(app)/quotations') === false, '/(app)/quotations blocked');
+mCheck(attUtil.isAttendanceExemptRoute('/(app)/sales-orders') === false, '/(app)/sales-orders blocked');
+mCheck(attUtil.isAttendanceExemptRoute('/(app)/tasks') === false, '/(app)/tasks blocked');
 mCheck(attUtil.isAttendanceExemptRoute('/(auth)/login') === true, '/(auth)/login exempt');
 mCheck(attUtil.isAttendanceExemptRoute('/(app)/leads/create') === false, '/(app)/leads/create blocked');
 mCheck(attUtil.isAttendanceExemptRoute('/(app)/customers/create') === false, '/(app)/customers/create blocked');
@@ -1044,5 +1064,135 @@ mCheck(layoutSrc.includes('AppState.addEventListener'), 'AppLayout reconciles on
 mCheck(layoutSrc.includes('ConfirmDialog'), 'AppLayout shows attendance-required popup');
 mCheck(screenSrc.includes('inFlightRef'), 'AttendanceScreen guards concurrent double-taps synchronously');
 
-console.log(`MANDATORY_ATTENDANCE_TESTS_PASSED=${mandatoryPassed}`);
+// 8d. Phase 8: Direct store-level enforcement on all 9 legacy no-actor CRM methods
+(async () => {
+  const { useAuthStore } = req('./src/store/useAuthStore.ts');
+  const { getTodayIsoDate } = req('./src/utils/date.ts');
+  const prevAuth = {
+    currentUser: useAuthStore.getState().currentUser,
+    activeTenant: useAuthStore.getState().activeTenant,
+  };
+  await useCrmStore.getState().hydrateForTenant('alpha');
+  const legToday = getTodayIsoDate(ALPHA_TENANT.timezone);
+  const legLead = {
+    id: 'leg-lead-1', code: 'LD-900', leadName: 'Legacy Lead', companyName: 'Leg Co',
+    mobileNumber: '+919999999999', email: 'l@test.com', leadSource: 'Direct',
+    assignedEmployeeId: siddharth.id, assignedEmployeeName: siddharth.name,
+    branchId: 'alpha-b1', status: 'Qualified', notes: '', createdAt: legToday,
+  };
+  const legCust = {
+    id: 'leg-cust-1', code: 'CU-900', businessName: 'Leg Cust', contactPerson: 'Owner',
+    category: 'Retail', phone: '+919999999999', email: 'c@test.com', address: '',
+    city: 'Mumbai', taxId: '', assignedEmployeeId: siddharth.id,
+    assignedEmployeeName: siddharth.name, branchId: 'alpha-b1', status: 'Active',
+    tags: [], notes: '', createdAt: legToday,
+  };
+  const legCall = {
+    targetType: 'customer', customerId: 'leg-cust-1', customerName: 'Leg Cust',
+    contactPerson: 'Owner', phone: '+919999999999', employeeId: siddharth.id,
+    employeeName: siddharth.name, branchId: 'alpha-b1', direction: 'Outbound',
+    outcome: 'Connected', duration: '01:00', remarks: 'Test', date: legToday, time: '10:00',
+  };
+  const legAct = {
+    type: 'meeting', customerId: 'leg-cust-1', customerName: 'Leg Cust',
+    employeeId: siddharth.id, employeeName: siddharth.name, branchId: 'alpha-b1',
+    title: 'Leg Meeting', description: '', date: legToday, time: '11:00', status: 'Pending',
+  };
+
+  // Null / undefined currentUser & missing tenant fail closed (zero state mutation)
+  useAuthStore.setState({ currentUser: null, activeTenant: ALPHA_TENANT });
+  const snapNull = {
+    leads: useCrmStore.getState().leads.length,
+    customers: useCrmStore.getState().customers.length,
+    calls: useCrmStore.getState().calls.length,
+    activities: useCrmStore.getState().activities.length,
+  };
+  useCrmStore.getState().upsertLead(legLead, true);
+  useCrmStore.getState().updateLeadStatus(legLead.id, 'Lost');
+  mCheck(useCrmStore.getState().convertLeadToCustomer(legLead.id) === null, 'null currentUser rejects convertLeadToCustomer');
+  useCrmStore.getState().upsertCustomer(legCust, true);
+  useCrmStore.getState().reassignCustomerOwner(legCust.id, vikram.id, vikram.name);
+  useCrmStore.getState().addCustomerNote(legCust.id, legCust.businessName, siddharth.id, siddharth.name, 'N', 'B');
+  useCrmStore.getState().addCallLog(legCall, false);
+  useCrmStore.getState().completeCallFollowUp('call-missing');
+  useCrmStore.getState().addActivity(legAct);
+  mCheck(
+    useCrmStore.getState().leads.length === snapNull.leads &&
+      useCrmStore.getState().customers.length === snapNull.customers &&
+      useCrmStore.getState().calls.length === snapNull.calls &&
+      useCrmStore.getState().activities.length === snapNull.activities,
+    'all 9 legacy CRM methods fail closed when currentUser is null'
+  );
+
+  useAuthStore.setState({ currentUser: undefined, activeTenant: ALPHA_TENANT });
+  useCrmStore.getState().upsertLead({ ...legLead, id: 'leg-undef' }, true);
+  mCheck(useCrmStore.getState().leads.length === snapNull.leads, 'undefined currentUser rejected');
+
+  useAuthStore.setState({ currentUser: siddharth, activeTenant: null });
+  useCrmStore.getState().upsertCustomer({ ...legCust, id: 'leg-notenant' }, true);
+  mCheck(useCrmStore.getState().customers.length === snapNull.customers, 'missing activeTenant rejected');
+
+  // Unchecked-in SE blocked across all 9 methods (zero state mutation)
+  useAuthStore.setState({ currentUser: siddharth, activeTenant: ALPHA_TENANT });
+  useCrmStore.setState({ attendance: [] });
+  const snap0 = {
+    leads: useCrmStore.getState().leads.length,
+    customers: useCrmStore.getState().customers.length,
+    calls: useCrmStore.getState().calls.length,
+    activities: useCrmStore.getState().activities.length,
+  };
+  useCrmStore.getState().upsertLead(legLead, true);
+  useCrmStore.getState().updateLeadStatus(legLead.id, 'Lost');
+  mCheck(useCrmStore.getState().convertLeadToCustomer(legLead.id) === null, 'legacy convertLeadToCustomer blocked before check-in');
+  useCrmStore.getState().upsertCustomer(legCust, true);
+  useCrmStore.getState().reassignCustomerOwner(legCust.id, vikram.id, vikram.name);
+  useCrmStore.getState().addCustomerNote(legCust.id, legCust.businessName, siddharth.id, siddharth.name, 'Note', 'Body');
+  useCrmStore.getState().addCallLog(legCall, false);
+  useCrmStore.getState().completeCallFollowUp('call-missing');
+  useCrmStore.getState().addActivity(legAct);
+  mCheck(
+    useCrmStore.getState().leads.length === snap0.leads &&
+      useCrmStore.getState().customers.length === snap0.customers &&
+      useCrmStore.getState().calls.length === snap0.calls &&
+      useCrmStore.getState().activities.length === snap0.activities,
+    'all 9 legacy CRM methods leave state untouched before check-in'
+  );
+
+  // Checked-in SE allowed across all 9 methods
+  useCrmStore.setState({
+    attendance: [
+      { id: 'leg-att-1', employeeId: siddharth.id, employeeName: siddharth.name, branchId: 'alpha-b1', date: legToday, checkInTime: '09:00', status: 'Present' },
+    ],
+  });
+  useCrmStore.getState().upsertLead(legLead, true);
+  mCheck(useCrmStore.getState().leads.some((l) => l.id === legLead.id), 'legacy upsertLead succeeds when checked in');
+  useCrmStore.getState().upsertCustomer(legCust, true);
+  mCheck(useCrmStore.getState().customers.some((c) => c.id === legCust.id), 'legacy upsertCustomer succeeds when checked in');
+  useCrmStore.getState().addCallLog(legCall, false);
+  mCheck(useCrmStore.getState().calls.some((c) => c.customerId === legCust.id), 'legacy addCallLog succeeds when checked in');
+  useCrmStore.getState().addActivity(legAct);
+  mCheck(useCrmStore.getState().activities.some((a) => a.title === 'Leg Meeting'), 'legacy addActivity succeeds when checked in');
+
+  // Checked-out SE blocked again
+  useCrmStore.setState((s) => ({
+    attendance: s.attendance.map((a) => (a.id === 'leg-att-1' ? { ...a, checkOutTime: '17:30' } : a)),
+  }));
+  const countAfterCheckout = useCrmStore.getState().leads.length;
+  useCrmStore.getState().upsertLead({ ...legLead, id: 'leg-lead-2' }, true);
+  mCheck(useCrmStore.getState().leads.length === countAfterCheckout, 'legacy upsertLead blocked after checkout');
+  mCheck(useCrmStore.getState().convertLeadToCustomer(legLead.id) === null, 'legacy convertLeadToCustomer blocked after checkout');
+
+  // Tenant mismatch fails closed
+  useCrmStore.setState((s) => ({
+    attendance: s.attendance.map((a) => (a.id === 'leg-att-1' ? { ...a, checkOutTime: undefined } : a)),
+  }));
+  useAuthStore.setState({ currentUser: siddharth, activeTenant: { ...ALPHA_TENANT, id: 'beta' } });
+  const countMismatch = useCrmStore.getState().customers.length;
+  useCrmStore.getState().upsertCustomer({ ...legCust, id: 'leg-cust-2' }, true);
+  mCheck(useCrmStore.getState().customers.length === countMismatch, 'legacy upsertCustomer blocked on tenant mismatch');
+
+  // Restore auth state
+  useAuthStore.setState(prevAuth);
+  console.log(`MANDATORY_ATTENDANCE_TESTS_PASSED=${mandatoryPassed}`);
+})();
 console.log('ALL_ATTENDANCE_VERIFICATION_OK=1');

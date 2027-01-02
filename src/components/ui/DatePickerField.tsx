@@ -75,6 +75,8 @@ interface DatePickerFieldProps {
   accentColor?: string;
   allowClear?: boolean;
   disabled?: boolean;
+  minDate?: string; // 'YYYY-MM-DD' inclusive lower bound
+  maxDate?: string; // 'YYYY-MM-DD' inclusive upper bound
   timeZone?: string;
   containerStyle?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
@@ -87,6 +89,8 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
   accentColor = '#4F46E5',
   allowClear = true,
   disabled = false,
+  minDate,
+  maxDate,
   timeZone = 'Asia/Kolkata',
   containerStyle,
   accessibilityLabel = 'Select date filter',
@@ -216,12 +220,18 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
                 const iso = toIsoDateString(viewYear, viewMonth, day);
                 const isSelected = value === iso;
                 const isToday = todayIso === iso;
+                const isOutOfRange = Boolean(
+                  (minDate && iso < minDate) || (maxDate && iso > maxDate)
+                );
                 return (
                   <Pressable
                     key={iso}
                     accessibilityRole="button"
                     accessibilityLabel={formatDisplayDate(iso)}
+                    accessibilityState={{ disabled: isOutOfRange, selected: isSelected }}
+                    disabled={isOutOfRange}
                     onPress={() => {
+                      if (isOutOfRange) return;
                       onChange(iso);
                       setOpen(false);
                     }}
@@ -229,6 +239,7 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
                       styles.dayCell,
                       isToday && !isSelected && [styles.todayCell, { borderColor: accentColor }],
                       isSelected && { backgroundColor: accentColor },
+                      isOutOfRange && styles.dayCellDisabled,
                     ]}
                   >
                     <Text
@@ -236,6 +247,7 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
                         styles.dayText,
                         isToday && !isSelected && { color: accentColor, fontWeight: '700' },
                         isSelected && { color: COLORS.white, fontWeight: '700' },
+                        isOutOfRange && styles.dayTextDisabled,
                       ]}
                     >
                       {day}
@@ -246,15 +258,25 @@ export const DatePickerField: React.FC<DatePickerFieldProps> = ({
             </View>
 
             <View style={styles.footer}>
-              <Pressable
-                onPress={() => {
-                  onChange(todayIso);
-                  setOpen(false);
-                }}
-                style={styles.footerBtn}
-              >
-                <Text style={[styles.footerBtnText, { color: accentColor }]}>Today</Text>
-              </Pressable>
+              {(() => {
+                const todayDisabled = Boolean(
+                  (minDate && todayIso < minDate) || (maxDate && todayIso > maxDate)
+                );
+                return (
+                  <Pressable
+                    disabled={todayDisabled}
+                    accessibilityState={{ disabled: todayDisabled }}
+                    onPress={() => {
+                      if (todayDisabled) return;
+                      onChange(todayIso);
+                      setOpen(false);
+                    }}
+                    style={[styles.footerBtn, todayDisabled && { opacity: 0.4 }]}
+                  >
+                    <Text style={[styles.footerBtnText, { color: accentColor }]}>Today</Text>
+                  </Pressable>
+                );
+              })()}
               <View style={styles.footerRight}>
                 {allowClear && value ? (
                   <Pressable
@@ -379,6 +401,9 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.full,
     marginVertical: 1,
   },
+  dayCellDisabled: {
+    opacity: 0.3,
+  },
   todayCell: {
     borderWidth: 1.5,
   },
@@ -386,6 +411,9 @@ const styles = StyleSheet.create({
     fontSize: FONT_SIZE.xs,
     color: COLORS.textPrimary,
     fontWeight: '500',
+  },
+  dayTextDisabled: {
+    color: COLORS.textMuted,
   },
   footer: {
     flexDirection: 'row',

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Building2, LogOut, Mail, MapPin, Phone, Shield } from 'lucide-react-native';
+import { TenantLogoMark } from '@/components/branding/Logos';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { Button } from '@/components/ui/Button';
 import { Card, CardHeader } from '@/components/ui/Card';
@@ -50,7 +51,12 @@ export const ProfileScreen: React.FC = () => {
             <View style={styles.infoRow}>
               <Building2 size={16} color={COLORS.textMuted} />
               <Text style={styles.infoLabel}>Workspace</Text>
-              <Text style={styles.infoVal}>{tenant?.name} ({tenant?.code})</Text>
+              <View style={styles.workspaceVal}>
+                <TenantLogoMark tenant={tenant} size={22} />
+                <Text style={styles.workspaceName} numberOfLines={1}>
+                  {tenant ? `${tenant.name} (${tenant.code})` : '—'}
+                </Text>
+              </View>
             </View>
             <View style={styles.infoRow}>
               <Mail size={16} color={COLORS.textMuted} />
@@ -86,7 +92,7 @@ export const ProfileScreen: React.FC = () => {
 
       <ConfirmDialog
         visible={confirmOpen}
-        title="Sign out of Garments CRM?"
+        title="Sign out of Resonira ERP?"
         description="Your saved session on this device will be cleared."
         confirmLabel="Sign Out"
         destructive
@@ -115,4 +121,6 @@ const styles = StyleSheet.create({
   infoRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   infoLabel: { width: 88, fontSize: FONT_SIZE.xs, color: COLORS.textMuted, fontWeight: '600' },
   infoVal: { flex: 1, fontSize: FONT_SIZE.xs, color: COLORS.textPrimary, fontWeight: '600', textAlign: 'right' },
+  workspaceVal: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 6, minWidth: 0 },
+  workspaceName: { fontSize: FONT_SIZE.xs, color: COLORS.textPrimary, fontWeight: '600', flexShrink: 1 },
 });

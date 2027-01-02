@@ -230,6 +230,16 @@ await test('5. formatDialablePhone, isValidFollowUpTime, and hasDuplicateOpenFol
 await test('6. Store follow-up scheduling/completion updates live counts and isolates Alpha vs Beta', async () => {
   memStorage.clear();
   await useCrmStore.getState().hydrateForTenant('alpha');
+  const { useAuthStore } = req('./src/store/useAuthStore.ts');
+  const { TENANT_CONFIGS } = req('./src/data/tenants.ts');
+  const { getTodayIsoDate } = req('./src/utils/date.ts');
+  useAuthStore.setState({ currentUser: exec, activeTenant: TENANT_CONFIGS.alpha });
+  useCrmStore.setState((s) => ({
+    attendance: [
+      { id: 'att-lead-test', employeeId: exec.id, employeeName: exec.name, branchId: exec.branchId, date: getTodayIsoDate(TENANT_CONFIGS.alpha.timezone), checkInTime: '09:00', status: 'Present' },
+      ...s.attendance,
+    ],
+  }));
   const execLeads = filterByDataScope(useCrmStore.getState().leads, exec, 'assigned', []);
   assert.ok(execLeads.length > 0);
   const targetLead = execLeads[0];
@@ -321,6 +331,16 @@ await test('8. Sequential generateCustomerCode, ensureUniqueCustomerCode, and is
   // Store-level upsertCustomer revalidates colliding candidate codes
   memStorage.clear();
   await useCrmStore.getState().hydrateForTenant('alpha');
+  const { useAuthStore: authStoreT8 } = req('./src/store/useAuthStore.ts');
+  const { TENANT_CONFIGS: tcT8 } = req('./src/data/tenants.ts');
+  const { getTodayIsoDate: todayT8 } = req('./src/utils/date.ts');
+  authStoreT8.setState({ currentUser: exec, activeTenant: tcT8.alpha });
+  useCrmStore.setState((s) => ({
+    attendance: [
+      { id: 'att-lead-t8', employeeId: exec.id, employeeName: exec.name, branchId: exec.branchId, date: todayT8(tcT8.alpha.timezone), checkInTime: '09:00', status: 'Present' },
+      ...s.attendance,
+    ],
+  }));
   const existingCode = useCrmStore.getState().customers[0].code;
   const expectedNext = generateCustomerCode('alpha', useCrmStore.getState().customers);
   useCrmStore.getState().upsertCustomer(
@@ -448,6 +468,16 @@ await test('10. Lead code prefix, +91 phone formatting, email regex, branch name
   // Standalone note persists as type: 'note' and does NOT inflate open follow-up counts
   memStorage.clear();
   await useCrmStore.getState().hydrateForTenant('alpha');
+  const { useAuthStore } = req('./src/store/useAuthStore.ts');
+  const { TENANT_CONFIGS } = req('./src/data/tenants.ts');
+  const { getTodayIsoDate } = req('./src/utils/date.ts');
+  useAuthStore.setState({ currentUser: exec, activeTenant: TENANT_CONFIGS.alpha });
+  useCrmStore.setState((s) => ({
+    attendance: [
+      { id: 'att-lead-test', employeeId: exec.id, employeeName: exec.name, branchId: exec.branchId, date: getTodayIsoDate(TENANT_CONFIGS.alpha.timezone), checkInTime: '09:00', status: 'Present' },
+      ...s.attendance,
+    ],
+  }));
   const execLeads = filterByDataScope(useCrmStore.getState().leads, exec, 'assigned', []);
   const targetLead = execLeads[0];
   const openBefore = getScopedOpenLeadFollowUps(useCrmStore.getState().activities, execLeads, '2026-12-25').length;

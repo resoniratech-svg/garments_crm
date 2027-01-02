@@ -19,13 +19,14 @@ export default function TabsLayout() {
         tabBarStyle: {
           backgroundColor: COLORS.surface,
           borderTopColor: COLORS.borderLight,
-          height: 54 + bottomInset,
+          height: 62 + bottomInset,
           paddingTop: 6,
           paddingBottom: bottomInset,
         },
         tabBarLabelStyle: {
           fontSize: 11,
           fontWeight: '600',
+          lineHeight: 14,
         },
       }}
     >

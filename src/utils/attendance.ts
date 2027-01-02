@@ -39,6 +39,10 @@ export function canPerformPersonalAttendanceShift(
   ) {
     return false;
   }
+  // Mandatory field-sales roles (SE, SM, FSM) must always be able to perform
+  // their own personal check-in / check-out without requiring attendance:approve
+  // or non-company manager approval scope.
+  if (isMandatoryAttendanceRole(user)) return true;
   const attScope = getModuleScope(user, 'attendance');
   if (attScope === 'company') return false;
   if (canAccessModule(user, 'attendance', 'create', tenant)) return true;
@@ -136,12 +140,14 @@ export function isAttendanceExemptRoute(pathname?: string | null): boolean {
   if (!clean || clean === '/' || clean.startsWith('/(auth)') || clean.startsWith('/login') || clean.startsWith('/forgot-password')) {
     return true;
   }
-  const normalized = clean.replace(/^\/\(app\)/, '');
+  const normalized = clean.replace(/^\/\(app\)/, '').replace(/^\/\(tabs\)/, '');
   return (
     normalized === '/attendance' ||
     normalized.startsWith('/attendance/') ||
     normalized === '/profile' ||
     normalized.startsWith('/profile/') ||
+    normalized === '/more' ||
+    normalized.startsWith('/more/') ||
     normalized === '/access-denied'
   );
 }

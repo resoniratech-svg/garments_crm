@@ -166,6 +166,7 @@ export interface TenantConfig {
   legalName: string;
   sectorDescriptor: string;
   logoVariant: 'hex' | 'prism' | 'orbit';
+  logoUrl?: string;
   theme: TenantTheme;
   currency: string;
   currencySymbol: string;
@@ -341,6 +342,7 @@ export interface CustomerRecord {
   convertedFromLeadCode?: string;
   leadSource?: string;
   leadConvertedAt?: string;
+  coordinates?: { lat: number; lng: number };
 }
 
 export type CallOutcome =
@@ -475,6 +477,78 @@ export interface FieldVisitAuditEntry {
   details?: string;
 }
 
+export type LocationVerificationStatus =
+  | 'VERIFIED'
+  | 'LOCATION_MISMATCH'
+  | 'LOW_ACCURACY'
+  | 'GPS_UNAVAILABLE'
+  | 'PENDING_VERIFICATION';
+
+export type TravelSegmentStatus = 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+
+export interface TravelSegmentRecord {
+  id: string;
+  tenantId?: string;
+  employeeId: string;
+  employeeName: string;
+  branchId: string;
+  date: string;
+  attendanceId?: string;
+  status: TravelSegmentStatus;
+  fromVisitId?: string;
+  toVisitId?: string;
+  fromLabel: string;
+  toLabel?: string;
+  startCoordinates?: { lat: number; lng: number };
+  endCoordinates?: { lat: number; lng: number };
+  startAccuracyMeters?: number;
+  endAccuracyMeters?: number;
+  startedAtTimestamp: string;
+  endedAtTimestamp?: string;
+  straightLineDistanceKm?: number;
+  elapsedDurationMinutes?: number;
+  locationStatus?: 'Verified' | 'Permission Denied' | 'GPS Unavailable';
+  cancelReason?: string;
+}
+
+export interface FieldVisitStop {
+  id: string;
+  sequence: number;
+  locationName: string;
+  taskTitle?: string;
+  customerId?: string;
+  customerName?: string;
+  departedAt?: string;
+  departedAtTimestamp?: string;
+  departureCoordinates?: { lat: number; lng: number };
+  departureAccuracyMeters?: number;
+  arrivedAt?: string;
+  arrivedAtTimestamp?: string;
+  arrivalCoordinates?: { lat: number; lng: number };
+  arrivalAccuracyMeters?: number;
+  completedAt?: string;
+  completedAtTimestamp?: string;
+  completionCoordinates?: { lat: number; lng: number };
+  completionAccuracyMeters?: number;
+  distanceKm?: number;
+  travelMinutes?: number;
+  onSiteMinutes?: number;
+  outcome?: string;
+  remarks?: string;
+  status?: 'Pending' | 'In Transit' | 'Arrived' | 'Completed';
+}
+
+export interface FieldVisitBreak {
+  id: string;
+  label: string;
+  startedAt: string;
+  startedAtTimestamp?: string;
+  endedAt?: string;
+  endedAtTimestamp?: string;
+  durationMinutes?: number;
+  coordinates?: { lat: number; lng: number };
+}
+
 export interface FieldVisitRecord {
   id: string;
   entityType?: 'customer' | 'lead';
@@ -490,9 +564,25 @@ export interface FieldVisitRecord {
   instructions?: string;
   plannedDate: string;
   plannedTime: string;
+  startLocationName?: string;
+  stops?: FieldVisitStop[];
+  breaks?: FieldVisitBreak[];
   startedAt?: string;
   startCoordinates?: { lat: number; lng: number };
+  startAccuracyMeters?: number;
+  startTimestamp?: string;
   actualTime?: string;
+  endCoordinates?: { lat: number; lng: number };
+  endAccuracyMeters?: number;
+  endTimestamp?: string;
+  customerStayMinutes?: number;
+  locationVerificationStatus?: LocationVerificationStatus;
+  distanceFromCustomerMeters?: number;
+  attendanceId?: string;
+  quotationId?: string;
+  quotationNumber?: string;
+  salesOrderId?: string;
+  salesOrderNumber?: string;
   outcome?: string;
   cancelReason?: string;
   remarks: string;
