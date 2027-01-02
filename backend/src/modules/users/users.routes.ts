@@ -63,6 +63,7 @@ const createUserSchema = z
     authorizedWorkingModes: z.array(salesWorkingModeSchema).max(2).optional(),
     defaultWorkingMode: salesWorkingModeSchema.nullable().optional(),
     reportingManagerId: uuidSchema.nullable().optional(),
+    directReportIds: z.array(uuidSchema).max(200).optional(),
     employmentType: z
       .enum(["FULL_TIME", "PART_TIME", "CONTRACT", "INTERN", "CONSULTANT"])
       .nullable()
@@ -96,6 +97,7 @@ const updateUserSchema = z.object({
   authorizedWorkingModes: z.array(salesWorkingModeSchema).max(2).optional(),
   defaultWorkingMode: salesWorkingModeSchema.nullable().optional(),
   reportingManagerId: uuidSchema.nullable().optional(),
+  directReportIds: z.array(uuidSchema).max(200).optional(),
   employmentType: z
     .enum(["FULL_TIME", "PART_TIME", "CONTRACT", "INTERN", "CONSULTANT"])
     .nullable()

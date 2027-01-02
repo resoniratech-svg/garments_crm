@@ -36,6 +36,7 @@ export interface CreateTenantUserInput {
   authorizedWorkingModes?: SalesWorkingMode[];
   defaultWorkingMode?: SalesWorkingMode | null;
   reportingManagerId?: string | null;
+  directReportIds?: string[];
   employmentType?: EmploymentType | null;
   status?: "ACTIVE" | "INACTIVE";
   roleId?: string;
@@ -58,10 +59,52 @@ export interface UpdateTenantUserInput {
   authorizedWorkingModes?: SalesWorkingMode[];
   defaultWorkingMode?: SalesWorkingMode | null;
   reportingManagerId?: string | null;
+  directReportIds?: string[];
   employmentType?: EmploymentType | null;
   status?: UserStatus;
   roleId?: string;
   roleCodes?: string[];
+}
+
+/**
+ * Syncs direct reports (Field/Store Executives) under a Sales Manager inside a transaction.
+ */
+async function syncSalesManagerDirectReports(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  managerUserId: string,
+  isSalesManager: boolean,
+  directReportIds: readonly string[]
+): Promise<void> {
+  const uniqueIds = Array.from(new Set(directReportIds)).filter((id) => id !== managerUserId);
+  if (!isSalesManager && uniqueIds.length > 0) {
+    throw new BadRequestError(
+      "Direct report assignment in employee form is only supported for Sales Managers"
+    );
+  }
+  if (uniqueIds.length > 0) {
+    const validUsers = await tx.user.findMany({
+      where: { tenantId, id: { in: uniqueIds } },
+      select: { id: true },
+    });
+    if (validUsers.length !== uniqueIds.length) {
+      throw new BadRequestError("One or more assigned executives do not belong to this tenant");
+    }
+  }
+  await tx.user.updateMany({
+    where: {
+      tenantId,
+      reportingManagerId: managerUserId,
+      ...(uniqueIds.length > 0 ? { id: { notIn: uniqueIds } } : {}),
+    },
+    data: { reportingManagerId: null },
+  });
+  if (uniqueIds.length > 0) {
+    await tx.user.updateMany({
+      where: { tenantId, id: { in: uniqueIds } },
+      data: { reportingManagerId: managerUserId },
+    });
+  }
 }
 
 export interface UserPermissionOverrideInput {
@@ -647,6 +690,16 @@ export async function createTenantUser(actor: TenantRequestContext, input: Creat
       });
     }
 
+    if (input.directReportIds !== undefined) {
+      await syncSalesManagerDirectReports(
+        tx,
+        tenantId,
+        user.id,
+        roles.some((r) => r.code === "SALES_MANAGER"),
+        input.directReportIds
+      );
+    }
+
     await tx.tenantAuditLog.create({
       data: {
         tenantId,
@@ -860,6 +913,17 @@ export async function updateTenantUser(
           })),
         });
       }
+    }
+
+    if (input.directReportIds !== undefined) {
+      const effectiveCodes = nextRoles ? nextRoles.map((r) => r.code) : targetRoleCodes;
+      await syncSalesManagerDirectReports(
+        tx,
+        tenantId,
+        targetUserId,
+        effectiveCodes.includes("SALES_MANAGER"),
+        input.directReportIds
+      );
     }
 
     if ((input.status && input.status !== "ACTIVE") || newPasswordHash !== undefined) {

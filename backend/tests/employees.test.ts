@@ -291,4 +291,93 @@ describe("Employee Creation, Locations, Invitations & Status Controls", () => {
       .set("Authorization", `Bearer ${activeToken}`);
     assert.equal(afterDeactivateMe.status, 401);
   });
+
+  it("Assigns Field Executives and Store Executives under multiple Sales Managers via directReportIds", async () => {
+    const feRes = await request(app)
+      .post("/api/v1/users")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        fullName: "Field Exec One",
+        email: `fe1-${runSuffix}@emp.invalid`,
+        phone: "0911223381",
+        password: TEST_PASSWORD,
+        roleId: rolesByCode.get("SALES_EXECUTIVE"),
+        branchId,
+      });
+    assert.equal(feRes.status, 201);
+    const fieldExecId = feRes.body.data.id as string;
+
+    const seRes = await request(app)
+      .post("/api/v1/users")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        fullName: "Store Exec One",
+        email: `se1-${runSuffix}@emp.invalid`,
+        phone: "0911223382",
+        password: TEST_PASSWORD,
+        roleId: rolesByCode.get("STORE_EXECUTIVE"),
+        branchId,
+        storeId,
+        authorizedStoreIds: [storeId],
+        authorizedWorkingModes: ["IN_HOUSE"],
+        defaultWorkingMode: "IN_HOUSE",
+      });
+    assert.equal(seRes.status, 201);
+    const storeExecId = seRes.body.data.id as string;
+
+    // Create Sales Manager 1 with both executives assigned
+    const mgr1Res = await request(app)
+      .post("/api/v1/users")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        fullName: "Sales Manager Alpha",
+        email: `sm1-${runSuffix}@emp.invalid`,
+        phone: "0911223383",
+        password: TEST_PASSWORD,
+        roleId: rolesByCode.get("SALES_MANAGER"),
+        branchId,
+        directReportIds: [fieldExecId, storeExecId],
+      });
+    assert.equal(mgr1Res.status, 201);
+    const mgr1Id = mgr1Res.body.data.id as string;
+
+    const list1 = await request(app)
+      .get("/api/v1/users")
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    const feAfter1 = list1.body.data.find((u: { id: string }) => u.id === fieldExecId);
+    const seAfter1 = list1.body.data.find((u: { id: string }) => u.id === storeExecId);
+    assert.equal(feAfter1.reportingManagerId, mgr1Id);
+    assert.equal(seAfter1.reportingManagerId, mgr1Id);
+
+    // Create Sales Manager 2 and assign Store Exec to Manager 2
+    const mgr2Res = await request(app)
+      .post("/api/v1/users")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        fullName: "Sales Manager Beta",
+        email: `sm2-${runSuffix}@emp.invalid`,
+        phone: "0911223384",
+        password: TEST_PASSWORD,
+        roleId: rolesByCode.get("SALES_MANAGER"),
+        branchId,
+        directReportIds: [storeExecId],
+      });
+    assert.equal(mgr2Res.status, 201);
+    const mgr2Id = mgr2Res.body.data.id as string;
+
+    // Update Manager 1 to unassign Field Exec (empty list)
+    const updMgr1 = await request(app)
+      .patch(`/api/v1/users/${mgr1Id}`)
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({ directReportIds: [] });
+    assert.equal(updMgr1.status, 200);
+
+    const list2 = await request(app)
+      .get("/api/v1/users")
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    const feAfter2 = list2.body.data.find((u: { id: string }) => u.id === fieldExecId);
+    const seAfter2 = list2.body.data.find((u: { id: string }) => u.id === storeExecId);
+    assert.equal(feAfter2.reportingManagerId, null);
+    assert.equal(seAfter2.reportingManagerId, mgr2Id);
+  });
 });
