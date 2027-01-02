@@ -161,7 +161,6 @@ export const AuditLogsPage: React.FC = () => {
                   <th className="py-3 px-3">User</th>
                   <th className="py-3 px-3">Role</th>
                   <th className="py-3 px-3">Module</th>
-                  <th className="py-3 px-3">Record</th>
                   <th className="py-3 px-3">Action</th>
                   <th className="py-3 px-3">Summary</th>
                   <th className="py-3 px-4">Outcome</th>
@@ -181,9 +180,6 @@ export const AuditLogsPage: React.FC = () => {
                     </td>
                     <td className="py-3 px-3 whitespace-nowrap">
                       <StatusPill tone="neutral" hideIcon>{a.module}</StatusPill>
-                    </td>
-                    <td className="py-3 px-3 font-mono text-[13px] text-slate-700 whitespace-nowrap">
-                      {a.recordRef}
                     </td>
                     <td className="py-3 px-3 font-medium text-slate-900 whitespace-nowrap">
                       {a.action}

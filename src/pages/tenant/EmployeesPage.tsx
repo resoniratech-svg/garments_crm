@@ -193,6 +193,8 @@ export const EmployeesPage: React.FC = () => {
   const [returnToViewAfterSave, setReturnToViewAfterSave] = useState(false);
   const [draft, setDraft] = useState<EmployeeRecord | null>(null);
   const [selectedRoleId, setSelectedRoleId] = useState<string>('');
+  const [assignedExecutiveIds, setAssignedExecutiveIds] = useState<string[]>([]);
+  const [execAssignSearch, setExecAssignSearch] = useState('');
   const [empPassword, setEmpPassword] = useState('');
   const [empConfirmPassword, setEmpConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -394,6 +396,8 @@ export const EmployeesPage: React.FC = () => {
     setFormMode('create');
     setReturnToViewAfterSave(false);
     setSelectedRoleId('');
+    setAssignedExecutiveIds([]);
+    setExecAssignSearch('');
     setEmpPassword('');
     setEmpConfirmPassword('');
     setShowPassword(false);
@@ -442,6 +446,12 @@ export const EmployeesPage: React.FC = () => {
     setFormMode('edit');
     setReturnToViewAfterSave(returnToView);
     setSelectedRoleId(matchedTpl?.id ?? '');
+    setAssignedExecutiveIds(
+      employees
+        .filter((e) => e.reportingManagerId === emp.id && isSalesExecutiveRole(e.roleCategory))
+        .map((e) => e.id)
+    );
+    setExecAssignSearch('');
     setEmpPassword('');
     setEmpConfirmPassword('');
     setShowPassword(false);
@@ -603,6 +613,9 @@ export const EmployeesPage: React.FC = () => {
                 }
               : {}),
             reportingManagerId: draft.reportingManagerId || null,
+            ...(draft.roleCategory === 'sales_manager'
+              ? { directReportIds: assignedExecutiveIds }
+              : {}),
             status: draft.status === 'active' ? 'ACTIVE' : 'INACTIVE',
             roleId: selectedRoleId,
           },
@@ -632,6 +645,9 @@ export const EmployeesPage: React.FC = () => {
                 }
               : {}),
             reportingManagerId: draft.reportingManagerId || null,
+            ...(draft.roleCategory === 'sales_manager'
+              ? { directReportIds: assignedExecutiveIds }
+              : {}),
             status: draft.status === 'active' ? 'ACTIVE' : 'INACTIVE',
             ...(selectedRoleId ? { roleId: selectedRoleId } : {}),
             ...(empPassword ? { password: empPassword } : {}),
@@ -1282,6 +1298,31 @@ export const EmployeesPage: React.FC = () => {
                     </div>
                   </div>
                 )}
+                {viewEmp.roleCategory === 'sales_manager' && (() => {
+                  const directExecs = employees.filter(
+                    (e) => e.reportingManagerId === viewEmp.id && isSalesExecutiveRole(e.roleCategory)
+                  );
+                  return (
+                    <div className="sm:col-span-2">
+                      <span className="block font-semibold text-slate-700 mb-1">
+                        Assigned Executives ({directExecs.length})
+                      </span>
+                      <div className="min-h-9 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-900 font-medium">
+                        {directExecs.length === 0 ? (
+                          <span className="text-slate-500 font-normal">None assigned yet</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {directExecs.map((ex) => (
+                              <StatusPill key={ex.id} tone="neutral" hideIcon>
+                                {ex.name} ({ex.roleLabel})
+                              </StatusPill>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1686,6 +1727,87 @@ export const EmployeesPage: React.FC = () => {
                                   </select>
                                 </div>
                               )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    {draft.roleCategory === 'sales_manager' && (() => {
+                      const q = execAssignSearch.trim().toLowerCase();
+                      const selectableExecs = employees.filter(
+                        (e) =>
+                          e.status === 'active' &&
+                          e.id !== draft.id &&
+                          isSalesExecutiveRole(e.roleCategory) &&
+                          (!q ||
+                            e.name.toLowerCase().includes(q) ||
+                            e.roleLabel.toLowerCase().includes(q) ||
+                            (e.storeName ?? '').toLowerCase().includes(q) ||
+                            (e.branchName ?? '').toLowerCase().includes(q))
+                      );
+                      return (
+                        <div className="sm:col-span-2 p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                              <p className="text-xs font-semibold text-slate-800">
+                                Assign Field & Store Executives ({assignedExecutiveIds.length} selected)
+                              </p>
+                              <p className="text-[11.5px] text-slate-500">
+                                Select executives managed directly by this Sales Manager.
+                              </p>
+                            </div>
+                            <input
+                              type="text"
+                              value={execAssignSearch}
+                              onChange={(e) => setExecAssignSearch(e.target.value)}
+                              placeholder="Search executive..."
+                              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs sm:w-44"
+                            />
+                          </div>
+                          {selectableExecs.length === 0 ? (
+                            <p className="text-xs text-slate-500 py-2">
+                              No active Field or Store Executives available.
+                            </p>
+                          ) : (
+                            <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg bg-white divide-y divide-slate-100">
+                              {selectableExecs.map((ex) => {
+                                const checked = assignedExecutiveIds.includes(ex.id);
+                                const otherMgr =
+                                  ex.reportingManagerId && ex.reportingManagerId !== draft.id
+                                    ? ex.reportingManagerName || 'Another Manager'
+                                    : null;
+                                return (
+                                  <label
+                                    key={ex.id}
+                                    className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-slate-50 cursor-pointer text-xs"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="font-semibold text-slate-900 truncate">
+                                        {ex.name}{' '}
+                                        <span className="font-normal text-slate-500">
+                                          • {ex.roleLabel}
+                                        </span>
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 truncate">
+                                        {ex.storeName || ex.branchName || 'HQ'}
+                                        {otherMgr ? ` • Currently: ${otherMgr}` : ''}
+                                      </p>
+                                    </div>
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() =>
+                                        setAssignedExecutiveIds((prev) =>
+                                          checked
+                                            ? prev.filter((id) => id !== ex.id)
+                                            : [...prev, ex.id]
+                                        )
+                                      }
+                                      className="rounded border-slate-300 text-accent shrink-0"
+                                    />
+                                  </label>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
