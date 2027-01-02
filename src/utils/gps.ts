@@ -32,6 +32,12 @@ export function getTodayIsoDate(): string {
   ).padStart(2, '0')}`;
 }
 
+export function isShiftRestrictedExecutiveRole(roleCategory?: RoleCategory | null): boolean {
+  return (
+    roleCategory === 'field_sales_executive' || roleCategory === 'store_sales_executive'
+  );
+}
+
 export function isFieldStaffCheckInRole(roleCategory?: RoleCategory | null): boolean {
   return Boolean(roleCategory && FIELD_STAFF_CHECKIN_ROLES.includes(roleCategory));
 }
@@ -39,14 +45,16 @@ export function isFieldStaffCheckInRole(roleCategory?: RoleCategory | null): boo
 export function hasSalesExecutiveCheckedInToday(
   roleCategory?: RoleCategory | null,
   employeeId?: string | null,
-  attendanceRecords: Array<{ employeeId: string; date: string }> = [],
+  attendanceRecords: Array<{ employeeId: string; date: string; checkOutTime?: string }> = [],
   todayDate: string = getTodayIsoDate()
 ): boolean {
-  if (roleCategory !== 'field_sales_executive' && roleCategory !== 'store_sales_executive') {
+  if (!isShiftRestrictedExecutiveRole(roleCategory)) {
     return true;
   }
   if (!employeeId) return false;
-  return attendanceRecords.some((a) => a.employeeId === employeeId && a.date === todayDate);
+  return attendanceRecords.some(
+    (a) => a.employeeId === employeeId && a.date === todayDate && !a.checkOutTime
+  );
 }
 
 export function calculateDistanceKm(

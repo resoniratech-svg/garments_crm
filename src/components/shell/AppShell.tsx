@@ -22,10 +22,15 @@ import {
 import { usePermissions } from '@/hooks/usePermissions';
 import { PLATFORM_NAV_SECTIONS, TENANT_NAV_SECTIONS } from '@/config/navigation';
 import { ResoniraLogoMark, TenantLogoMark, cn } from '@/components/branding/Logos';
-import { StatusPill } from '@/components/ui/primitives';
+import { ConfirmDialog, StatusPill } from '@/components/ui/primitives';
 import { CommandSearchModal } from '@/components/shell/CommandSearchModal';
 import { NotificationsDrawer } from '@/components/shell/NotificationsDrawer';
-import { captureBrowserGps, getTodayIsoDate, isFieldStaffCheckInRole } from '@/utils/gps';
+import {
+  captureBrowserGps,
+  getTodayIsoDate,
+  isFieldStaffCheckInRole,
+  isShiftRestrictedExecutiveRole,
+} from '@/utils/gps';
 import { apiRequest } from '@/services/apiClient';
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -38,6 +43,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const allAttendance = useAppStore((s) => s.tenantAttendance[s.activeTenantId] ?? []);
   const checkInAttendance = useAppStore((s) => s.checkInAttendance);
   const checkOutAttendance = useAppStore((s) => s.checkOutAttendance);
+  const syncMyShiftStatus = useAppStore((s) => s.syncMyShiftStatus);
 
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const setMobileMenuOpen = useAppStore((s) => s.setMobileMenuOpen);
@@ -52,11 +58,24 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const { can, hasCapability, tenant } = usePermissions();
   const [shiftBannerDismissed, setShiftBannerDismissed] = useState(false);
   const [checkingShiftGps, setCheckingShiftGps] = useState(false);
+  const [confirmCheckOutOpen, setConfirmCheckOutOpen] = useState(false);
   const [liveUnreadCount, setLiveUnreadCount] = useState(0);
   const navigate = useNavigate();
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const canReadNotifications = environment === 'tenant' && can('notifications', 'view');
+
+  useEffect(() => {
+    if (environment !== 'tenant' || !isFieldStaffCheckInRole(currentUser?.roleCategory)) return;
+    void syncMyShiftStatus();
+    const handleFocus = () => {
+      void syncMyShiftStatus();
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [environment, currentUser?.id, currentUser?.roleCategory, activeTenantId, syncMyShiftStatus]);
 
   useEffect(() => {
     if (!canReadNotifications) return;
@@ -395,11 +414,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                         setCheckingShiftGps(true);
                         try {
                           const gps = await captureBrowserGps();
-                          checkInAttendance(
+                          await checkInAttendance(
                             gps.permissionDenied,
                             undefined,
                             gps.coordinates,
-                            gps.unavailable
+                            gps.unavailable,
+                            {
+                              accuracyMeters: gps.accuracyMeters,
+                              capturedAddress: gps.capturedAddress,
+                            }
                           );
                         } finally {
                           setCheckingShiftGps(false);
@@ -418,10 +441,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                       type="button"
                       disabled={checkingShiftGps}
                       onClick={async () => {
+                        if (isShiftRestrictedExecutiveRole(currentUser?.roleCategory)) {
+                          setConfirmCheckOutOpen(true);
+                          return;
+                        }
                         setCheckingShiftGps(true);
                         try {
                           const gps = await captureBrowserGps();
-                          checkOutAttendance(todayRecord.id, undefined, gps.coordinates);
+                          await checkOutAttendance(todayRecord.id, undefined, gps.coordinates, {
+                            accuracyMeters: gps.accuracyMeters,
+                            capturedAddress: gps.capturedAddress,
+                          });
                         } finally {
                           setCheckingShiftGps(false);
                         }
@@ -435,7 +465,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 }
                 return (
                   <StatusPill tone="success" className="hidden md:inline-flex shrink-0">
-                    Shift Done
+                    Shift Done ({todayRecord.checkInTime} → {todayRecord.checkOutTime})
                   </StatusPill>
                 );
               })()}
@@ -556,56 +586,111 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           {environment === 'tenant' &&
             isFieldStaffCheckInRole(currentUser?.roleCategory) &&
             can('attendance', 'view') &&
-            (!shiftBannerDismissed || isSalesExecutiveRole(currentUser?.roleCategory)) &&
-            !allAttendance.some(
-              (a) => a.employeeId === currentUser?.id && a.date === getTodayIsoDate()
-            ) && (
-              <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-950">
-                  <MapPin className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
-                  <span>
-                    <strong>Shift Not Started:</strong>{' '}
-                    {isSalesExecutiveRole(currentUser?.roleCategory) && activeWorkingMode === 'IN_HOUSE'
-                      ? 'Please Check In to record your store shift attendance today.'
-                      : 'Please Check In with GPS before logging or completing field visits today.'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={checkingShiftGps}
-                    onClick={async () => {
-                      setCheckingShiftGps(true);
-                      try {
-                        const gps = await captureBrowserGps();
-                        checkInAttendance(
-                          gps.permissionDenied,
-                          undefined,
-                          gps.coordinates,
-                          gps.unavailable
-                        );
-                      } finally {
-                        setCheckingShiftGps(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    {checkingShiftGps ? 'Capturing GPS...' : 'Check In Now'}
-                  </button>
-                  {!isSalesExecutiveRole(currentUser?.roleCategory) && (
-                    <button
-                      type="button"
-                      onClick={() => setShiftBannerDismissed(true)}
-                      aria-label="Dismiss shift reminder"
-                      className="p-1 rounded-md text-amber-700 hover:bg-amber-100"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+            (!shiftBannerDismissed || isShiftRestrictedExecutiveRole(currentUser?.roleCategory)) &&
+            (() => {
+              const todayRec = allAttendance.find(
+                (a) => a.employeeId === currentUser?.id && a.date === getTodayIsoDate()
+              );
+              if (!todayRec) {
+                return (
+                  <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-950">
+                      <MapPin className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+                      <span>
+                        <strong>Shift Not Started (Read-Only Mode):</strong>{' '}
+                        {isShiftRestrictedExecutiveRole(currentUser?.roleCategory)
+                          ? 'Please Check In before adding, editing, or deleting any records. You can still view details.'
+                          : 'Please Check In with GPS to start tracking today’s shift.'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={checkingShiftGps}
+                        onClick={async () => {
+                          setCheckingShiftGps(true);
+                          try {
+                            const gps = await captureBrowserGps();
+                            await checkInAttendance(
+                              gps.permissionDenied,
+                              undefined,
+                              gps.coordinates,
+                              gps.unavailable,
+                              {
+                                accuracyMeters: gps.accuracyMeters,
+                                capturedAddress: gps.capturedAddress,
+                              }
+                            );
+                          } finally {
+                            setCheckingShiftGps(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        {checkingShiftGps ? 'Capturing GPS...' : 'Check In Now'}
+                      </button>
+                      {!isShiftRestrictedExecutiveRole(currentUser?.roleCategory) && (
+                        <button
+                          type="button"
+                          onClick={() => setShiftBannerDismissed(true)}
+                          aria-label="Dismiss shift reminder"
+                          className="p-1 rounded-md text-amber-700 hover:bg-amber-100"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              if (
+                todayRec.checkOutTime &&
+                isShiftRestrictedExecutiveRole(currentUser?.roleCategory)
+              ) {
+                return (
+                  <div className="mb-5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 text-xs text-slate-800">
+                      <LogOut className="w-4 h-4 text-slate-500 shrink-0" />
+                      <span>
+                        <strong>
+                          Shift Checked Out ({todayRec.checkInTime} → {todayRec.checkOutTime}):
+                        </strong>{' '}
+                        Your shift attendance is recorded. Actions are locked in read-only mode until your next check-in.
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+              return null;
+            })()}
+          <ConfirmDialog
+            open={confirmCheckOutOpen}
+            onClose={() => setConfirmCheckOutOpen(false)}
+            onConfirm={() => {
+              const todayRec = allAttendance.find(
+                (a) => a.employeeId === currentUser?.id && a.date === getTodayIsoDate()
+              );
+              setConfirmCheckOutOpen(false);
+              if (!todayRec) return;
+              void (async () => {
+                setCheckingShiftGps(true);
+                try {
+                  const gps = await captureBrowserGps();
+                  await checkOutAttendance(todayRec.id, undefined, gps.coordinates, {
+                    accuracyMeters: gps.accuracyMeters,
+                    capturedAddress: gps.capturedAddress,
+                  });
+                } finally {
+                  setCheckingShiftGps(false);
+                }
+              })();
+            }}
+            title="Check Out & End Shift?"
+            description="Once you check out, creating, editing, or deleting records will be locked in read-only mode until your next shift check-in."
+            confirmLabel="Check Out Now"
+            tone="danger"
+          />
           {children}
         </main>
 

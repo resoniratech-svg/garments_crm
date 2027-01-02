@@ -27,6 +27,7 @@ import {
   getGoogleMapsPointUrl,
   getTodayIsoDate,
   isFieldStaffCheckInRole,
+  isShiftRestrictedExecutiveRole,
 } from '@/utils/gps';
 import {
   Button,
@@ -35,6 +36,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   Drawer,
   EmptyState,
   PageHeader,
@@ -44,11 +46,20 @@ import {
 export const AttendancePage: React.FC = () => {
   const navigate = useNavigate();
   const addToast = useAppStore((s) => s.addToast);
+  const storeCheckInAttendance = useAppStore((s) => s.checkInAttendance);
+  const storeCheckOutAttendance = useAppStore((s) => s.checkOutAttendance);
   const { user, tenant, can, scopeOf, hasCapability } = usePermissions();
+  const todayStoreKey = getTodayIsoDate();
+  const storeTodayShift = useAppStore((s) =>
+    (s.tenantAttendance[s.activeTenantId] ?? []).find(
+      (a) => a.employeeId === user?.id && a.date === todayStoreKey
+    )
+  );
 
   const [scopedRecords, setScopedRecords] = useState<AttendanceRecord[]>([]);
   const [allLeaves, setAllLeaves] = useState<LeaveRecord[]>([]);
   const [checkingGps, setCheckingGps] = useState(false);
+  const [confirmCheckOutOpen, setConfirmCheckOutOpen] = useState(false);
   const [savingAction, setSavingAction] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [ownershipFilter, setOwnershipFilter] = useState<'all' | 'mine' | 'team'>('all');
@@ -88,7 +99,7 @@ export const AttendancePage: React.FC = () => {
 
   useEffect(() => {
     loadAttendanceData();
-  }, [loadAttendanceData]);
+  }, [loadAttendanceData, storeTodayShift?.checkInTime, storeTodayShift?.checkOutTime]);
 
   const ownershipFilteredRecords = useMemo(() => {
     if (attScope === 'own' || ownershipFilter === 'all') return scopedRecords;
@@ -153,30 +164,41 @@ export const AttendancePage: React.FC = () => {
     setCheckingGps(true);
     try {
       const gps = await captureBrowserGps();
-      const locationStatus = gps.permissionDenied
-        ? 'PERMISSION_DENIED'
-        : gps.unavailable
-        ? 'GPS_UNAVAILABLE'
-        : 'VERIFIED';
-      await apiRequest('/attendance/check-in', {
-        method: 'POST',
-        body: {
-          date: getTodayIsoDate(),
-          locationStatus,
-          lat: gps.coordinates?.lat ?? null,
-          lng: gps.coordinates?.lng ?? null,
-          accuracyMeters: gps.accuracyMeters ?? null,
-          capturedAddress: gps.capturedAddress ?? null,
-        },
-      });
-      await loadAttendanceData();
-      addToast({ title: 'Checked in successfully', tone: 'success' });
-    } catch (err) {
-      addToast({
-        title: 'Check-in failed',
-        description: err instanceof ApiError ? err.message : 'Unable to record check-in.',
-        tone: 'error',
-      });
+      const res = await storeCheckInAttendance(
+        gps.permissionDenied,
+        undefined,
+        gps.coordinates,
+        gps.unavailable,
+        {
+          accuracyMeters: gps.accuracyMeters,
+          capturedAddress: gps.capturedAddress,
+        }
+      );
+      if (res.ok) {
+        await loadAttendanceData();
+      }
+    } finally {
+      setCheckingGps(false);
+    }
+  };
+
+  const performCheckOut = async () => {
+    if (!todayMyRecord) return;
+    setCheckingGps(true);
+    try {
+      const gps = await captureBrowserGps();
+      const res = await storeCheckOutAttendance(
+        todayMyRecord.id,
+        undefined,
+        gps.coordinates,
+        {
+          accuracyMeters: gps.accuracyMeters,
+          capturedAddress: gps.capturedAddress,
+        }
+      );
+      if (res.ok) {
+        await loadAttendanceData();
+      }
     } finally {
       setCheckingGps(false);
     }
@@ -184,30 +206,11 @@ export const AttendancePage: React.FC = () => {
 
   const handleCheckOut = async () => {
     if (!todayMyRecord) return;
-    setCheckingGps(true);
-    try {
-      const gps = await captureBrowserGps();
-      await apiRequest('/attendance/check-out', {
-        method: 'POST',
-        body: {
-          date: todayMyRecord.date,
-          lat: gps.coordinates?.lat ?? null,
-          lng: gps.coordinates?.lng ?? null,
-          accuracyMeters: gps.accuracyMeters ?? null,
-          capturedAddress: gps.capturedAddress ?? null,
-        },
-      });
-      await loadAttendanceData();
-      addToast({ title: 'Checked out successfully', tone: 'success' });
-    } catch (err) {
-      addToast({
-        title: 'Check-out failed',
-        description: err instanceof ApiError ? err.message : 'Unable to record check-out.',
-        tone: 'error',
-      });
-    } finally {
-      setCheckingGps(false);
+    if (isShiftRestrictedExecutiveRole(user.roleCategory)) {
+      setConfirmCheckOutOpen(true);
+      return;
     }
+    await performCheckOut();
   };
 
   const handleExportCsv = () => {
@@ -759,6 +762,18 @@ export const AttendancePage: React.FC = () => {
           </div>
         )}
       </Drawer>
+      <ConfirmDialog
+        open={confirmCheckOutOpen}
+        onClose={() => setConfirmCheckOutOpen(false)}
+        onConfirm={() => {
+          setConfirmCheckOutOpen(false);
+          void performCheckOut();
+        }}
+        title="Check Out & End Shift?"
+        description="Once you check out, creating, editing, or deleting records will be locked in read-only mode until your next shift check-in."
+        confirmLabel="Check Out Now"
+        tone="danger"
+      />
     </div>
   );
 };

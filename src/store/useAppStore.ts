@@ -152,7 +152,12 @@ import {
   fetchAuthorizedAssetBlobUrl,
   getStoredTokens,
   saveStoredTokens,
+  setOnShiftGateError,
 } from '@/services/apiClient';
+import {
+  type BackendAttendancePayload,
+  backendAttendanceToFrontend,
+} from '@/services/crmMapper';
 import {
   type BackendPlatformAdminPayload,
   type BackendTenantAuthPayload,
@@ -408,6 +413,7 @@ interface AppState {
     reminderSet: boolean;
   }) => void;
   completeFollowUpActivity: (activityId: string, completionNotes?: string) => void;
+  syncMyShiftStatus: () => Promise<void>;
   checkInAttendance: (
     locationDenied: boolean,
     simulatedTime?: string,
@@ -418,16 +424,16 @@ interface AppState {
       capturedAddress?: string;
       captureStatus?: AttendanceRecord['locationStatus'];
     }
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string; record?: AttendanceRecord }>;
   checkOutAttendance: (
-    attendanceId: string,
+    attendanceId?: string,
     simulatedTime?: string,
     coordinates?: { lat: number; lng: number },
     gpsMeta?: {
       accuracyMeters?: number;
       capturedAddress?: string;
     }
-  ) => void;
+  ) => Promise<{ ok: boolean; error?: string; record?: AttendanceRecord }>;
   requestAttendanceCorrection: (attendanceId: string, requestedCheckOut: string, reason: string) => void;
   reviewAttendanceCorrection: (attendanceId: string, decision: 'Approved' | 'Rejected') => void;
   requestLeave: (params: {
@@ -1123,6 +1129,7 @@ export const useAppStore = create<AppState>()(
         tenantExtendedSettings: { ...s.tenantExtendedSettings, [tenant.id]: s.tenantExtendedSettings[tenant.id] ?? emptyAS.settings },
         resolvedApprovalIds: { ...s.resolvedApprovalIds, [tenant.id]: s.resolvedApprovalIds[tenant.id] ?? [] },
       }));
+      await get().syncMyShiftStatus().catch(() => undefined);
       get().addToast({
         title: `Signed in to ${tenant.name}`,
         description: `${user.name} (${user.roleLabel})`,
@@ -1326,6 +1333,7 @@ export const useAppStore = create<AppState>()(
         tenantExtendedSettings: { ...s.tenantExtendedSettings, [tenant.id]: s.tenantExtendedSettings[tenant.id] ?? emptyAS.settings },
         resolvedApprovalIds: { ...s.resolvedApprovalIds, [tenant.id]: s.resolvedApprovalIds[tenant.id] ?? [] },
       }));
+      void get().syncMyShiftStatus().catch(() => undefined);
       void (async () => {
         const patch: Partial<TenantConfig> = {};
         if (payload.tenant.branding?.logoFileId) {
@@ -3317,10 +3325,41 @@ export const useAppStore = create<AppState>()(
     });
   },
 
-  checkInAttendance: (locationDenied, simulatedTime, coordinates, gpsUnavailable, gpsMeta) => {
+  syncMyShiftStatus: async () => {
+    const state = get();
+    if (state.environment !== 'tenant' || !state.currentUser || !state.activeTenantId) return;
+    const tid = state.activeTenantId;
+    const uid = state.currentUser.id;
+    const todayDate = getTodayIsoDate();
+    try {
+      const res = await apiRequest<{
+        date: string;
+        shiftState: 'NOT_CHECKED_IN' | 'CHECKED_IN' | 'CHECKED_OUT';
+        isShiftGated: boolean;
+        record: BackendAttendancePayload | null;
+      }>(`/attendance/my-status?date=${encodeURIComponent(todayDate)}`);
+      const targetDate = res.date || todayDate;
+      const mapped = res.record ? backendAttendanceToFrontend(res.record) : null;
+      set((s) => {
+        const existing = (s.tenantAttendance[tid] ?? []).filter(
+          (a) => !(a.employeeId === uid && a.date === targetDate)
+        );
+        return {
+          tenantAttendance: {
+            ...s.tenantAttendance,
+            [tid]: mapped ? [mapped, ...existing] : existing,
+          },
+        };
+      });
+    } catch {
+      // Non-fatal; caller retains current view until next sync.
+    }
+  },
+
+  checkInAttendance: async (locationDenied, simulatedTime, coordinates, gpsUnavailable, gpsMeta) => {
     const tid = get().activeTenantId;
     const user = get().currentUser;
-    if (!user) return;
+    if (!user) return { ok: false, error: 'Not authenticated' };
     const now = new Date();
     const timeStr =
       simulatedTime && /^\d{2}:\d{2}$/.test(simulatedTime)
@@ -3328,52 +3367,68 @@ export const useAppStore = create<AppState>()(
         : `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const [hh, mm] = timeStr.split(':').map(Number);
     const isLate = hh > 9 || (hh === 9 && mm > 30);
-    const locationStatus: AttendanceRecord['locationStatus'] =
-      gpsMeta?.captureStatus ??
-      (locationDenied
-        ? 'Permission Denied'
-        : coordinates
-          ? 'Verified'
-          : gpsUnavailable
-            ? 'GPS Unavailable'
-            : 'Verified');
+    const backendLocationStatus = locationDenied
+      ? 'PERMISSION_DENIED'
+      : coordinates
+        ? 'VERIFIED'
+        : gpsUnavailable
+          ? 'GPS_UNAVAILABLE'
+          : 'VERIFIED';
 
-    const record: AttendanceRecord = {
-      id: `${tid}-att-${Date.now().toString(36)}`,
-      employeeId: user.id,
-      employeeName: user.name,
-      branchId: user.branchId ?? `${tid}-b1`,
-      branchName: user.branchName ?? 'HQ',
-      date: getTodayIsoDate(),
-      checkInTime: timeStr,
-      status: isLate ? 'Late Arrival' : 'Present',
-      locationStatus,
-      coordinates: !locationDenied ? coordinates : undefined,
-      accuracyMeters: !locationDenied ? gpsMeta?.accuracyMeters : undefined,
-      capturedAddress: !locationDenied ? gpsMeta?.capturedAddress : undefined,
-    };
-
-    set((s) => ({
-      tenantAttendance: {
-        ...s.tenantAttendance,
-        [tid]: [record, ...(s.tenantAttendance[tid] ?? [])],
-      },
-    }));
-
-    get().addToast({
-      title: `Checked in at ${timeStr} (${isLate ? 'Late Arrival' : 'Present'})`,
-      description: locationDenied
-        ? 'Recorded without GPS (location permission denied).'
-        : gpsUnavailable && !coordinates
-          ? `Checked in without live GPS (${record.branchName}).`
-          : coordinates
-            ? `${gpsMeta?.capturedAddress ? `${gpsMeta.capturedAddress} • ` : ''}(${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}${gpsMeta?.accuracyMeters ? ` ±${gpsMeta.accuracyMeters}m` : ''})`
-            : `Branch GPS verified (${record.branchName}).`,
-      tone: locationDenied || gpsUnavailable || isLate ? 'warning' : 'success',
-    });
+    try {
+      const res = await apiRequest<BackendAttendancePayload>('/attendance/check-in', {
+        method: 'POST',
+        body: {
+          date: getTodayIsoDate(),
+          locationStatus: backendLocationStatus,
+          lat: !locationDenied ? (coordinates?.lat ?? null) : null,
+          lng: !locationDenied ? (coordinates?.lng ?? null) : null,
+          isLateArrival: isLate,
+        },
+      });
+      const mapped = backendAttendanceToFrontend(res);
+      if (!locationDenied && gpsMeta?.accuracyMeters !== undefined) {
+        mapped.accuracyMeters = gpsMeta.accuracyMeters;
+      }
+      if (!locationDenied && gpsMeta?.capturedAddress) {
+        mapped.capturedAddress = gpsMeta.capturedAddress;
+      }
+      set((s) => {
+        const filtered = (s.tenantAttendance[tid] ?? []).filter(
+          (a) => !(a.employeeId === mapped.employeeId && a.date === mapped.date)
+        );
+        return {
+          tenantAttendance: {
+            ...s.tenantAttendance,
+            [tid]: [mapped, ...filtered],
+          },
+        };
+      });
+      get().addToast({
+        title: `Checked in at ${mapped.checkInTime} (${mapped.status})`,
+        description: locationDenied
+          ? 'Recorded without GPS (location permission denied).'
+          : gpsUnavailable && !coordinates
+            ? `Checked in without live GPS (${mapped.branchName}).`
+            : coordinates
+              ? `${gpsMeta?.capturedAddress ? `${gpsMeta.capturedAddress} • ` : ''}(${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}${gpsMeta?.accuracyMeters ? ` ±${gpsMeta.accuracyMeters}m` : ''})`
+              : `Shift recorded (${mapped.branchName}).`,
+        tone: locationDenied || gpsUnavailable || isLate ? 'warning' : 'success',
+      });
+      return { ok: true, record: mapped };
+    } catch (err) {
+      await get().syncMyShiftStatus();
+      const message = err instanceof ApiError ? err.message : 'Unable to record check-in.';
+      get().addToast({
+        title: 'Check-In Failed',
+        description: message,
+        tone: 'error',
+      });
+      return { ok: false, error: message };
+    }
   },
 
-  checkOutAttendance: (attendanceId, simulatedTime, coordinates, gpsMeta) => {
+  checkOutAttendance: async (_attendanceId, simulatedTime, coordinates, gpsMeta) => {
     const tid = get().activeTenantId;
     const now = new Date();
     const timeStr =
@@ -3383,31 +3438,52 @@ export const useAppStore = create<AppState>()(
     const [hh] = timeStr.split(':').map(Number);
     const isEarly = hh < 17;
 
-    set((s) => ({
-      tenantAttendance: {
-        ...s.tenantAttendance,
-        [tid]: (s.tenantAttendance[tid] ?? []).map((a) =>
-          a.id === attendanceId
-            ? {
-                ...a,
-                checkOutTime: timeStr,
-                status: isEarly ? 'Early Check-Out' : 'Checked Out',
-                checkOutCoordinates: coordinates ?? a.checkOutCoordinates,
-                checkOutAccuracyMeters: gpsMeta?.accuracyMeters ?? a.checkOutAccuracyMeters,
-                checkOutCapturedAddress: gpsMeta?.capturedAddress ?? a.checkOutCapturedAddress,
-              }
-            : a
-        ),
-      },
-    }));
-
-    get().addToast({
-      title: `Checked out at ${timeStr} (${isEarly ? 'Early Check-Out' : 'Checked Out'})`,
-      description: coordinates
-        ? `${gpsMeta?.capturedAddress ? `${gpsMeta.capturedAddress} • ` : ''}(${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)})`
-        : undefined,
-      tone: isEarly ? 'warning' : 'success',
-    });
+    try {
+      const res = await apiRequest<BackendAttendancePayload>('/attendance/check-out', {
+        method: 'POST',
+        body: {
+          date: getTodayIsoDate(),
+          lat: coordinates?.lat ?? null,
+          lng: coordinates?.lng ?? null,
+          earlyCheckOut: isEarly,
+        },
+      });
+      const mapped = backendAttendanceToFrontend(res);
+      if (gpsMeta?.accuracyMeters !== undefined) {
+        mapped.checkOutAccuracyMeters = gpsMeta.accuracyMeters;
+      }
+      if (gpsMeta?.capturedAddress) {
+        mapped.checkOutCapturedAddress = gpsMeta.capturedAddress;
+      }
+      set((s) => {
+        const filtered = (s.tenantAttendance[tid] ?? []).filter(
+          (a) => !(a.employeeId === mapped.employeeId && a.date === mapped.date)
+        );
+        return {
+          tenantAttendance: {
+            ...s.tenantAttendance,
+            [tid]: [mapped, ...filtered],
+          },
+        };
+      });
+      get().addToast({
+        title: `Checked out at ${mapped.checkOutTime ?? timeStr} (${mapped.status})`,
+        description: coordinates
+          ? `${gpsMeta?.capturedAddress ? `${gpsMeta.capturedAddress} • ` : ''}(${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)})`
+          : 'Your shift has ended. Actions are now read-only until your next check-in.',
+        tone: isEarly ? 'warning' : 'success',
+      });
+      return { ok: true, record: mapped };
+    } catch (err) {
+      await get().syncMyShiftStatus();
+      const message = err instanceof ApiError ? err.message : 'Unable to record check-out.';
+      get().addToast({
+        title: 'Check-Out Failed',
+        description: message,
+        tone: 'error',
+      });
+      return { ok: false, error: message };
+    }
   },
 
   requestAttendanceCorrection: (attendanceId, requestedCheckOut, reason) => {
@@ -8824,3 +8900,13 @@ export const useAppStore = create<AppState>()(
     }
   )
 );
+
+setOnShiftGateError((code, message) => {
+  const state = useAppStore.getState();
+  state.addToast({
+    title: code === 'SHIFT_CHECKED_OUT' ? 'Shift Already Checked Out' : 'Check-In Required',
+    description: message,
+    tone: 'warning',
+  });
+  void state.syncMyShiftStatus();
+});

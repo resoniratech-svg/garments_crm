@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
 
+import { getTodayIsoDate } from '@/utils/gps';
+
 export type AuthEnvironment = 'platform' | 'tenant';
 
 export interface StoredAuthTokens {
@@ -48,6 +50,15 @@ export function clearStoredTokens(): void {
 let onSessionExpiredCallback: (() => void) | null = null;
 export function setOnSessionExpired(cb: () => void): void {
   onSessionExpiredCallback = cb;
+}
+
+let onShiftGateErrorCallback:
+  | ((code: 'CHECK_IN_REQUIRED' | 'SHIFT_CHECKED_OUT', message: string) => void)
+  | null = null;
+export function setOnShiftGateError(
+  cb: (code: 'CHECK_IN_REQUIRED' | 'SHIFT_CHECKED_OUT', message: string) => void
+): void {
+  onShiftGateErrorCallback = cb;
 }
 
 let refreshInFlight: Promise<string | null> | null = null;
@@ -123,6 +134,9 @@ export async function apiRequest<T>(
     if (stored?.accessToken) {
       reqHeaders.set('Authorization', `Bearer ${stored.accessToken}`);
     }
+    if (!reqHeaders.has('X-Client-Date')) {
+      reqHeaders.set('X-Client-Date', getTodayIsoDate());
+    }
   }
 
   const res = await fetch(url, {
@@ -150,14 +164,18 @@ export async function apiRequest<T>(
 
   if (!res.ok) {
     const errObj = payload?.error ?? {};
-    throw new ApiError(
-      res.status,
-      typeof errObj.code === 'string' ? errObj.code : 'REQUEST_FAILED',
+    const errCode = typeof errObj.code === 'string' ? errObj.code : 'REQUEST_FAILED';
+    const errMsg =
       typeof errObj.message === 'string'
         ? errObj.message
-        : `Request failed with status ${res.status}`,
-      errObj.details
-    );
+        : `Request failed with status ${res.status}`;
+    if (
+      res.status === 403 &&
+      (errCode === 'CHECK_IN_REQUIRED' || errCode === 'SHIFT_CHECKED_OUT')
+    ) {
+      onShiftGateErrorCallback?.(errCode, errMsg);
+    }
+    throw new ApiError(res.status, errCode, errMsg, errObj.details);
   }
 
   if (payload && typeof payload === 'object' && 'data' in payload) {
