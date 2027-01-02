@@ -171,8 +171,12 @@ import {
 import {
   type BackendBranchPayload,
   type BackendStorePayload,
+  type BackendUserPayload,
+  type UsersListResponse,
   backendBranchToTenantBranch,
   backendStoreToOrgStore,
+  backendUserToEmployeeRecord,
+  unwrapUsersList,
 } from '@/services/rbacMapper';
 import {
   buildStandardRoleTemplates,
@@ -1198,6 +1202,19 @@ export const useAppStore = create<AppState>()(
             });
           }
         }
+        if (data.permissions.includes('users:read')) {
+          const usersRes = await apiRequest<UsersListResponse>('/users?pageSize=200').catch(
+            () => null
+          );
+          if (usersRes) {
+            const mappedEmployees = unwrapUsersList(usersRes).map((u: BackendUserPayload) =>
+              backendUserToEmployeeRecord(u)
+            );
+            set((s) => ({
+              tenantEmployees: { ...s.tenantEmployees, [tenant.id]: mappedEmployees },
+            }));
+          }
+        }
       })();
       return { ok: true };
     } catch (err) {
@@ -1395,6 +1412,19 @@ export const useAppStore = create<AppState>()(
                   : {}),
               };
             });
+          }
+        }
+        if (payload.permissions.includes('users:read')) {
+          const usersRes = await apiRequest<UsersListResponse>('/users?pageSize=200').catch(
+            () => null
+          );
+          if (usersRes) {
+            const mappedEmployees = unwrapUsersList(usersRes).map((u: BackendUserPayload) =>
+              backendUserToEmployeeRecord(u)
+            );
+            set((s) => ({
+              tenantEmployees: { ...s.tenantEmployees, [tenant.id]: mappedEmployees },
+            }));
           }
         }
       })();

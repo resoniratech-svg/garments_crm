@@ -541,6 +541,14 @@ export function filterScopedSalesTargets(params: {
     new Set([...userStoreIds, ...(userStoreId ? [userStoreId] : [])].filter(Boolean))
   );
   if (scope === 'branch' && user.branchId) {
+    if (user.roleCategory === 'sales_manager') {
+      return targets.filter(
+        (t) =>
+          t.entityId === user.id ||
+          directReportIds.includes(t.entityId) ||
+          (t.entityType === 'store' && managedStoreIds.includes(t.storeId ?? t.entityId))
+      );
+    }
     return targets.filter((t) => t.branchId === user.branchId);
   }
   if (scope === 'direct_reports') {

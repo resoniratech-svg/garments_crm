@@ -134,10 +134,11 @@ export const SalesTargetsPage: React.FC = () => {
   const isSalesManagerScope =
     user?.roleCategory !== 'company_super_admin' &&
     user?.roleCategory !== 'company_admin' &&
-    targetScope === 'direct_reports';
+    (user?.roleCategory === 'sales_manager' || targetScope === 'direct_reports');
   const isOwnOnlyScope =
     user?.roleCategory !== 'company_super_admin' &&
     user?.roleCategory !== 'company_admin' &&
+    !isSalesManagerScope &&
     targetScope === 'own';
 
   const [activeTab, setActiveTab] = useState<'my_target' | 'targets' | 'comparison'>(
@@ -267,12 +268,25 @@ export const SalesTargetsPage: React.FC = () => {
     [user?.authorizedStoreIds, user?.defaultStoreId, userEmp]
   );
 
+  const effectiveDirectReportIds = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...directReportIds,
+          ...employees
+            .filter((e) => e.reportingManagerId === user?.id)
+            .map((e) => e.id),
+        ])
+      ),
+    [directReportIds, employees, user?.id]
+  );
+
   const managedStoreIds = useMemo(
     () =>
       Array.from(
         new Set(
           employees
-            .filter((e) => directReportIds.includes(e.id))
+            .filter((e) => effectiveDirectReportIds.includes(e.id))
             .flatMap((e) => [
               ...(e.authorizedStoreIds ?? []),
               ...(e.storeId ? [e.storeId] : []),
@@ -280,7 +294,7 @@ export const SalesTargetsPage: React.FC = () => {
             .filter(Boolean)
         )
       ),
-    [employees, directReportIds]
+    [employees, effectiveDirectReportIds]
   );
 
   const scopedTargets = useMemo(() => {
@@ -288,7 +302,7 @@ export const SalesTargetsPage: React.FC = () => {
       targets: allTargets,
       user,
       scope: targetScope,
-      directReportIds,
+      directReportIds: effectiveDirectReportIds,
       userStoreId: userEmp?.storeId ?? user?.defaultStoreId,
       userStoreIds: userAssignedStoreIds,
       managedStoreIds,
@@ -301,7 +315,7 @@ export const SalesTargetsPage: React.FC = () => {
     allTargets,
     user,
     targetScope,
-    directReportIds,
+    effectiveDirectReportIds,
     userEmp,
     userAssignedStoreIds,
     managedStoreIds,
@@ -447,14 +461,22 @@ export const SalesTargetsPage: React.FC = () => {
   const eligibleEmployees = useMemo(() => {
     const active = employees.filter((e) => e.status === 'active');
     if (isAdminActor || targetScope === 'company') return active;
-    if (targetScope === 'direct_reports') {
-      return active.filter((e) => directReportIds.includes(e.id));
+    if (isSalesManagerScope) {
+      return active.filter((e) => effectiveDirectReportIds.includes(e.id));
     }
     if (targetScope === 'store' && userEmp?.storeId) {
       return active.filter((e) => e.storeId === userEmp.storeId);
     }
     return active.filter((e) => e.id === user.id);
-  }, [employees, isAdminActor, targetScope, user.id, directReportIds, userEmp]);
+  }, [
+    employees,
+    isAdminActor,
+    isSalesManagerScope,
+    targetScope,
+    user.id,
+    effectiveDirectReportIds,
+    userEmp,
+  ]);
 
   const eligibleStores = useMemo(() => {
     if (isAdminActor || targetScope === 'company') return stores;
@@ -1567,6 +1589,13 @@ export const SalesTargetsPage: React.FC = () => {
                   ariaLabel="Select Target Owner"
                   fullWidth
                 />
+                {isSalesManagerScope &&
+                  form.entityType === 'employee' &&
+                  eligibleEmployees.length === 0 && (
+                    <p className="text-[11.5px] text-amber-700 mt-1">
+                      No employees are allocated under you yet. Assign Field or Store Executives to this Sales Manager in Employees.
+                    </p>
+                  )}
               </div>
 
               {duplicateTarget && (
