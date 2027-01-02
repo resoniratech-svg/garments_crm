@@ -110,6 +110,12 @@ export const salesOrderSelectFields = {
       releasedAt: true,
     },
   },
+  invoices: {
+    where: { status: { notIn: ["CANCELLED", "VOID"] } },
+    orderBy: { createdAt: "desc" as const },
+    take: 1,
+    select: { id: true, invoiceNumber: true, status: true },
+  },
 } satisfies Prisma.SalesOrderSelect;
 
 type SelectedOrder = Prisma.SalesOrderGetPayload<{ select: typeof salesOrderSelectFields }>;
@@ -155,6 +161,9 @@ export function formatSalesOrderResponse(o: SelectedOrder) {
     approvedAt: o.approvedAt,
     cancellationReason: o.cancellationReason,
     version: o.version,
+    invoicedId: o.invoices[0]?.id ?? null,
+    invoiceNumber: o.invoices[0]?.invoiceNumber ?? null,
+    invoiceStatus: o.invoices[0]?.status ?? null,
     lines: o.lines.map((l) => ({
       id: l.id,
       productId: l.productId,
@@ -829,9 +838,19 @@ export async function cancelSalesOrder(
       tenantId,
       ...(scopeWhere as Prisma.SalesOrderWhereInput),
     },
-    include: { stockReservations: { where: { status: "ACTIVE" } } },
+    include: {
+      stockReservations: { where: { status: "ACTIVE" } },
+      invoices: {
+        where: { status: { notIn: ["CANCELLED", "VOID"] } },
+        take: 1,
+        select: { id: true },
+      },
+    },
   });
   if (!existing) throw new NotFoundError("Sales order not found");
+  if (existing.invoices.length > 0) {
+    throw new BadRequestError("Cannot cancel a sales order that already has an active invoice");
+  }
   if (existing.status === "CANCELLED" || existing.status === "FULFILLED") {
     throw new BadRequestError(`Cannot cancel a ${existing.status.toLowerCase()} sales order`);
   }
