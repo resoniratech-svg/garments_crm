@@ -107,6 +107,11 @@ describe("CRM Leads API & Scope Enforcement", () => {
     const execA = await createUser("Asha Exec", "exec-a", "SALES_EXECUTIVE", branchAId, "OWN");
     salesExecAId = execA.id;
     salesExecAToken = execA.token;
+    const execACheckIn = await request(app)
+      .post("/api/v1/attendance/check-in")
+      .set("Authorization", `Bearer ${salesExecAToken}`)
+      .send({ locationStatus: "VERIFIED" });
+    assert.equal(execACheckIn.status, 201);
 
     const execB = await createUser("Vikram Exec", "exec-b", "SALES_EXECUTIVE", branchBId, "OWN");
     salesExecBId = execB.id;

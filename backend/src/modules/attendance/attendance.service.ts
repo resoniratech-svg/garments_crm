@@ -20,6 +20,7 @@ import {
   toIsoDateString,
   validateActiveTenantUser,
 } from "../crm/crmShared.js";
+import { isShiftGatedExecutive, resolveShiftTargetDate } from "./shiftGate.js";
 
 export interface ListAttendanceFilters {
   q?: string;
@@ -429,4 +430,58 @@ export async function reviewAttendanceCorrection(
   });
 
   return formatAttendanceResponse(updated);
+}
+
+export async function getMyAttendanceStatus(
+  actor: TenantRequestContext,
+  dateInput?: string
+) {
+  const { tenantId, userId, roleCodes } = actor;
+  const { dateIso, targetDate } = resolveShiftTargetDate(dateInput);
+
+  const [record, approvedLeave] = await Promise.all([
+    prisma.attendanceRecord.findUnique({
+      where: {
+        tenantId_employeeId_attendanceDate: {
+          tenantId,
+          employeeId: userId,
+          attendanceDate: targetDate,
+        },
+      },
+      select: attendanceSelectFields,
+    }),
+    prisma.leaveRequest.findFirst({
+      where: {
+        tenantId,
+        employeeId: userId,
+        status: "APPROVED",
+        dayMode: "FULL_DAY",
+        fromDate: { lte: targetDate },
+        toDate: { gte: targetDate },
+      },
+      select: { id: true, leaveCode: true, leaveType: true, fromDate: true, toDate: true },
+    }),
+  ]);
+
+  const shiftState = !record
+    ? ("NOT_CHECKED_IN" as const)
+    : record.checkOutAt
+      ? ("CHECKED_OUT" as const)
+      : ("CHECKED_IN" as const);
+
+  return {
+    date: dateIso,
+    shiftState,
+    isShiftGated: isShiftGatedExecutive(roleCodes),
+    record: record ? formatAttendanceResponse(record) : null,
+    approvedLeave: approvedLeave
+      ? {
+          id: approvedLeave.id,
+          leaveCode: approvedLeave.leaveCode,
+          leaveType: approvedLeave.leaveType,
+          fromDate: toIsoDateString(approvedLeave.fromDate),
+          toDate: toIsoDateString(approvedLeave.toDate),
+        }
+      : null,
+  };
 }

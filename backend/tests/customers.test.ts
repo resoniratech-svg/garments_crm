@@ -127,6 +127,11 @@ describe("Customer Module — Accounts, Contacts, Notes, Lead Conversion, Ledger
     );
     salesExecToken = se.token;
     salesExecUserId = se.userId;
+    const seCheckIn = await request(app)
+      .post("/api/v1/attendance/check-in")
+      .set("Authorization", `Bearer ${salesExecToken}`)
+      .send({ locationStatus: "VERIFIED" });
+    assert.equal(seCheckIn.status, 201);
     accountantToken = (
       await createAndLogin("Accountant", "acc-cust", "0933331116", "ACCOUNTANT", "COMPANY")
     ).token;

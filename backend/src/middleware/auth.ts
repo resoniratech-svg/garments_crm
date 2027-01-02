@@ -3,11 +3,13 @@ import {
   getRequiredTenantContext,
   runWithRequestContext,
   type RequestContext,
+  type TenantRequestContext,
 } from "../context/requestContext.js";
 import { ForbiddenError, UnauthorizedError } from "../lib/errors.js";
 import { prisma } from "../lib/prisma.js";
 import { verifyPlatformAccessToken, verifyTenantAccessToken } from "../lib/security.js";
 import { resolveUserAuthorization } from "../modules/rbac/rbac.service.js";
+import { assertActiveShiftForRequest } from "../modules/attendance/shiftGate.js";
 
 function extractBearerToken(req: Request): string {
   const header = req.headers.authorization;
@@ -128,7 +130,7 @@ export const authenticateTenant: RequestHandler = async (
     const authz = await resolveUserAuthorization(session.tenantId, session.userId);
     const { ipAddress, userAgent } = extractClientMetadata(req);
 
-    const ctx: RequestContext = {
+    const ctx: TenantRequestContext = {
       actorType: "TENANT_USER",
       tenantId: session.tenantId,
       userId: session.userId,
@@ -140,6 +142,13 @@ export const authenticateTenant: RequestHandler = async (
       ipAddress,
       userAgent,
     };
+
+    await assertActiveShiftForRequest(
+      ctx,
+      req.method,
+      req.originalUrl,
+      req.headers["x-client-date"]
+    );
 
     runWithRequestContext(ctx, () => next());
   } catch (err) {

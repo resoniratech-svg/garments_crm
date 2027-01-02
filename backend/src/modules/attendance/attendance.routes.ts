@@ -11,6 +11,7 @@ import { authenticateTenant, requirePermission } from "../../middleware/auth.js"
 import {
   checkInAttendance,
   checkOutAttendance,
+  getMyAttendanceStatus,
   listAttendanceRecords,
   requestAttendanceCorrection,
   reviewAttendanceCorrection,
@@ -82,6 +83,22 @@ const correctionReviewSchema = z.object({
 });
 
 router.use(authenticateTenant);
+
+router.get("/my-status", async (req, res, next) => {
+  try {
+    const ctx = getRequiredTenantContext();
+    const dateParam =
+      typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date.trim())
+        ? req.query.date.trim()
+        : typeof req.headers["x-client-date"] === "string"
+          ? req.headers["x-client-date"].trim()
+          : undefined;
+    const data = await getMyAttendanceStatus(ctx, dateParam);
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.get("/", requirePermission("attendance:read"), async (req, res, next) => {
   try {

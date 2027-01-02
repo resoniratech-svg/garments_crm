@@ -137,6 +137,16 @@ describe("Sales Manager & Sales Executive Modules — Targets, Route Tracker, Qu
     salesExecToken = se.token;
     salesExecUserId = se.userId;
 
+    const seCheckIn = await request(app)
+      .post("/api/v1/attendance/check-in")
+      .set("Authorization", `Bearer ${salesExecToken}`)
+      .send({
+        locationStatus: "VERIFIED",
+        lat: 12.9716,
+        lng: 77.5946,
+      });
+    assert.equal(seCheckIn.status, 201);
+
     const custRes = await request(app)
       .post("/api/v1/customers")
       .set("Authorization", `Bearer ${salesExecToken}`)
@@ -314,16 +324,11 @@ describe("Sales Manager & Sales Executive Modules — Targets, Route Tracker, Qu
   it("Batch 1: Stop-by-stop GPS distance & delay tracking + route-analytics", async () => {
     const today = new Date().toISOString().slice(0, 10);
 
-    const checkIn = await request(app)
-      .post("/api/v1/attendance/check-in")
-      .set("Authorization", `Bearer ${salesExecToken}`)
-      .send({
-        date: today,
-        locationStatus: "VERIFIED",
-        lat: 12.9716,
-        lng: 77.5946,
-      });
-    assert.equal(checkIn.status, 201);
+    const statusCheck = await request(app)
+      .get(`/api/v1/attendance/my-status?date=${today}`)
+      .set("Authorization", `Bearer ${salesExecToken}`);
+    assert.equal(statusCheck.status, 200);
+    assert.equal(statusCheck.body.data.shiftState, "CHECKED_IN");
 
     const v1Res = await request(app)
       .post("/api/v1/visits")

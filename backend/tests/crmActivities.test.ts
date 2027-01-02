@@ -135,6 +135,12 @@ describe("CRM & Activities — Calls, Follow-ups, Calendar, Tasks, Attendance, V
     salesExecToken = se.token;
     salesExecUserId = se.userId;
 
+    const seCheckIn = await request(app)
+      .post("/api/v1/attendance/check-in")
+      .set("Authorization", `Bearer ${salesExecToken}`)
+      .send({ locationStatus: "VERIFIED" });
+    assert.equal(seCheckIn.status, 201);
+
     const emp = await createAndLogin(
       "Store Staff",
       "emp-act",
