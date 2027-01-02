@@ -711,16 +711,18 @@ export const TenantDashboardPage: React.FC = () => {
   const directReportsTargetRec = effectiveTargets.find(
     (t) => t.entityType === 'direct_reports' && t.entityId === user?.id && t.periodType === 'Monthly'
   );
-  const storeTargetRec = useMemo(() => {
-    if (user?.roleCategory !== 'store_sales_executive') return undefined;
-    return (
-      scopedEffectiveTargets.find(
-        (t) =>
-          t.entityType === 'store' &&
-          (activeStoreId ? (t.storeId ?? t.entityId) === activeStoreId : true)
-      ) ?? scopedEffectiveTargets.find((t) => t.entityType === 'store')
+  const activeStoreTargets = useMemo(() => {
+    if (user?.roleCategory !== 'store_sales_executive') return [];
+    const matched = scopedEffectiveTargets.filter(
+      (t) =>
+        t.entityType === 'store' &&
+        (activeStoreId ? (t.storeId ?? t.entityId) === activeStoreId : true)
     );
+    return matched.length > 0
+      ? matched
+      : scopedEffectiveTargets.filter((t) => t.entityType === 'store');
   }, [user?.roleCategory, scopedEffectiveTargets, activeStoreId]);
+  const storeTargetRec = activeStoreTargets[0];
   const liveStoreTarget = storeTargetRec?.targetAmount ?? 0;
   const liveStoreAchieved = storeTargetRec
     ? computeTargetAchieved(storeTargetRec, targetSettings)
@@ -1696,12 +1698,38 @@ export const TenantDashboardPage: React.FC = () => {
                   </p>
                 </div>
               </div>
-              {can('pos_billing', 'create') && (
-                <Button size="sm" onClick={() => navigate('/pos-billing')}>
-                  <ShoppingBag className="w-3.5 h-3.5" />
-                  Launch POS Billing
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2.5">
+                {user.roleCategory === 'store_sales_executive' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/sales-targets')}
+                    className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-indigo-200 hover:border-indigo-300 text-xs transition-colors"
+                    title="View store target details"
+                  >
+                    <Target className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span className="font-medium text-slate-600">Allocated Store Target:</span>
+                    {activeStoreTargets.length === 0 ? (
+                      <span className="font-semibold text-slate-500">Not allocated</span>
+                    ) : (
+                      activeStoreTargets.map((st, idx) => (
+                        <span key={st.id} className="font-semibold text-indigo-700 tabular-nums">
+                          {idx > 0 && <span className="text-slate-300 mx-1.5">|</span>}
+                          {fmt(st.targetAmount)}{' '}
+                          <span className="font-medium text-slate-500">
+                            ({st.periodType} · {formatTargetPeriodLabel(st.periodType, st.periodLabel)})
+                          </span>
+                        </span>
+                      ))
+                    )}
+                  </button>
+                )}
+                {can('pos_billing', 'create') && (
+                  <Button size="sm" onClick={() => navigate('/pos-billing')}>
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    Launch POS Billing
+                  </Button>
+                )}
+              </div>
             </div>
 
             <div
@@ -1751,7 +1779,7 @@ export const TenantDashboardPage: React.FC = () => {
                       ? `${storeTargetRec.periodType} (${formatTargetPeriodLabel(
                           storeTargetRec.periodType,
                           storeTargetRec.periodLabel
-                        )}) • Goal: ${fmt(liveStoreTarget)}`
+                        )})`
                       : `${activeStore?.name ?? 'Store'} • Not allocated`
                   }
                   icon={<Store className="w-4 h-4" />}
