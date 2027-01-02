@@ -171,30 +171,35 @@ async function computeTargetAchievement(
 
   const startDate = target.startDate;
   const endDate = target.endDate;
+  const endDateEndOfDay = new Date(
+    Date.UTC(
+      endDate.getUTCFullYear(),
+      endDate.getUTCMonth(),
+      endDate.getUTCDate(),
+      23,
+      59,
+      59,
+      999
+    )
+  );
+
+  const posBaseWhere: Prisma.StoreSaleWhereInput = {
+    tenantId,
+    status: "COMPLETED",
+    invoiceId: null,
+    saleDate: { gte: startDate, lte: endDateEndOfDay },
+    ...(ownerIds ? { employeeId: { in: ownerIds } } : {}),
+    ...(branchId ? { branchId } : {}),
+    ...(storeId ? { storeId } : {}),
+  };
 
   let achievedAmount = 0;
   let achievedQuantity = 0;
 
   if (target.measurementBasis === "CONFIRMED_ORDER") {
-    const agg = await prisma.salesOrder.aggregate({
-      where: {
-        tenantId,
-        orderDate: { gte: startDate, lte: endDate },
-        status: {
-          in: ["CONFIRMED", "PARTIALLY_FULFILLED", "FULFILLED"],
-        },
-        ...(ownerIds ? { createdByUserId: { in: ownerIds } } : {}),
-        ...(branchId ? { branchId } : {}),
-        ...(storeId ? { storeId } : {}),
-      },
-      _sum: { totalAmount: true },
-    });
-    achievedAmount = Number(agg._sum.totalAmount ?? 0);
-
-    const qtyAgg = await prisma.salesOrderLine.aggregate({
-      where: {
-        tenantId,
-        salesOrder: {
+    const [agg, qtyAgg, posAgg, posQtyAgg] = await Promise.all([
+      prisma.salesOrder.aggregate({
+        where: {
           tenantId,
           orderDate: { gte: startDate, lte: endDate },
           status: {
@@ -204,36 +209,83 @@ async function computeTargetAchievement(
           ...(branchId ? { branchId } : {}),
           ...(storeId ? { storeId } : {}),
         },
-      },
-      _sum: { orderedQuantity: true },
-    });
-    achievedQuantity = Number(qtyAgg._sum.orderedQuantity ?? 0);
+        _sum: { totalAmount: true },
+      }),
+      prisma.salesOrderLine.aggregate({
+        where: {
+          tenantId,
+          salesOrder: {
+            tenantId,
+            orderDate: { gte: startDate, lte: endDate },
+            status: {
+              in: ["CONFIRMED", "PARTIALLY_FULFILLED", "FULFILLED"],
+            },
+            ...(ownerIds ? { createdByUserId: { in: ownerIds } } : {}),
+            ...(branchId ? { branchId } : {}),
+            ...(storeId ? { storeId } : {}),
+          },
+        },
+        _sum: { orderedQuantity: true },
+      }),
+      prisma.storeSale.aggregate({
+        where: posBaseWhere,
+        _sum: { totalAmount: true },
+      }),
+      prisma.storeSaleLine.aggregate({
+        where: {
+          tenantId,
+          storeSale: posBaseWhere,
+        },
+        _sum: { quantity: true },
+      }),
+    ]);
+    achievedAmount =
+      Number(agg._sum.totalAmount ?? 0) + Number(posAgg._sum.totalAmount ?? 0);
+    achievedQuantity =
+      Number(qtyAgg._sum.orderedQuantity ?? 0) + Number(posQtyAgg._sum.quantity ?? 0);
   } else if (target.measurementBasis === "INVOICED") {
-    const agg = await prisma.invoice.aggregate({
-      where: {
-        tenantId,
-        issueDate: { gte: startDate, lte: endDate },
-        status: { notIn: ["CANCELLED", "VOID"] },
-        ...(ownerIds ? { createdByUserId: { in: ownerIds } } : {}),
-        ...(branchId ? { branchId } : {}),
-        ...(storeId ? { storeId } : {}),
-      },
-      _sum: { totalAmount: true },
-    });
-    achievedAmount = Number(agg._sum.totalAmount ?? 0);
+    const [agg, posAgg] = await Promise.all([
+      prisma.invoice.aggregate({
+        where: {
+          tenantId,
+          issueDate: { gte: startDate, lte: endDate },
+          status: { notIn: ["CANCELLED", "VOID"] },
+          ...(ownerIds ? { createdByUserId: { in: ownerIds } } : {}),
+          ...(branchId ? { branchId } : {}),
+          ...(storeId ? { storeId } : {}),
+        },
+        _sum: { totalAmount: true },
+      }),
+      prisma.storeSale.aggregate({
+        where: posBaseWhere,
+        _sum: { totalAmount: true },
+      }),
+    ]);
+    achievedAmount =
+      Number(agg._sum.totalAmount ?? 0) + Number(posAgg._sum.totalAmount ?? 0);
   } else if (target.measurementBasis === "COLLECTED_PAYMENT") {
-    const agg = await prisma.payment.aggregate({
-      where: {
-        tenantId,
-        paymentDate: { gte: startDate, lte: endDate },
-        paymentStatus: "COMPLETED",
-        ...(ownerIds ? { receivedByUserId: { in: ownerIds } } : {}),
-        ...(branchId ? { branchId } : {}),
-        ...(storeId ? { storeId } : {}),
-      },
-      _sum: { amount: true },
-    });
-    achievedAmount = Number(agg._sum.amount ?? 0);
+    const [agg, posAgg] = await Promise.all([
+      prisma.payment.aggregate({
+        where: {
+          tenantId,
+          paymentDate: { gte: startDate, lte: endDate },
+          paymentStatus: "COMPLETED",
+          ...(ownerIds ? { receivedByUserId: { in: ownerIds } } : {}),
+          ...(branchId ? { branchId } : {}),
+          ...(storeId ? { storeId } : {}),
+        },
+        _sum: { amount: true },
+      }),
+      prisma.storeSale.aggregate({
+        where: {
+          ...posBaseWhere,
+          paymentStatus: "COMPLETED",
+        },
+        _sum: { totalAmount: true },
+      }),
+    ]);
+    achievedAmount =
+      Number(agg._sum.amount ?? 0) + Number(posAgg._sum.totalAmount ?? 0);
   }
 
   // Quotations are strictly tracked as separate pipeline metric, never mixed into achievedAmount
