@@ -18,16 +18,6 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { useAppStore } from '@/store/useAppStore';
 import { usePermissions } from '@/hooks/usePermissions';
 import { formatTenantCurrency } from '@/data/tenants';
@@ -68,9 +58,6 @@ import {
   Button,
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Drawer,
   EmptyState,
   ModalActions,
@@ -128,7 +115,11 @@ export const SalesTargetsPage: React.FC = () => {
   const isStoreExecUser = user?.roleCategory === 'store_sales_executive';
 
   const [activeTab, setActiveTab] = useState<'my_target' | 'targets' | 'comparison'>(
-    isOwnOnlyScope || isSalesManagerScope || isStoreExecUser ? 'my_target' : 'targets'
+    isStoreExecUser
+      ? 'targets'
+      : isOwnOnlyScope || isSalesManagerScope
+      ? 'my_target'
+      : 'targets'
   );
   const [entityFilter, setEntityFilter] = useState<'all' | 'employee' | 'direct_reports' | 'store'>('all');
   const [periodFilter, setPeriodFilter] = useState<'Monthly' | 'Daily' | 'Yearly' | 'all'>('all');
@@ -315,6 +306,9 @@ export const SalesTargetsPage: React.FC = () => {
         return scopedTargets.filter((t) => !t.status || t.status === 'Approved' || t.status === 'Closed');
       }
       return scopedTargets.filter((t) => t.entityId === user?.id);
+    }
+    if (activeTab === 'targets' && isStoreExecUser) {
+      return scopedTargets.filter((t) => !t.status || t.status === 'Approved' || t.status === 'Closed');
     }
     if (activeTab === 'targets' && isSalesManagerScope) {
       return scopedTargets.filter(
@@ -753,7 +747,7 @@ export const SalesTargetsPage: React.FC = () => {
 
       {/* Sales Targets Sub-Tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2 flex-wrap">
-        {(isSalesManagerScope || isOwnOnlyScope || isStoreExecUser) && (
+        {(isSalesManagerScope || isOwnOnlyScope) && !isStoreExecUser && (
           <button
             type="button"
             onClick={() => setActiveTab('my_target')}
@@ -768,7 +762,7 @@ export const SalesTargetsPage: React.FC = () => {
             My Target
           </button>
         )}
-        {!isOwnOnlyScope && (
+        {(!isOwnOnlyScope || isStoreExecUser) && (
           <button
             type="button"
             onClick={() => setActiveTab('targets')}
@@ -980,84 +974,6 @@ export const SalesTargetsPage: React.FC = () => {
           );
         })()}
 
-      {/* My Target Achievement Graph */}
-      {activeTab === 'my_target' &&
-        (() => {
-          const allEffective = filtered.filter(
-            (t) => !isClosedTarget(t) && (t.status ?? 'Approved') === 'Approved'
-          );
-          const myChartRows = allEffective.map((t) => ({
-            label:
-              t.entityType === 'store'
-                ? `Store · ${t.periodType} · ${formatTargetPeriodLabel(t.periodType, t.periodLabel)}`
-                : `${t.periodType} · ${formatTargetPeriodLabel(t.periodType, t.periodLabel)}`,
-            target: t.targetAmount,
-            achieved: computeTargetAchieved(t, settings),
-          }));
-          if (myChartRows.length === 0) return null;
-          return (
-            <Card>
-              <CardHeader>
-                <div>
-                  <CardTitle>Target vs Achieved ({kpiPeriod})</CardTitle>
-                  <CardDescription>
-                    Your assigned target progress by{' '}
-                    {settings.basis === 'confirmed_orders'
-                      ? 'Confirmed Order Value'
-                      : settings.basis === 'invoiced_value'
-                      ? 'Invoiced Value'
-                      : 'Collected Payment Value'}
-                  </CardDescription>
-                </div>
-              </CardHeader>
-              <CardContent className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={myChartRows} margin={{ top: 10, right: 16, left: 8, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fontSize: 12, fill: '#64748B' }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tickFormatter={(val: number) => fmt(val)}
-                      width={84}
-                      tick={{ fontSize: 11, fill: '#64748B' }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      cursor={{ fill: 'rgba(148, 163, 184, 0.12)' }}
-                      formatter={(value) => fmt(Number(value ?? 0))}
-                      contentStyle={{
-                        borderRadius: '10px',
-                        border: '1px solid #E2E8F0',
-                        fontSize: '12px',
-                      }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar
-                      dataKey="target"
-                      name="Target"
-                      fill="#CBD5E1"
-                      radius={[6, 6, 0, 0]}
-                      maxBarSize={44}
-                    />
-                    <Bar
-                      dataKey="achieved"
-                      name="Achieved"
-                      fill={tenant.theme.accent}
-                      radius={[6, 6, 0, 0]}
-                      maxBarSize={44}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </CardContent>
-            </Card>
-          );
-        })()}
-
       {/* Filters */}
       <Card>
         <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1073,7 +989,7 @@ export const SalesTargetsPage: React.FC = () => {
             />
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            {activeTab === 'targets' && !isSalesManagerScope && targetScope !== 'own' && (
+            {activeTab === 'targets' && !isSalesManagerScope && (targetScope !== 'own' || isStoreExecUser) && (
               <select
                 aria-label="Filter by Owner Type"
                 value={entityFilter}
@@ -1084,7 +1000,7 @@ export const SalesTargetsPage: React.FC = () => {
               >
                 <option value="all">All Types</option>
                 <option value="employee">Employees</option>
-                <option value="direct_reports">Sales Managers</option>
+                {!isStoreExecUser && <option value="direct_reports">Sales Managers</option>}
                 <option value="store">Stores</option>
               </select>
             )}
