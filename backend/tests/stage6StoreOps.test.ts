@@ -370,4 +370,156 @@ describe("Stage 6 Backend — POS Billing, Store Sales History, Returns/Exchange
     assert.equal(multiRetRes.body.data.quantity, 3);
     assert.equal(multiRetRes.body.data.refundAmount, 4000);
   });
+
+  it("Holds a POS bill without deducting stock or daily closing, resumes and settles it, and supports discarding holds", async () => {
+    const balBeforeRes = await request(app)
+      .get("/api/v1/inventory/balances")
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(balBeforeRes.status, 200);
+    const balBefore = balBeforeRes.body.data.items.find(
+      (b: { variantId: string; storeId: string | null }) =>
+        b.variantId === variantId && b.storeId === storeId
+    );
+    const onHandBefore = balBefore.onHand as number;
+
+    const salesBeforeRes = await request(app)
+      .get("/api/v1/pos/sales")
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(salesBeforeRes.status, 200);
+    const salesCountBefore = salesBeforeRes.body.data.items.length as number;
+
+    const summaryBeforeRes = await request(app)
+      .get(`/api/v1/closings/summary?storeId=${storeId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(summaryBeforeRes.status, 200);
+
+    // 1. Hold a bill
+    const holdRes = await request(app)
+      .post("/api/v1/pos/holds")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        storeId,
+        customerId,
+        paymentMethod: "CASH",
+        orderDiscountPct: 0,
+        notes: "Customer stepped away to pick another item",
+        lines: [
+          {
+            productId,
+            productVariantId: variantId,
+            quantity: 2,
+            unitPrice: 1500,
+            discountPct: 0,
+            taxPct: 0,
+          },
+        ],
+      });
+    assert.equal(holdRes.status, 201);
+    const holdId = holdRes.body.data.id as string;
+    assert.equal(holdRes.body.data.status, "DRAFT");
+    assert.ok(String(holdRes.body.data.saleNumber).startsWith("HOLD-"));
+
+    // 2. Verify held bill appears in GET /api/v1/pos/holds
+    const holdsListRes = await request(app)
+      .get(`/api/v1/pos/holds?storeId=${storeId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(holdsListRes.status, 200);
+    assert.ok(holdsListRes.body.data.items.some((h: { id: string }) => h.id === holdId));
+
+    // 3. Verify hold did NOT deduct stock, add to Sales History, or change Daily Closing summary
+    const balDuringRes = await request(app)
+      .get("/api/v1/inventory/balances")
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    const balDuring = balDuringRes.body.data.items.find(
+      (b: { variantId: string; storeId: string | null }) =>
+        b.variantId === variantId && b.storeId === storeId
+    );
+    assert.equal(balDuring.onHand, onHandBefore);
+
+    const salesDuringRes = await request(app)
+      .get("/api/v1/pos/sales")
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(salesDuringRes.body.data.items.length, salesCountBefore);
+
+    const summaryDuringRes = await request(app)
+      .get(`/api/v1/closings/summary?storeId=${storeId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.deepEqual(summaryDuringRes.body.data, summaryBeforeRes.body.data);
+
+    // 4. Settle the held bill via POST /api/v1/pos/sales with holdId
+    const settleRes = await request(app)
+      .post("/api/v1/pos/sales")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        storeId,
+        customerId,
+        holdId,
+        paymentMethod: "CASH",
+        orderDiscountPct: 0,
+        lines: [
+          {
+            productId,
+            productVariantId: variantId,
+            quantity: 2,
+            unitPrice: 1500,
+            discountPct: 0,
+            taxPct: 0,
+          },
+        ],
+      });
+    assert.equal(settleRes.status, 201);
+    assert.equal(settleRes.body.data.status, "COMPLETED");
+    assert.ok(String(settleRes.body.data.saleNumber).startsWith("POS-"));
+
+    // Verify stock deducted, bill added to sales, and hold removed from holds
+    const balAfterRes = await request(app)
+      .get("/api/v1/inventory/balances")
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    const balAfter = balAfterRes.body.data.items.find(
+      (b: { variantId: string; storeId: string | null }) =>
+        b.variantId === variantId && b.storeId === storeId
+    );
+    assert.equal(balAfter.onHand, onHandBefore - 2);
+
+    const salesAfterRes = await request(app)
+      .get("/api/v1/pos/sales")
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(salesAfterRes.body.data.items.length, salesCountBefore + 1);
+
+    const holdsAfterSettleRes = await request(app)
+      .get(`/api/v1/pos/holds?storeId=${storeId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.ok(!holdsAfterSettleRes.body.data.items.some((h: { id: string }) => h.id === holdId));
+
+    // 5. Hold another bill and discard it
+    const hold2Res = await request(app)
+      .post("/api/v1/pos/holds")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        storeId,
+        paymentMethod: "CARD",
+        lines: [
+          {
+            productId,
+            productVariantId: variantId,
+            quantity: 1,
+            unitPrice: 1500,
+            discountPct: 0,
+            taxPct: 0,
+          },
+        ],
+      });
+    assert.equal(hold2Res.status, 201);
+    const hold2Id = hold2Res.body.data.id as string;
+
+    const delRes = await request(app)
+      .delete(`/api/v1/pos/holds/${hold2Id}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.equal(delRes.status, 200);
+
+    const holdsAfterDiscardRes = await request(app)
+      .get(`/api/v1/pos/holds?storeId=${storeId}`)
+      .set("Authorization", `Bearer ${superAdminToken}`);
+    assert.ok(!holdsAfterDiscardRes.body.data.items.some((h: { id: string }) => h.id === hold2Id));
+  });
 });

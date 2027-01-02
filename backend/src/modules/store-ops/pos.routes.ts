@@ -44,6 +44,7 @@ const posLineInputSchema = z.object({
 
 const createPosSaleSchema = z.object({
   storeId: uuidSchema,
+  holdId: uuidSchema.nullable().optional(),
   customerId: uuidSchema.nullable().optional(),
   walkInCustomerName: z.string().trim().max(150).nullable().optional(),
   walkInCustomerPhone: z.preprocess(
@@ -56,6 +57,19 @@ const createPosSaleSchema = z.object({
   cashTendered: z.number().min(0).max(999999999).nullable().optional(),
   referenceNumber: z.string().trim().max(150).nullable().optional(),
   lines: z.array(posLineInputSchema).min(1, "Cart must have at least one item").max(200),
+});
+
+const createPosHoldSchema = z.object({
+  storeId: uuidSchema,
+  holdId: uuidSchema.nullable().optional(),
+  customerId: uuidSchema.nullable().optional(),
+  walkInCustomerName: z.string().trim().max(150).nullable().optional(),
+  walkInCustomerPhone: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? null : v),
+    phoneSchema.nullable().optional()
+  ),
+  orderDiscountPct: z.number().min(0).max(100).optional(),
+  lines: z.array(posLineInputSchema).min(1, "Hold bill must have at least one item").max(200),
 });
 
 const storeSaleSelectFields = {
@@ -118,6 +132,114 @@ type SelectedStoreSale = Prisma.StoreSaleGetPayload<{ select: typeof storeSaleSe
 
 function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+async function preparePosCart(
+  tenantId: string,
+  roleCodes: string[],
+  input: {
+    storeId: string;
+    customerId?: string | null;
+    orderDiscountPct?: number;
+    lines: Array<z.infer<typeof posLineInputSchema>>;
+  }
+) {
+  const store = await prisma.store.findUnique({
+    where: { tenantId_id: { tenantId, id: input.storeId } },
+    select: { id: true, branchId: true, storeName: true },
+  });
+  if (!store) {
+    throw new BadRequestError("Referenced store does not belong to this tenant");
+  }
+
+  if (input.customerId) {
+    const cust = await prisma.customer.findUnique({
+      where: { tenantId_id: { tenantId, id: input.customerId } },
+      select: { id: true },
+    });
+    if (!cust) {
+      throw new BadRequestError("Referenced customer does not belong to this tenant");
+    }
+  }
+
+  const maxAllowedDisc = roleCodes.some((r) =>
+    ["COMPANY_SUPER_ADMIN", "COMPANY_ADMIN", "SALES_MANAGER", "ACCOUNTANT"].includes(r)
+  )
+    ? 30
+    : 15;
+  const orderDiscountPct = Math.min(maxAllowedDisc, input.orderDiscountPct ?? 0);
+  if ((input.orderDiscountPct ?? 0) > maxAllowedDisc) {
+    throw new BadRequestError(`Discount cannot exceed ${maxAllowedDisc}% for your role`);
+  }
+
+  let subtotal = 0;
+  let totalDiscount = 0;
+  let totalTax = 0;
+
+  const resolvedLines: Array<{
+    productId: string;
+    productVariantId: string;
+    sku: string;
+    quantity: number;
+    unitPrice: number;
+    discountPct: number;
+    discountAmount: number;
+    taxPct: number;
+    taxAmount: number;
+    lineTotal: number;
+  }> = [];
+
+  for (const item of input.lines) {
+    const variant = await prisma.productVariant.findUnique({
+      where: { tenantId_id: { tenantId, id: item.productVariantId } },
+      include: { product: { select: { id: true, productName: true } } },
+    });
+    if (!variant) {
+      throw new BadRequestError("Referenced product variant does not belong to this tenant");
+    }
+
+    const unitPrice = item.unitPrice ?? Number(variant.sellingPrice);
+    const effDiscPct = Math.min(maxAllowedDisc, Math.max(item.discountPct ?? 0, orderDiscountPct));
+    const taxPct = item.taxPct ?? 5;
+
+    const gross = round2(item.quantity * unitPrice);
+    const discAmt = round2((gross * effDiscPct) / 100);
+    const net = gross - discAmt;
+    const taxAmt = round2((net * taxPct) / 100);
+    const lineTotal = round2(net + taxAmt);
+
+    subtotal += gross;
+    totalDiscount += discAmt;
+    totalTax += taxAmt;
+
+    resolvedLines.push({
+      productId: variant.productId,
+      productVariantId: variant.id,
+      sku: variant.sku,
+      quantity: item.quantity,
+      unitPrice,
+      discountPct: effDiscPct,
+      discountAmount: discAmt,
+      taxPct,
+      taxAmount: taxAmt,
+      lineTotal,
+    });
+  }
+
+  subtotal = round2(subtotal);
+  totalDiscount = round2(totalDiscount);
+  totalTax = round2(totalTax);
+  const grossTotal = round2(subtotal - totalDiscount + totalTax);
+
+  return {
+    store,
+    orderDiscountPct,
+    subtotal,
+    totalDiscount,
+    totalTax,
+    grossTotal,
+    resolvedLines,
+  };
 }
 
 function formatStoreSale(s: SelectedStoreSale) {
@@ -233,7 +355,9 @@ router.get("/sales", requirePermission("pos:read"), async (req, res, next) => {
       AND: [
         scopeWhere,
         ...(storeId ? [{ storeId }] : []),
-        ...(status ? [{ status: status as StoreSaleStatus }] : []),
+        ...(status
+          ? [{ status: status as StoreSaleStatus }]
+          : [{ status: { not: "DRAFT" as StoreSaleStatus } }]),
         ...(q
           ? [
               {
@@ -276,6 +400,180 @@ router.get("/sales", requirePermission("pos:read"), async (req, res, next) => {
   }
 });
 
+router.get("/holds", requirePermission("pos:read"), async (req, res, next) => {
+  try {
+    const ctx = getRequiredTenantContext();
+    const scope = await resolveModuleScopeAccess(ctx, "pos");
+    const scopeWhere = buildScopedWhere(scope, "employeeId", "branchId", ctx);
+    const storeId = typeof req.query.storeId === "string" ? req.query.storeId : undefined;
+
+    const holds = await prisma.storeSale.findMany({
+      where: {
+        tenantId: ctx.tenantId,
+        AND: [
+          scopeWhere,
+          { status: "DRAFT" },
+          ...(storeId ? [{ storeId }] : []),
+        ],
+      },
+      orderBy: [{ createdAt: "desc" }],
+      take: 100,
+      select: storeSaleSelectFields,
+    });
+
+    res.status(200).json({
+      success: true,
+      data: {
+        items: holds.map(formatStoreSale),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  "/holds",
+  requirePermission("pos:create"),
+  validateBody(createPosHoldSchema),
+  async (req, res, next) => {
+    try {
+      const ctx = getRequiredTenantContext();
+      const { tenantId, userId } = ctx;
+      const body = req.body as z.infer<typeof createPosHoldSchema>;
+
+      const { store, orderDiscountPct, subtotal, totalDiscount, totalTax, grossTotal, resolvedLines } =
+        await preparePosCart(tenantId, ctx.roleCodes, body);
+
+      const now = new Date();
+      const savedHold = await prisma.$transaction(async (tx) => {
+        if (body.holdId) {
+          const existingHold = await tx.storeSale.findUnique({
+            where: { tenantId_id: { tenantId, id: body.holdId } },
+            select: { id: true, status: true },
+          });
+          if (existingHold && existingHold.status === "DRAFT") {
+            await tx.storeSaleLine.deleteMany({
+              where: { tenantId, storeSaleId: existingHold.id },
+            });
+            await tx.storeSale.update({
+              where: { id: existingHold.id },
+              data: {
+                storeId: store.id,
+                branchId: store.branchId,
+                customerId: body.customerId ?? null,
+                walkInCustomerName: body.customerId
+                  ? null
+                  : body.walkInCustomerName?.trim() || "Walk-in Customer",
+                walkInCustomerPhone: body.customerId ? null : body.walkInCustomerPhone ?? null,
+                employeeId: userId,
+                saleDate: now,
+                subtotal,
+                orderDiscountPct,
+                discountAmount: totalDiscount,
+                taxAmount: totalTax,
+                storeCreditApplied: 0,
+                totalAmount: grossTotal,
+              },
+            });
+            await tx.storeSaleLine.createMany({
+              data: resolvedLines.map((l) => ({
+                tenantId,
+                storeSaleId: existingHold.id,
+                productId: l.productId,
+                productVariantId: l.productVariantId,
+                quantity: l.quantity,
+                unitPrice: l.unitPrice,
+                discountPct: l.discountPct,
+                discountAmount: l.discountAmount,
+                taxPct: l.taxPct,
+                taxAmount: l.taxAmount,
+                lineTotal: l.lineTotal,
+              })),
+            });
+            return tx.storeSale.findUniqueOrThrow({
+              where: { tenantId_id: { tenantId, id: existingHold.id } },
+              select: storeSaleSelectFields,
+            });
+          }
+        }
+
+        const holdNumber = `HOLD-${Date.now().toString(36).slice(-4).toUpperCase()}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+        const createdHold = await tx.storeSale.create({
+          data: {
+            tenantId,
+            saleNumber: holdNumber,
+            storeId: store.id,
+            branchId: store.branchId,
+            customerId: body.customerId ?? null,
+            walkInCustomerName: body.customerId
+              ? null
+              : body.walkInCustomerName?.trim() || "Walk-in Customer",
+            walkInCustomerPhone: body.customerId ? null : body.walkInCustomerPhone ?? null,
+            employeeId: userId,
+            saleDate: now,
+            subtotal,
+            orderDiscountPct,
+            discountAmount: totalDiscount,
+            taxAmount: totalTax,
+            storeCreditApplied: 0,
+            totalAmount: grossTotal,
+            paymentMethod: null,
+            cashTendered: null,
+            changeAmount: null,
+            paymentStatus: "PENDING",
+            status: "DRAFT",
+          },
+          select: { id: true },
+        });
+
+        await tx.storeSaleLine.createMany({
+          data: resolvedLines.map((l) => ({
+            tenantId,
+            storeSaleId: createdHold.id,
+            productId: l.productId,
+            productVariantId: l.productVariantId,
+            quantity: l.quantity,
+            unitPrice: l.unitPrice,
+            discountPct: l.discountPct,
+            discountAmount: l.discountAmount,
+            taxPct: l.taxPct,
+            taxAmount: l.taxAmount,
+            lineTotal: l.lineTotal,
+          })),
+        });
+
+        return tx.storeSale.findUniqueOrThrow({
+          where: { tenantId_id: { tenantId, id: createdHold.id } },
+          select: storeSaleSelectFields,
+        });
+      });
+
+      res.status(201).json({ success: true, data: formatStoreSale(savedHold) });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.delete("/holds/:holdId", requirePermission("pos:create"), async (req, res, next) => {
+  try {
+    const ctx = getRequiredTenantContext();
+    const holdId = uuidSchema.parse(req.params.holdId);
+    const existing = await prisma.storeSale.findUnique({
+      where: { tenantId_id: { tenantId: ctx.tenantId, id: holdId } },
+      select: { id: true, status: true },
+    });
+    if (!existing || existing.status !== "DRAFT") {
+      throw new NotFoundError("Held bill not found");
+    }
+    await prisma.storeSale.delete({ where: { id: existing.id } });
+    res.status(200).json({ success: true, data: { deleted: true, id: holdId } });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post(
   "/sales",
   requirePermission("pos:create"),
@@ -286,94 +584,15 @@ router.post(
       const { tenantId, userId } = ctx;
       const body = req.body as z.infer<typeof createPosSaleSchema>;
 
-      const store = await prisma.store.findUnique({
-        where: { tenantId_id: { tenantId, id: body.storeId } },
-        select: { id: true, branchId: true, storeName: true },
-      });
-      if (!store) {
-        throw new BadRequestError("Referenced store does not belong to this tenant");
-      }
-
-      if (body.customerId) {
-        const cust = await prisma.customer.findUnique({
-          where: { tenantId_id: { tenantId, id: body.customerId } },
-          select: { id: true },
-        });
-        if (!cust) {
-          throw new BadRequestError("Referenced customer does not belong to this tenant");
-        }
-      }
-
-      const maxAllowedDisc = ctx.roleCodes.some((r) =>
-        ["COMPANY_SUPER_ADMIN", "COMPANY_ADMIN", "SALES_MANAGER", "ACCOUNTANT"].includes(r)
-      )
-        ? 30
-        : 15;
-      const orderDiscountPct = Math.min(maxAllowedDisc, body.orderDiscountPct ?? 0);
-      if ((body.orderDiscountPct ?? 0) > maxAllowedDisc) {
-        throw new BadRequestError(`Discount cannot exceed ${maxAllowedDisc}% for your role`);
-      }
-
-      let subtotal = 0;
-      let totalDiscount = 0;
-      let totalTax = 0;
-
-      const resolvedLines: Array<{
-        productId: string;
-        productVariantId: string;
-        sku: string;
-        quantity: number;
-        unitPrice: number;
-        discountPct: number;
-        discountAmount: number;
-        taxPct: number;
-        taxAmount: number;
-        lineTotal: number;
-      }> = [];
-
-      for (const item of body.lines) {
-        const variant = await prisma.productVariant.findUnique({
-          where: { tenantId_id: { tenantId, id: item.productVariantId } },
-          include: { product: { select: { id: true, productName: true } } },
-        });
-        if (!variant) {
-          throw new BadRequestError("Referenced product variant does not belong to this tenant");
-        }
-
-        const unitPrice = item.unitPrice ?? Number(variant.sellingPrice);
-        const effDiscPct = Math.min(maxAllowedDisc, Math.max(item.discountPct ?? 0, orderDiscountPct));
-        const taxPct = item.taxPct ?? 5;
-
-        const gross = round2(item.quantity * unitPrice);
-        const discAmt = round2((gross * effDiscPct) / 100);
-        const net = gross - discAmt;
-        const taxAmt = round2((net * taxPct) / 100);
-        const lineTotal = round2(net + taxAmt);
-
-        subtotal += gross;
-        totalDiscount += discAmt;
-        totalTax += taxAmt;
-
-        resolvedLines.push({
-          productId: variant.productId,
-          productVariantId: variant.id,
-          sku: variant.sku,
-          quantity: item.quantity,
-          unitPrice,
-          discountPct: effDiscPct,
-          discountAmount: discAmt,
-          taxPct,
-          taxAmount: taxAmt,
-          lineTotal,
-        });
-      }
-
-      subtotal = round2(subtotal);
-      totalDiscount = round2(totalDiscount);
-      totalTax = round2(totalTax);
-      const grossTotal = round2(subtotal - totalDiscount + totalTax);
+      const { store, orderDiscountPct, subtotal, totalDiscount, totalTax, grossTotal, resolvedLines } =
+        await preparePosCart(tenantId, ctx.roleCodes, body);
 
       const created = await prisma.$transaction(async (tx) => {
+        if (body.holdId) {
+          await tx.storeSale.deleteMany({
+            where: { tenantId, id: body.holdId, status: "DRAFT" },
+          });
+        }
         let storeCreditApplied = 0;
         let walletRecord: { id: string; balance: Prisma.Decimal; version: number } | null = null;
 

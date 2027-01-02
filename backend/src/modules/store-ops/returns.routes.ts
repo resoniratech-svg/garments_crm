@@ -329,6 +329,9 @@ router.post(
         },
       });
       if (!sale) throw new NotFoundError("Source store sale bill not found");
+      if (sale.status === "DRAFT" || sale.status === "VOID") {
+        throw new BadRequestError("Cannot initiate a return for a held or voided bill");
+      }
 
       const requestedItems =
         body.items && body.items.length > 0

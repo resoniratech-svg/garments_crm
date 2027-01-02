@@ -104,7 +104,7 @@ async function computeShiftTotals(
         tenantId,
         storeId,
         saleDate: { gte: start, lt: end },
-        status: { not: "VOID" },
+        status: { notIn: ["VOID", "DRAFT"] },
       },
       select: {
         id: true,
