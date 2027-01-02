@@ -39,15 +39,28 @@ const outcomeSchema = z.preprocess(
   z.enum(["ACCEPTED_FOR_RESTOCK", "DAMAGED_NON_SELLABLE", "REJECTED"])
 );
 
-const createReturnSchema = z.object({
-  storeSaleId: uuidSchema,
+const createReturnItemSchema = z.object({
   storeSaleLineId: uuidSchema.optional(),
   productVariantId: uuidSchema,
   quantity: z.number().positive("Return quantity must be positive").max(99999),
-  returnReason: z.string().trim().min(2, "Return reason is required").max(1000),
-  resolution: resolutionSchema,
   exchangeVariantId: uuidSchema.nullable().optional(),
 });
+
+const createReturnSchema = z
+  .object({
+    storeSaleId: uuidSchema,
+    storeSaleLineId: uuidSchema.optional(),
+    productVariantId: uuidSchema.optional(),
+    quantity: z.number().positive("Return quantity must be positive").max(99999).optional(),
+    returnReason: z.string().trim().min(2, "Return reason is required").max(1000),
+    resolution: resolutionSchema,
+    exchangeVariantId: uuidSchema.nullable().optional(),
+    items: z.array(createReturnItemSchema).min(1).max(100).optional(),
+  })
+  .refine(
+    (d) => Boolean((d.items && d.items.length > 0) || (d.productVariantId && d.quantity)),
+    { message: "At least one return item is required" }
+  );
 
 const inspectReturnSchema = z.object({
   outcome: outcomeSchema,
@@ -149,6 +162,7 @@ function formatReturn(r: SelectedReturn) {
   const firstLine = r.lines[0];
   const exchange = r.exchanges[0];
   const cn = r.creditNotes[0];
+  const totalQuantity = r.lines.reduce((sum, l) => sum + Number(l.returnedQuantity ?? 0), 0);
 
   return {
     id: r.id,
@@ -165,8 +179,26 @@ function formatReturn(r: SelectedReturn) {
     variantId: firstLine?.productVariantId ?? "",
     sku: firstLine?.productVariant.sku ?? "",
     productName: firstLine?.productVariant.product.productName ?? "",
-    quantity: Number(firstLine?.returnedQuantity ?? 0),
+    quantity: totalQuantity,
     unitPrice: Number(firstLine?.unitPrice ?? 0),
+    lines: r.lines.map((l) => ({
+      id: l.id,
+      storeSaleLineId: l.storeSaleLineId,
+      variantId: l.productVariantId,
+      sku: l.productVariant.sku,
+      productName: l.productVariant.product.productName,
+      quantity: Number(l.returnedQuantity),
+      unitPrice: Number(l.unitPrice),
+      refundAmount: Number(l.refundAmount),
+    })),
+    exchanges: r.exchanges.map((ex) => ({
+      id: ex.id,
+      variantId: ex.replacementProductVariantId,
+      sku: ex.replacementProductVariant.sku,
+      productName: ex.replacementProductVariant.product.productName,
+      quantity: Number(ex.quantity),
+      unitPrice: Number(ex.unitPrice),
+    })),
     refundAmount: Number(r.refundAmount),
     storeCreditAmount: Number(r.storeCreditAmount),
     returnReason: r.returnReason,
@@ -298,46 +330,91 @@ router.post(
       });
       if (!sale) throw new NotFoundError("Source store sale bill not found");
 
-      const saleLine =
-        (body.storeSaleLineId
-          ? sale.lines.find((l) => l.id === body.storeSaleLineId)
-          : undefined) ??
-        sale.lines.find((l) => l.productVariantId === body.productVariantId);
-      if (!saleLine) {
-        throw new BadRequestError("Returned product variant was not found on the source bill");
-      }
+      const requestedItems =
+        body.items && body.items.length > 0
+          ? body.items
+          : [
+              {
+                storeSaleLineId: body.storeSaleLineId,
+                productVariantId: body.productVariantId!,
+                quantity: body.quantity!,
+                exchangeVariantId: body.exchangeVariantId,
+              },
+            ];
 
-      const alreadyReturnedQty = sale.returns.reduce(
-        (sum, prevRet) =>
-          sum +
-          prevRet.lines
-            .filter((rl) => rl.productVariantId === saleLine.productVariantId)
-            .reduce((s, rl) => s + Number(rl.returnedQuantity), 0),
-        0
-      );
-      const maxReturnable = Math.max(0, Number(saleLine.quantity) - alreadyReturnedQty);
-      if (body.quantity > maxReturnable) {
-        throw new BadRequestError(
-          `Return quantity (${body.quantity}) exceeds remaining returnable quantity (${maxReturnable})`
+      const seenSaleLineIds = new Set<string>();
+      const preparedLines: Array<{
+        saleLineId: string;
+        productVariantId: string;
+        quantity: number;
+        unitPrice: number;
+        lineRefundAmount: number;
+        exchangeVariant: { id: string; sellingPrice: Prisma.Decimal } | null;
+      }> = [];
+
+      for (const item of requestedItems) {
+        const saleLine =
+          (item.storeSaleLineId
+            ? sale.lines.find((l) => l.id === item.storeSaleLineId)
+            : undefined) ??
+          sale.lines.find((l) => l.productVariantId === item.productVariantId);
+        if (!saleLine) {
+          throw new BadRequestError("Returned product variant was not found on the source bill");
+        }
+        if (seenSaleLineIds.has(saleLine.id)) {
+          throw new BadRequestError("Duplicate bill line item in return request");
+        }
+        seenSaleLineIds.add(saleLine.id);
+
+        const alreadyReturnedQty = sale.returns.reduce(
+          (sum, prevRet) =>
+            sum +
+            prevRet.lines
+              .filter(
+                (rl) =>
+                  rl.storeSaleLineId === saleLine.id ||
+                  (!rl.storeSaleLineId && rl.productVariantId === saleLine.productVariantId)
+              )
+              .reduce((s, rl) => s + Number(rl.returnedQuantity), 0),
+          0
         );
-      }
-
-      let exchangeVariant: { id: string; sellingPrice: Prisma.Decimal } | null = null;
-      if (body.resolution === "EXCHANGE") {
-        if (!body.exchangeVariantId) {
-          throw new BadRequestError("Replacement SKU is required for an exchange return");
+        const maxReturnable = Math.max(0, Number(saleLine.quantity) - alreadyReturnedQty);
+        if (item.quantity > maxReturnable) {
+          throw new BadRequestError(
+            `Return quantity (${item.quantity}) exceeds remaining returnable quantity (${maxReturnable})`
+          );
         }
-        exchangeVariant = await prisma.productVariant.findUnique({
-          where: { tenantId_id: { tenantId, id: body.exchangeVariantId } },
-          select: { id: true, sellingPrice: true },
+
+        let exchangeVariant: { id: string; sellingPrice: Prisma.Decimal } | null = null;
+        if (body.resolution === "EXCHANGE") {
+          const exId = item.exchangeVariantId ?? body.exchangeVariantId;
+          if (!exId) {
+            throw new BadRequestError("Replacement SKU is required for an exchange return");
+          }
+          exchangeVariant = await prisma.productVariant.findUnique({
+            where: { tenantId_id: { tenantId, id: exId } },
+            select: { id: true, sellingPrice: true },
+          });
+          if (!exchangeVariant) {
+            throw new BadRequestError("Replacement SKU does not belong to this tenant");
+          }
+        }
+
+        const unitPrice = round2(Number(saleLine.lineTotal) / Math.max(1, Number(saleLine.quantity)));
+        const lineRefundAmount = round2(unitPrice * item.quantity);
+        preparedLines.push({
+          saleLineId: saleLine.id,
+          productVariantId: saleLine.productVariantId,
+          quantity: item.quantity,
+          unitPrice,
+          lineRefundAmount,
+          exchangeVariant,
         });
-        if (!exchangeVariant) {
-          throw new BadRequestError("Replacement SKU does not belong to this tenant");
-        }
       }
 
-      const unitPrice = round2(Number(saleLine.lineTotal) / Math.max(1, Number(saleLine.quantity)));
-      const refundAmount = round2(unitPrice * body.quantity);
+      const refundAmount = round2(
+        preparedLines.reduce((sum, l) => sum + l.lineRefundAmount, 0)
+      );
       const todayIso = new Date().toISOString().slice(0, 10);
 
       const created = await prisma.$transaction(async (tx) => {
@@ -372,34 +449,36 @@ router.post(
           select: { id: true },
         });
 
-        await tx.returnLine.create({
-          data: {
-            tenantId,
-            returnId: ret.id,
-            storeSaleLineId: saleLine.id,
-            productVariantId: saleLine.productVariantId,
-            returnedQuantity: body.quantity,
-            unitPrice,
-            refundAmount,
-            inspectionResult: "PENDING",
-            reason: body.returnReason,
-          },
-        });
-
-        if (exchangeVariant) {
-          const exPrice = Number(exchangeVariant.sellingPrice);
-          await tx.returnExchange.create({
+        for (const pl of preparedLines) {
+          await tx.returnLine.create({
             data: {
               tenantId,
               returnId: ret.id,
-              replacementProductVariantId: exchangeVariant.id,
-              storeId: sale.storeId,
-              quantity: body.quantity,
-              unitPrice: exPrice,
-              taxAmount: 0,
-              lineTotal: round2(exPrice * body.quantity),
+              storeSaleLineId: pl.saleLineId,
+              productVariantId: pl.productVariantId,
+              returnedQuantity: pl.quantity,
+              unitPrice: pl.unitPrice,
+              refundAmount: pl.lineRefundAmount,
+              inspectionResult: "PENDING",
+              reason: body.returnReason,
             },
           });
+
+          if (pl.exchangeVariant) {
+            const exPrice = Number(pl.exchangeVariant.sellingPrice);
+            await tx.returnExchange.create({
+              data: {
+                tenantId,
+                returnId: ret.id,
+                replacementProductVariantId: pl.exchangeVariant.id,
+                storeId: sale.storeId,
+                quantity: pl.quantity,
+                unitPrice: exPrice,
+                taxAmount: 0,
+                lineTotal: round2(exPrice * pl.quantity),
+              },
+            });
+          }
         }
 
         await tx.tenantAuditLog.create({

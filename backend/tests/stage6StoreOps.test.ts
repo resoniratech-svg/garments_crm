@@ -336,4 +336,38 @@ describe("Stage 6 Backend — POS Billing, Store Sales History, Returns/Exchange
     assert.equal(appRes.status, 200);
     assert.equal(appRes.body.data.status, "APPROVED");
   });
+
+  it("Logs and inspects a multi-line Return with multiple products from a single POS bill", async () => {
+    const multiSaleRes = await request(app)
+      .post("/api/v1/pos/sales")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        storeId,
+        customerId,
+        paymentMethod: "CARD",
+        lines: [
+          { productId, productVariantId: variantId, quantity: 2, unitPrice: 2000, taxPct: 0 },
+          { productId, productVariantId: replacementVariantId, quantity: 2, unitPrice: 1000, taxPct: 0 },
+        ],
+      });
+    assert.equal(multiSaleRes.status, 201);
+    const multiSaleId = multiSaleRes.body.data.id as string;
+
+    const multiRetRes = await request(app)
+      .post("/api/v1/returns")
+      .set("Authorization", `Bearer ${superAdminToken}`)
+      .send({
+        storeSaleId: multiSaleId,
+        returnReason: "Customer returning multiple items",
+        resolution: "REFUND",
+        items: [
+          { productVariantId: variantId, quantity: 1 },
+          { productVariantId: replacementVariantId, quantity: 2 },
+        ],
+      });
+    assert.equal(multiRetRes.status, 201);
+    assert.equal(multiRetRes.body.data.lines.length, 2);
+    assert.equal(multiRetRes.body.data.quantity, 3);
+    assert.equal(multiRetRes.body.data.refundAmount, 4000);
+  });
 });
