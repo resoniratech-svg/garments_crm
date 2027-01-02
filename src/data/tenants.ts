@@ -34,7 +34,6 @@ export const ALL_TENANT_MODULES: TenantModuleKey[] = [
   'daily_closing',
   'reports',
   'analytics',
-  'admin_management',
   'notifications',
   'audit_logs',
   'company_settings',

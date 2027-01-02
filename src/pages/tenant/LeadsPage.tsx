@@ -63,6 +63,7 @@ const LEAD_STATUS_TONE: Record<
 export const LeadsPage: React.FC = () => {
   const navigate = useNavigate();
   const addToast = useAppStore((s) => s.addToast);
+  const requireActiveShift = useAppStore((s) => s.requireActiveShift);
   const { user, tenant, can } = usePermissions();
   const canViewLeads = can('leads', 'view');
 
@@ -243,6 +244,7 @@ export const LeadsPage: React.FC = () => {
             <Button
               size="sm"
               onClick={() => {
+                if (!requireActiveShift()) return;
                 setEditingLead(null);
                 setEditorOpen(true);
               }}

@@ -56,6 +56,7 @@ const EDITABLE_TASK_STATUSES: TaskStatus[] = ['Pending', 'In Progress', 'Complet
 export const TasksPage: React.FC = () => {
   const navigate = useNavigate();
   const addToast = useAppStore((s) => s.addToast);
+  const requireActiveShift = useAppStore((s) => s.requireActiveShift);
   const { user, tenant, can, scopeOf, hasCapability, directReportIds } = usePermissions();
   const canViewTasks = can('tasks', 'view');
 
@@ -396,6 +397,7 @@ export const TasksPage: React.FC = () => {
     user;
 
   const openCreate = (presetAssigneeId?: string) => {
+    if (!requireActiveShift()) return;
     setAssignMode('individual');
     setSelectedTeamId(teamOptions[0]?.id ?? '');
     setNewTask({

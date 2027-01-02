@@ -35,6 +35,7 @@ import {
 export const CustomersPage: React.FC = () => {
   const navigate = useNavigate();
   const addToast = useAppStore((s) => s.addToast);
+  const requireActiveShift = useAppStore((s) => s.requireActiveShift);
 
   const { user, tenant, can } = usePermissions();
   const canViewCustomers = can('customers', 'view');
@@ -160,6 +161,7 @@ export const CustomersPage: React.FC = () => {
   }
 
   const openCreate = () => {
+    if (!requireActiveShift()) return;
     setEditingCustomer(null);
     setEditorOpen(true);
   };

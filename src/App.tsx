@@ -11,7 +11,6 @@ import { PlatformDashboardPage } from '@/pages/platform/PlatformDashboardPage';
 import { TenantOnboardingPage } from '@/pages/platform/TenantOnboardingPage';
 import { TenantDashboardPage } from '@/pages/tenant/TenantDashboardPage';
 import { CompanySettingsPage } from '@/pages/tenant/CompanySettingsPage';
-import { AdminManagementPage } from '@/pages/tenant/AdminManagementPage';
 import { EmployeesPage } from '@/pages/tenant/EmployeesPage';
 import { EmployeeProfilePage } from '@/pages/tenant/EmployeeProfilePage';
 import { RolesPermissionsPage } from '@/pages/tenant/RolesPermissionsPage';
@@ -92,7 +91,6 @@ const ProtectedRoutes: React.FC = () => {
     'platform_onboarding',
     'dashboard',
     'company_settings',
-    'admin_management',
     'employees',
     'roles_permissions',
     'branches',
@@ -260,16 +258,6 @@ const ProtectedRoutes: React.FC = () => {
           element={
             environment === 'tenant' ? (
               <CompanySettingsPage />
-            ) : (
-              <Navigate to="/platform/dashboard" replace />
-            )
-          }
-        />
-        <Route
-          path="/admin-management"
-          element={
-            environment === 'tenant' ? (
-              <AdminManagementPage />
             ) : (
               <Navigate to="/platform/dashboard" replace />
             )

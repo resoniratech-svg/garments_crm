@@ -22,7 +22,6 @@ import {
   ScrollText,
   Settings,
   Shield,
-  ShieldAlert,
   ShoppingBag,
   SlidersHorizontal,
   Target,
@@ -261,7 +260,6 @@ export const TENANT_NAV_SECTIONS: NavSectionConfig[] = [
   {
     title: 'Administration',
     items: [
-      { id: 'admin_management', label: 'Admin Management', path: '/admin-management', icon: ShieldAlert, phase: 2, description: 'Company Super Admin control over Company Admin ceilings' },
       { id: 'notifications', label: 'Notifications', path: '/notifications', icon: Bell, phase: 3, description: 'Workspace alerts, pending approvals, and preferences' },
       { id: 'audit_logs', label: 'Audit Logs', path: '/audit-logs', icon: ScrollText, phase: 8, description: 'Read-only tenant security and transaction audit trail' },
       { id: 'company_settings', label: 'Company Settings', path: '/company-settings', icon: SlidersHorizontal, phase: 8, description: 'Branding, tax, currency, numbering, and approval rules' },

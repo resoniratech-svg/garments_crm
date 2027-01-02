@@ -52,12 +52,11 @@ export function canAccessModule(
     return true;
   }
 
-  // Modules marked superAdminReserved (Company Settings, Subscription, Admin Management)
+  // Modules marked superAdminReserved (Company Settings, Subscription)
   // are strictly restricted to Company Super Admin.
   if (
     module === 'company_settings' ||
-    module === 'subscription' ||
-    module === 'admin_management'
+    module === 'subscription'
   ) {
     return false;
   }
@@ -283,7 +282,6 @@ export const PERMISSION_MATRIX_MODULES: Array<{
   { key: 'daily_closing', label: 'Daily Closing', group: 'Store Operations', isSalesOrFinance: true },
   { key: 'reports', label: 'Reports', group: 'Insights', isSalesOrFinance: true },
   { key: 'analytics', label: 'Analytics', group: 'Insights', isSalesOrFinance: true },
-  { key: 'admin_management', label: 'Admin Management', group: 'Administration', superAdminReserved: true },
   { key: 'notifications', label: 'Notifications', group: 'Administration' },
   { key: 'audit_logs', label: 'Audit Logs', group: 'Administration' },
   { key: 'company_settings', label: 'Company Settings', group: 'Administration', superAdminReserved: true },

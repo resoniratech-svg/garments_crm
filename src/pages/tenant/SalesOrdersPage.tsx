@@ -64,6 +64,7 @@ import {
 export const SalesOrdersPage: React.FC = () => {
   const navigate = useNavigate();
   const addToast = useAppStore((s) => s.addToast);
+  const requireActiveShift = useAppStore((s) => s.requireActiveShift);
 
   const { user, tenant, can, hasCapability, scopeOf, directReportIds } = usePermissions();
   const canViewOrders = can('sales_orders', 'view');
@@ -174,6 +175,7 @@ export const SalesOrdersPage: React.FC = () => {
   const canApprove = can('sales_orders', 'approve') || hasCapability('approveTransactions');
 
   const openDirectOrder = () => {
+    if (!requireActiveShift()) return;
     const firstProd = products[0];
     const firstVar = firstProd?.variants[0];
     const firstCust = customers[0];

@@ -62,6 +62,7 @@ export const ReturnsExchangesPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const addToast = useAppStore((s) => s.addToast);
+  const requireActiveShift = useAppStore((s) => s.requireActiveShift);
 
   const { user, tenant, can, hasCapability } = usePermissions();
   const canViewReturns = can('returns_exchanges', 'view');
@@ -370,6 +371,7 @@ export const ReturnsExchangesPage: React.FC = () => {
             <Button
               size="sm"
               onClick={() => {
+                if (!requireActiveShift()) return;
                 const firstSale = posSales[0];
                 setSelectedSaleId(firstSale?.id ?? '');
                 setDraftReturnLines(buildInitialReturnLines(firstSale));

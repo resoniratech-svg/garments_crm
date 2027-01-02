@@ -5,7 +5,11 @@ import {
   fulfilReorderRequestPure,
   migrateLegacyReorderRecord,
 } from './reorderHelpers';
-import { getTodayIsoDate, hasSalesExecutiveCheckedInToday } from '@/utils/gps';
+import {
+  getTodayIsoDate,
+  hasSalesExecutiveCheckedInToday,
+  isShiftRestrictedExecutiveRole,
+} from '@/utils/gps';
 import {
   AttendanceRecord,
   CalendarMeetingRecord,
@@ -223,6 +227,11 @@ interface AppState {
   mobileMenuOpen: boolean;
   commandSearchOpen: boolean;
   notificationsDrawerOpen: boolean;
+  shiftGateModal: {
+    open: boolean;
+    mode: 'CHECK_IN_REQUIRED' | 'SHIFT_CHECKED_OUT';
+    message: string;
+  } | null;
   toasts: ToastMessage[];
 
   // Reactive Tenant & Platform State
@@ -414,6 +423,12 @@ interface AppState {
   }) => void;
   completeFollowUpActivity: (activityId: string, completionNotes?: string) => void;
   syncMyShiftStatus: () => Promise<void>;
+  openShiftGateModal: (
+    mode: 'CHECK_IN_REQUIRED' | 'SHIFT_CHECKED_OUT',
+    message?: string
+  ) => void;
+  closeShiftGateModal: () => void;
+  requireActiveShift: () => boolean;
   checkInAttendance: (
     locationDenied: boolean,
     simulatedTime?: string,
@@ -848,6 +863,7 @@ export const useAppStore = create<AppState>()(
   mobileMenuOpen: false,
   commandSearchOpen: false,
   notificationsDrawerOpen: false,
+  shiftGateModal: null,
   toasts: [],
 
   tenants: { ...TENANT_CONFIGS },
@@ -1940,12 +1956,12 @@ export const useAppStore = create<AppState>()(
         {
           id: `${tenantId}-n1`,
           title: 'Welcome to Resonira ERP',
-          message: `${payload.name} is active. Configure branding, Admins, and roles.`,
+          message: `${payload.name} is active. Configure employees, roles, and branding.`,
           timestamp: 'Just now',
           read: false,
           category: 'system',
-          targetRoute: '/admin-management',
-          requiredModule: 'admin_management',
+          targetRoute: '/employees',
+          requiredModule: 'employees',
         },
       ],
       topPerformers: [],
@@ -3325,6 +3341,50 @@ export const useAppStore = create<AppState>()(
     });
   },
 
+  openShiftGateModal: (mode, message) => {
+    set({
+      shiftGateModal: {
+        open: true,
+        mode,
+        message:
+          message ??
+          (mode === 'SHIFT_CHECKED_OUT'
+            ? "You have already checked out for today's shift. Actions are disabled until your next shift check-in."
+            : 'Please check in first before adding, updating, or deleting details.'),
+      },
+    });
+  },
+
+  closeShiftGateModal: () => {
+    set({ shiftGateModal: null });
+  },
+
+  requireActiveShift: () => {
+    const state = get();
+    const user = state.currentUser;
+    if (!user || !isShiftRestrictedExecutiveRole(user.roleCategory)) {
+      return true;
+    }
+    const todayRec = (state.tenantAttendance[state.activeTenantId] ?? []).find(
+      (a) => a.employeeId === user.id && a.date === getTodayIsoDate()
+    );
+    if (!todayRec) {
+      state.openShiftGateModal(
+        'CHECK_IN_REQUIRED',
+        'Please check in first before adding, updating, or deleting details.'
+      );
+      return false;
+    }
+    if (todayRec.checkOutTime) {
+      state.openShiftGateModal(
+        'SHIFT_CHECKED_OUT',
+        "You have already checked out for today's shift. Actions are locked until your next shift check-in."
+      );
+      return false;
+    }
+    return true;
+  },
+
   syncMyShiftStatus: async () => {
     const state = get();
     if (state.environment !== 'tenant' || !state.currentUser || !state.activeTenantId) return;
@@ -3398,6 +3458,7 @@ export const useAppStore = create<AppState>()(
           (a) => !(a.employeeId === mapped.employeeId && a.date === mapped.date)
         );
         return {
+          shiftGateModal: null,
           tenantAttendance: {
             ...s.tenantAttendance,
             [tid]: [mapped, ...filtered],
@@ -3460,6 +3521,7 @@ export const useAppStore = create<AppState>()(
           (a) => !(a.employeeId === mapped.employeeId && a.date === mapped.date)
         );
         return {
+          shiftGateModal: null,
           tenantAttendance: {
             ...s.tenantAttendance,
             [tid]: [mapped, ...filtered],
@@ -8903,10 +8965,6 @@ export const useAppStore = create<AppState>()(
 
 setOnShiftGateError((code, message) => {
   const state = useAppStore.getState();
-  state.addToast({
-    title: code === 'SHIFT_CHECKED_OUT' ? 'Shift Already Checked Out' : 'Check-In Required',
-    description: message,
-    tone: 'warning',
-  });
+  state.openShiftGateModal(code, message);
   void state.syncMyShiftStatus();
 });

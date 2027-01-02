@@ -43,7 +43,6 @@ export const AuthorityHierarchyDiagram: React.FC<AuthorityHierarchyDiagramProps>
       'quotations',
       'sales_orders',
       'reports',
-      'admin_management',
       'company_settings',
     ].includes(m.key)
   );

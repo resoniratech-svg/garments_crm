@@ -48,7 +48,6 @@ export function buildCompanySuperAdminProfile(): PermissionProfile {
       daily_closing: { actions: ['manage'], scope: 'company' },
       reports: { actions: ['manage'], scope: 'company' },
       analytics: { actions: ['manage'], scope: 'company' },
-      admin_management: { actions: ['manage'], scope: 'company' },
       notifications: { actions: ['manage'], scope: 'company' },
       audit_logs: { actions: ['view', 'export'], scope: 'company' },
       company_settings: { actions: ['manage'], scope: 'company' },

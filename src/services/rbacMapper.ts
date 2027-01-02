@@ -275,7 +275,6 @@ const GRANULAR_PERM_GRANTS: Record<
 const FRONTEND_TO_BACKEND_MODULE: Record<TenantModuleKey, string[]> = {
   dashboard: [],
   company_settings: ['tenant', 'branding'],
-  admin_management: ['tenant'],
   employees: ['users'],
   roles_permissions: ['roles'],
   branches: ['org'],

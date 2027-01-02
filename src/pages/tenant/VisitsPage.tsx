@@ -195,6 +195,7 @@ export const VisitsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const deleteFieldVisit = useAppStore((s) => s.deleteFieldVisit);
   const addToast = useAppStore((s) => s.addToast);
+  const requireActiveShift = useAppStore((s) => s.requireActiveShift);
   const { user, tenant, can, scopeOf, hasCapability, directReportIds } = usePermissions();
   const activeTenantId = tenant?.id ?? '';
 
@@ -486,6 +487,7 @@ export const VisitsPage: React.FC = () => {
   const getVisitCoordinates = (v: FieldVisitRecord) => v.coordinates;
 
   const openPlanDrawer = (existing?: FieldVisitRecord) => {
+    if (!requireActiveShift()) return;
     if (existing) {
       const existingStops: StopDraft[] =
         existing.stops && existing.stops.length > 0

@@ -65,6 +65,7 @@ import { cn } from '@/components/branding/Logos';
 export const PosBillingPage: React.FC = () => {
   const navigate = useNavigate();
   const addToast = useAppStore((s) => s.addToast);
+  const requireActiveShift = useAppStore((s) => s.requireActiveShift);
   const activeStoreId = useAppStore((s) => s.activeStoreId);
   const setActiveStore = useAppStore((s) => s.setActiveStore);
   const { user, tenant, can } = usePermissions();
@@ -334,6 +335,7 @@ export const PosBillingPage: React.FC = () => {
   };
 
   const saveCurrentCartAsHold = async (): Promise<boolean> => {
+    if (!requireActiveShift()) return false;
     if (!effectiveStoreId || cart.length === 0) return false;
     if (walkInPhoneInvalid) {
       addToast({
@@ -472,6 +474,7 @@ export const PosBillingPage: React.FC = () => {
   };
 
   const handleCheckout = async () => {
+    if (!requireActiveShift()) return;
     const resolvedStoreId = storeId || stores[0]?.id || '';
     if (!resolvedStoreId) {
       addToast({ title: 'Store required', description: 'Select a retail store counter.', tone: 'error' });

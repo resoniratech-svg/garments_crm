@@ -57,6 +57,7 @@ import {
 export const QuotationsPage: React.FC = () => {
   const navigate = useNavigate();
   const addToast = useAppStore((s) => s.addToast);
+  const requireActiveShift = useAppStore((s) => s.requireActiveShift);
 
   const { user, tenant, can, hasCapability } = usePermissions();
   const canViewQuotations = can('quotations', 'view');
@@ -175,6 +176,7 @@ export const QuotationsPage: React.FC = () => {
   const canCreate = can('quotations', 'create');
 
   const openNewQuote = () => {
+    if (!requireActiveShift()) return;
     const firstProd = products[0];
     const firstVar = firstProd?.variants[0];
     setCustId(customers[0]?.id ?? '');
