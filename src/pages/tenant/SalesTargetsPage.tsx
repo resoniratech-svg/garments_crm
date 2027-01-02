@@ -250,19 +250,64 @@ export const SalesTargetsPage: React.FC = () => {
     user?.roleCategory === 'company_super_admin' ||
     user?.roleCategory === 'company_admin';
 
+  const isStoreExecUser = user?.roleCategory === 'store_sales_executive';
+
+  const userAssignedStoreIds = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [
+            ...(user?.authorizedStoreIds ?? []),
+            ...(user?.defaultStoreId ? [user.defaultStoreId] : []),
+            ...(userEmp?.authorizedStoreIds ?? []),
+            ...(userEmp?.storeId ? [userEmp.storeId] : []),
+          ].filter(Boolean)
+        )
+      ),
+    [user?.authorizedStoreIds, user?.defaultStoreId, userEmp]
+  );
+
+  const managedStoreIds = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          employees
+            .filter((e) => directReportIds.includes(e.id))
+            .flatMap((e) => [
+              ...(e.authorizedStoreIds ?? []),
+              ...(e.storeId ? [e.storeId] : []),
+            ])
+            .filter(Boolean)
+        )
+      ),
+    [employees, directReportIds]
+  );
+
   const scopedTargets = useMemo(() => {
     const base = filterScopedSalesTargets({
       targets: allTargets,
       user,
       scope: targetScope,
       directReportIds,
-      userStoreId: userEmp?.storeId,
+      userStoreId: userEmp?.storeId ?? user?.defaultStoreId,
+      userStoreIds: userAssignedStoreIds,
+      managedStoreIds,
     });
     if (isAdminUser) {
       return base.filter((t) => !t.createdById || !salesManagerIds.has(t.createdById));
     }
     return base;
-  }, [allTargets, user, targetScope, directReportIds, userEmp, isAdminUser, salesManagerIds]);
+  }, [
+    allTargets,
+    user,
+    targetScope,
+    directReportIds,
+    userEmp,
+    userAssignedStoreIds,
+    managedStoreIds,
+    isAdminUser,
+    salesManagerIds,
+  ]);
 
   const tenantTodayForFilter = getTenantTodayDate(tenant?.timezone);
   const tabBaseTargets = useMemo(() => {
@@ -273,7 +318,9 @@ export const SalesTargetsPage: React.FC = () => {
       return scopedTargets.filter((t) => t.entityId === user?.id);
     }
     if (activeTab === 'targets' && isSalesManagerScope) {
-      return scopedTargets.filter((t) => t.entityId !== user?.id);
+      return scopedTargets.filter(
+        (t) => t.entityId !== user?.id && t.entityType !== 'store'
+      );
     }
     return scopedTargets;
   }, [activeTab, isOwnOnlyScope, isSalesManagerScope, scopedTargets, user?.id]);
@@ -343,6 +390,32 @@ export const SalesTargetsPage: React.FC = () => {
   const kpiPeriod: 'Monthly' | 'Daily' | 'Yearly' =
     periodFilter === 'Daily' ? 'Daily' : periodFilter === 'Yearly' ? 'Yearly' : 'Monthly';
   const summary = useMemo(() => {
+    if (isStoreExecUser) {
+      const ownEmpTargets = scopedTargets.filter(
+        (t) =>
+          t.entityType === 'employee' &&
+          t.entityId === user.id &&
+          t.periodType === kpiPeriod &&
+          isTargetCurrentlyEffective(t, tenantToday)
+      );
+      const storeOnlyTargets = scopedTargets.filter(
+        (t) =>
+          t.entityType === 'store' &&
+          t.periodType === kpiPeriod &&
+          isTargetCurrentlyEffective(t, tenantToday)
+      );
+      const primaryList = ownEmpTargets.length > 0 ? ownEmpTargets : storeOnlyTargets;
+      return {
+        totalTarget: primaryList.reduce((acc, t) => acc + t.targetAmount, 0),
+        totalAchieved: primaryList.reduce(
+          (acc, t) => acc + computeTargetAchieved(t, settings),
+          0
+        ),
+        employeeTotalTarget: ownEmpTargets.reduce((acc, t) => acc + t.targetAmount, 0),
+        directReportsTotalTarget: 0,
+        storeTotalTarget: storeOnlyTargets.reduce((acc, t) => acc + t.targetAmount, 0),
+      };
+    }
     if (entityFilter === 'all') {
       return computeNonOverlappingTargetSummary(
         scopedTargets,
@@ -458,7 +531,7 @@ export const SalesTargetsPage: React.FC = () => {
       entityName = emp?.name ?? 'Employee';
       branchId = emp?.branchId ?? branchId;
       reportingManagerId = emp?.reportingManagerId;
-      storeId = emp?.storeId;
+      storeId = emp?.storeId ?? emp?.authorizedStoreIds?.[0];
     } else if (entityType === 'direct_reports') {
       const mgr = employees.find((x) => x.id === entityId);
       entityName = mgr?.name ?? 'Sales Manager';
@@ -760,13 +833,20 @@ export const SalesTargetsPage: React.FC = () => {
       {/* My Target Achievement Graph */}
       {activeTab === 'my_target' &&
         (() => {
-          const myChartRows = filtered
-            .filter((t) => !isClosedTarget(t) && (t.status ?? 'Approved') === 'Approved')
-            .map((t) => ({
-              label: `${t.periodType} · ${formatTargetPeriodLabel(t.periodType, t.periodLabel)}`,
-              target: t.targetAmount,
-              achieved: computeTargetAchieved(t, settings),
-            }));
+          const allEffective = filtered.filter(
+            (t) => !isClosedTarget(t) && (t.status ?? 'Approved') === 'Approved'
+          );
+          const ownEmpEffective = allEffective.filter((t) => t.entityType === 'employee');
+          const chartSource =
+            isStoreExecUser && ownEmpEffective.length > 0 ? ownEmpEffective : allEffective;
+          const myChartRows = chartSource.map((t) => ({
+            label:
+              t.entityType === 'store'
+                ? `Store · ${t.periodType} · ${formatTargetPeriodLabel(t.periodType, t.periodLabel)}`
+                : `${t.periodType} · ${formatTargetPeriodLabel(t.periodType, t.periodLabel)}`,
+            target: t.targetAmount,
+            achieved: computeTargetAchieved(t, settings),
+          }));
           if (myChartRows.length === 0) return null;
           return (
             <Card>
@@ -899,7 +979,7 @@ export const SalesTargetsPage: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/90 text-[12.5px] font-semibold text-slate-700 tracking-[0.01em]">
                   <th className="py-3 px-4">Target Owner</th>
-                  {!isSalesManagerScope && !isOwnOnlyScope && (
+                  {((!isSalesManagerScope && !isOwnOnlyScope) || isStoreExecUser) && (
                     <th className="py-3 px-4">Type</th>
                   )}
                   <th className="py-3 px-4">Period</th>
@@ -926,7 +1006,7 @@ export const SalesTargetsPage: React.FC = () => {
                       <td className="py-3 px-4 font-semibold text-slate-900 whitespace-nowrap">
                         {formatTargetOwnerName(t.entityName)}
                       </td>
-                      {!isSalesManagerScope && !isOwnOnlyScope && (
+                      {((!isSalesManagerScope && !isOwnOnlyScope) || isStoreExecUser) && (
                         <td className="py-3 px-4 text-[13px] text-slate-600 whitespace-nowrap">
                           {typeLabel}
                         </td>
@@ -1611,6 +1691,122 @@ export const SalesTargetsPage: React.FC = () => {
                   Formatted: <span className="font-semibold text-slate-700">{fmt(Number(form.targetAmount) || 0)}</span>
                 </p>
               </div>
+
+              {form.entityType === 'employee' && (() => {
+                const selectedOwner = employees.find((x) => x.id === form.entityId);
+                if (selectedOwner?.roleCategory !== 'store_sales_executive') return null;
+
+                const execStoreIds = Array.from(
+                  new Set(
+                    [
+                      ...(selectedOwner.authorizedStoreIds ?? []),
+                      ...(selectedOwner.storeId ? [selectedOwner.storeId] : []),
+                    ].filter(Boolean)
+                  )
+                );
+                if (execStoreIds.length === 0) return null;
+
+                const primaryStoreId = execStoreIds[0];
+                const storeObj = stores.find((s) => s.id === primaryStoreId);
+                const storeTarget = allTargets.find(
+                  (t) =>
+                    t.entityType === 'store' &&
+                    execStoreIds.includes(t.storeId ?? t.entityId) &&
+                    t.periodType === form.periodType &&
+                    t.periodLabel === form.periodLabel &&
+                    !isClosedTarget(t) &&
+                    t.status !== 'Rejected'
+                );
+
+                const storeExecIdsForStore = new Set(
+                  employees
+                    .filter((emp) => {
+                      if (emp.roleCategory !== 'store_sales_executive') return false;
+                      const empStores = [
+                        ...(emp.authorizedStoreIds ?? []),
+                        ...(emp.storeId ? [emp.storeId] : []),
+                      ];
+                      return empStores.some((sid) => execStoreIds.includes(sid));
+                    })
+                    .map((emp) => emp.id)
+                );
+
+                const existingAllocated = allTargets
+                  .filter(
+                    (t) =>
+                      t.id !== editingTarget?.id &&
+                      t.entityType === 'employee' &&
+                      storeExecIdsForStore.has(t.entityId) &&
+                      t.periodType === form.periodType &&
+                      t.periodLabel === form.periodLabel &&
+                      !isClosedTarget(t) &&
+                      t.status !== 'Rejected'
+                  )
+                  .reduce((sum, t) => sum + t.targetAmount, 0);
+
+                const currentInputAmt = Number(form.targetAmount) || 0;
+                const projectedTotal = existingAllocated + currentInputAmt;
+                const storeLabel = storeObj?.name || storeTarget?.entityName || 'Assigned Store';
+
+                if (!storeTarget) {
+                  return (
+                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600 flex items-start gap-2">
+                      <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
+                      <span>
+                        No active Store Target is set for <strong>{storeLabel}</strong> ({form.periodLabel}).
+                      </span>
+                    </div>
+                  );
+                }
+
+                const remaining = storeTarget.targetAmount - projectedTotal;
+                const isExceeded = projectedTotal > storeTarget.targetAmount;
+                const isReached = projectedTotal === storeTarget.targetAmount;
+
+                return (
+                  <div
+                    className={cn(
+                      'p-3 rounded-xl border text-xs space-y-1.5',
+                      isExceeded
+                        ? 'border-amber-200 bg-amber-50 text-amber-950'
+                        : isReached
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                          : 'border-indigo-200 bg-indigo-50/70 text-slate-800'
+                    )}
+                  >
+                    <div className="flex items-center justify-between font-semibold">
+                      <span>Store Target ({storeLabel})</span>
+                      <span className="tabular-nums">{fmt(storeTarget.targetAmount)}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>Allocated to Store Executives (incl. this)</span>
+                      <span className="font-semibold tabular-nums">{fmt(projectedTotal)}</span>
+                    </div>
+                    <div className="flex items-center justify-between pt-1 border-t border-black/10">
+                      <span>{isExceeded ? 'Exceeded By' : 'Remaining Under Store Target'}</span>
+                      <span className="font-bold tabular-nums">
+                        {isExceeded ? fmt(Math.abs(remaining)) : fmt(Math.max(0, remaining))}
+                      </span>
+                    </div>
+                    {isExceeded && (
+                      <p className="pt-1 font-medium text-amber-800 flex items-start gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
+                        <span>
+                          Allocated employee targets ({fmt(projectedTotal)}) exceed {storeLabel}&apos;s Store Target ({fmt(storeTarget.targetAmount)}) by {fmt(Math.abs(remaining))}.
+                        </span>
+                      </p>
+                    )}
+                    {isReached && (
+                      <p className="pt-1 font-medium text-emerald-800 flex items-start gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-600" />
+                        <span>
+                          Store Executive allocations have reached 100% of {storeLabel}&apos;s Store Target.
+                        </span>
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">

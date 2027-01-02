@@ -521,28 +521,51 @@ export function filterScopedSalesTargets(params: {
   scope: string | null | undefined;
   directReportIds: string[];
   userStoreId?: string;
+  userStoreIds?: string[];
+  managedStoreIds?: string[];
 }): SalesTargetRecord[] {
-  const { targets, user, scope, directReportIds, userStoreId } = params;
+  const {
+    targets,
+    user,
+    scope,
+    directReportIds,
+    userStoreId,
+    userStoreIds = [],
+    managedStoreIds = [],
+  } = params;
   if (!user || !scope) return [];
   if (user.roleCategory === 'company_super_admin' || scope === 'company') {
     return targets;
   }
+  const effectiveStoreIds = Array.from(
+    new Set([...userStoreIds, ...(userStoreId ? [userStoreId] : [])].filter(Boolean))
+  );
   if (scope === 'branch' && user.branchId) {
     return targets.filter((t) => t.branchId === user.branchId);
   }
   if (scope === 'direct_reports') {
     return targets.filter(
-      (t) => t.entityId === user.id || directReportIds.includes(t.entityId)
+      (t) =>
+        t.entityId === user.id ||
+        directReportIds.includes(t.entityId) ||
+        (t.entityType === 'store' && managedStoreIds.includes(t.storeId ?? t.entityId))
     );
   }
   if (scope === 'store') {
     return targets.filter((t) => {
       if (t.entityId === user.id) return true;
-      if (userStoreId) {
-        return (t.storeId ?? t.entityId) === userStoreId;
+      if (effectiveStoreIds.length > 0) {
+        return effectiveStoreIds.includes(t.storeId ?? t.entityId);
       }
       return t.entityType === 'store' && (!user.branchId || t.branchId === user.branchId);
     });
+  }
+  if (user.roleCategory === 'store_sales_executive' && effectiveStoreIds.length > 0) {
+    return targets.filter(
+      (t) =>
+        t.entityId === user.id ||
+        (t.entityType === 'store' && effectiveStoreIds.includes(t.storeId ?? t.entityId))
+    );
   }
   return targets.filter((t) => t.entityId === user.id);
 }
