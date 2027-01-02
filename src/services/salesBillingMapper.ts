@@ -397,18 +397,14 @@ export function backendSalesOrderStatusToFrontend(
     case 'PENDING_APPROVAL':
       return 'Pending Approval';
     case 'CONFIRMED':
-      return 'Confirmed';
     case 'PROCESSING':
-      return 'Processing';
     case 'PARTIALLY_FULFILLED':
     case 'READY_FOR_DISPATCH':
     case 'PARTIALLY_DISPATCHED':
-      return 'Ready for Dispatch';
     case 'FULFILLED':
     case 'DISPATCHED':
-      return 'Dispatched';
     case 'COMPLETED':
-      return 'Completed';
+      return 'Confirmed';
     case 'CANCELLED':
       return 'Cancelled';
     default:

@@ -210,12 +210,11 @@ export const TENANT_NAV_SECTIONS: NavSectionConfig[] = [
       { id: 'quotations', label: 'Quotations', path: '/quotations', icon: FileText, phase: 6, description: 'Customer quotes, approval workflow, and conversion' },
       {
         id: 'sales_orders',
-        anyOfModules: ['sales_orders', 'dispatch'],
         label: 'Sales Orders',
         path: '/sales-orders',
         icon: ClipboardList,
         phase: 6,
-        description: 'Confirmed orders, stock reservation, and dispatch fulfilment',
+        description: 'Confirmed orders and stock reservation',
       },
       {
         id: 'invoices',

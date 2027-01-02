@@ -24,6 +24,7 @@ import { TasksPage } from '@/pages/tenant/TasksPage';
 import { CalendarPage } from '@/pages/tenant/CalendarPage';
 import { SalesTargetsPage } from '@/pages/tenant/SalesTargetsPage';
 import { QuotationsPage } from '@/pages/tenant/QuotationsPage';
+import { SalesOrdersPage } from '@/pages/tenant/SalesOrdersPage';
 import { CustomerLedgerPage } from '@/pages/tenant/CustomerLedgerPage';
 import { PosBillingPage } from '@/pages/tenant/PosBillingPage';
 import { DailyClosingPage } from '@/pages/tenant/DailyClosingPage';
@@ -38,7 +39,6 @@ import {
   ProductCatalogueHubPage,
   ReportsAnalyticsHubPage,
   SalesHistoryReturnsHubPage,
-  SalesOrdersHubPage,
 } from '@/pages/tenant/TabbedModules';
 import { LeavesPage } from '@/pages/tenant/LeavesPage';
 import {
@@ -464,13 +464,13 @@ const ProtectedRoutes: React.FC = () => {
         <Route
           path="/sales-orders"
           element={
-            environment === 'tenant' ? <SalesOrdersHubPage /> : <Navigate to="/platform/dashboard" replace />
+            environment === 'tenant' ? <SalesOrdersPage /> : <Navigate to="/platform/dashboard" replace />
           }
         />
         <Route
           path="/dispatch"
           element={
-            environment === 'tenant' ? <RedirectToTab to="/sales-orders" tab="dispatch" /> : <Navigate to="/platform/dashboard" replace />
+            environment === 'tenant' ? <Navigate to="/sales-orders" replace /> : <Navigate to="/platform/dashboard" replace />
           }
         />
         <Route

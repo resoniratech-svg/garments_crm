@@ -19,7 +19,6 @@ import {
   Receipt,
   RefreshCw,
   Store,
-  Truck,
   Wallet,
   Warehouse,
   X,
@@ -51,7 +50,6 @@ import { InventoryPage } from '@/pages/tenant/InventoryPage';
 import { StockMovementsPage } from '@/pages/tenant/StockMovementsPage';
 import { TransfersPage } from '@/pages/tenant/TransfersPage';
 import { SalesOrdersPage } from '@/pages/tenant/SalesOrdersPage';
-import { DispatchPage } from '@/pages/tenant/DispatchPage';
 import { InvoicesPage } from '@/pages/tenant/InvoicesPage';
 import { PaymentsPage } from '@/pages/tenant/PaymentsPage';
 import { SalesHistoryPage } from '@/pages/tenant/SalesHistoryPage';
@@ -328,7 +326,7 @@ export const SalesOrdersHubPage: React.FC = () => (
   <TabbedWorkspaceShell
     sectionLabel="Sales Management"
     title="Sales Orders"
-    description="Manage sales orders, stock availability reservations, picking, and dispatch fulfilment."
+    description="Manage sales orders and stock availability reservations."
     tabs={[
       {
         id: 'orders',
@@ -336,13 +334,6 @@ export const SalesOrdersHubPage: React.FC = () => (
         module: 'sales_orders',
         icon: <ClipboardList className="w-3.5 h-3.5" />,
         render: () => <SalesOrdersPage />,
-      },
-      {
-        id: 'dispatch',
-        label: 'Dispatch',
-        module: 'dispatch',
-        icon: <Truck className="w-3.5 h-3.5" />,
-        render: () => <DispatchPage />,
       },
     ]}
   />

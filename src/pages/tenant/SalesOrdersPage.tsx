@@ -11,7 +11,6 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  Truck,
   X,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
@@ -488,8 +487,7 @@ export const SalesOrdersPage: React.FC = () => {
   };
 
   const toneForStatus = (st: SalesOrderStatus) => {
-    if (st === 'Completed' || st === 'Dispatched') return 'success';
-    if (st === 'Confirmed' || st === 'Processing' || st === 'Ready for Dispatch') return 'info';
+    if (st === 'Confirmed') return 'success';
     if (st === 'Cancelled') return 'danger';
     return 'warning';
   };
@@ -546,9 +544,6 @@ export const SalesOrdersPage: React.FC = () => {
                     | 'Draft'
                     | 'Pending Approval'
                     | 'Confirmed'
-                    | 'Processing'
-                    | 'Dispatched'
-                    | 'Completed'
                     | 'Cancelled'
                 )
               }
@@ -560,9 +555,6 @@ export const SalesOrdersPage: React.FC = () => {
                   'Draft',
                   'Pending Approval',
                   'Confirmed',
-                  'Processing',
-                  'Dispatched',
-                  'Completed',
                   'Cancelled',
                 ] as const
               ).map((st) => (
@@ -933,7 +925,6 @@ export const SalesOrdersPage: React.FC = () => {
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                     <th className="py-2.5 px-3">Item & SKU</th>
                     <th className="py-2.5 px-3 text-right">Qty</th>
-                    <th className="py-2.5 px-3 text-right">Dispatched</th>
                     <th className="py-2.5 px-3 text-right">Unit Price</th>
                     <th className="py-2.5 px-3 text-right">Tax %</th>
                     <th className="py-2.5 px-3 text-right">Line Total</th>
@@ -951,9 +942,6 @@ export const SalesOrdersPage: React.FC = () => {
                         </td>
                         <td className="py-2.5 px-3 text-right tabular-nums">
                           {l.quantity} {l.unit}
-                        </td>
-                        <td className="py-2.5 px-3 text-right tabular-nums text-slate-600">
-                          {l.dispatchedQty ?? 0}
                         </td>
                         <td className="py-2.5 px-3 text-right tabular-nums">{fmt(l.unitPrice)}</td>
                         <td className="py-2.5 px-3 text-right tabular-nums">{l.taxPct}%</td>
@@ -998,25 +986,7 @@ export const SalesOrdersPage: React.FC = () => {
                   <Check className="w-3.5 h-3.5" /> Confirm & Reserve
                 </Button>
               )}
-              {(viewingOrder.status === 'Confirmed' ||
-                viewingOrder.status === 'Processing' ||
-                viewingOrder.status === 'Ready for Dispatch') &&
-                can('dispatch', 'view') && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setViewingOrder(null);
-                      navigate('/sales-orders?tab=dispatch');
-                    }}
-                  >
-                    <Truck className="w-3.5 h-3.5" /> Fulfil / Dispatch
-                  </Button>
-                )}
-              {(viewingOrder.status === 'Dispatched' ||
-                viewingOrder.status === 'Completed' ||
-                (viewingOrder.status === 'Processing' &&
-                  viewingOrder.lines.some((l) => (l.dispatchedQty ?? 0) > 0))) &&
+              {viewingOrder.status === 'Confirmed' &&
                 !viewingOrder.invoicedId &&
                 can('invoices', 'create') && (
                   <Button
