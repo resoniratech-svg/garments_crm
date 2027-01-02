@@ -478,8 +478,10 @@ export const CustomerEditorDrawer: React.FC<CustomerEditorDrawerProps> = ({
                 <input
                   type="text"
                   readOnly
+                  disabled
                   value={draft.code}
-                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 font-mono"
+                  placeholder={isNew ? 'Auto-generated on save' : ''}
+                  className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-slate-100 text-slate-500 font-mono cursor-not-allowed select-none"
                 />
               </div>
               <div>

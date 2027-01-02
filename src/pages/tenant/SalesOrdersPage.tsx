@@ -657,6 +657,7 @@ export const SalesOrdersPage: React.FC = () => {
                             </button>
                           )}
                         {(can('sales_orders', 'edit') || canCreate) &&
+                          !o.invoicedId &&
                           (o.status === 'Draft' ||
                             o.status === 'Pending Approval' ||
                             o.status === 'Confirmed') && (
@@ -1029,9 +1030,10 @@ export const SalesOrdersPage: React.FC = () => {
                     <RefreshCw className="w-3.5 h-3.5" /> Reorder
                   </Button>
                 )}
-              {(viewingOrder.status === 'Draft' ||
-                viewingOrder.status === 'Pending Approval' ||
-                viewingOrder.status === 'Confirmed') && (
+              {!viewingOrder.invoicedId &&
+                (viewingOrder.status === 'Draft' ||
+                  viewingOrder.status === 'Pending Approval' ||
+                  viewingOrder.status === 'Confirmed') && (
                 <Button
                   variant="outline"
                   size="sm"

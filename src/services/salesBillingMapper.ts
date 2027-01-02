@@ -385,6 +385,9 @@ export interface BackendSalesOrderPayload {
     taxAmount: number;
   }>;
   stockReservations?: Array<{ id: string; status: string }>;
+  invoicedId?: string | null;
+  invoiceNumber?: string | null;
+  invoiceStatus?: string | null;
   createdAt: string;
 }
 
@@ -457,6 +460,7 @@ export function backendSalesOrderToFrontend(o: BackendSalesOrderPayload): SalesO
     paymentTerms: o.paymentTerms || 'Net 15 Days',
     deliveryDate: o.expectedDeliveryDate ? toIsoDate(o.expectedDeliveryDate) : toIsoDate(o.orderDate),
     status: backendSalesOrderStatusToFrontend(o.status),
+    invoicedId: o.invoicedId ?? undefined,
     stockReserved:
       hasActiveRes ||
       o.status === 'CONFIRMED' ||
